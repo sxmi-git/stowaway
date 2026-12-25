@@ -2,6 +2,7 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
+  window.known = { settings: {}, admin: false, version: "0.1.0" };
   const GB = 2 ** 30, MB = 2 ** 20;
   let moving;
   const item = (name, verdict, gb, path, what, if_deleted, how = "", more = {}) =>
@@ -43,7 +44,30 @@
   ];
   const status = { drive: "C:", bin_size: 3.1 * GB, bin_items: 214, hibernation: "full", hibernation_size: 12.7 * GB, page: "automatic", page_size: 14 * GB, page_limit: 6, memory: 32 * GB };
   const tell = (what, data = {}, wait = 30) => setTimeout(() => window.receive(JSON.parse(JSON.stringify({ tell: what, ...data }))), wait);
+  const changes = [["Program Files (x86)\\Steam\\steamapps\\common\\Baldurs Gate 3", 118, 146], ["Users\\sam\\Videos", 43.7, 61.2], ["Users\\sam\\AppData\\Local\\Temp", 1.1, 8.2], ["Windows.old", 21.4, 0], ["Users\\sam\\Capture", 0, 17.8], ["Users\\sam\\Downloads", 12.9, 9.6]]
+    .map(([path, was, now]) => ({ path: "C:\\" + path, was: was * GB, now: now * GB }))
+    .sort((a, b) => Math.abs(b.now - b.was) - Math.abs(a.now - a.was));
+  const today = Date.now() / 1000;
+  const everything = [];
+  const list = (n, place) => n.kids.forEach((k, i) => {
+    everything.push({ at: [1, everything.length], name: k.name, place, size: k.size, time: today - ((i * 37 + everything.length * 11) % 900) * 86400, folder: !k.file });
+    list(k, `${place}\\${k.name}`);
+  });
+  list(root, "C:");
+  const groups = [["IMG 4.jpg", 0.021, ["Pictures", "Downloads\\phone"]], ["Recording 3.mp4", 3.1, ["Videos", "Desktop\\to edit"]], ["setup 1.exe", 0.9, ["Downloads", "Downloads\\old", "Desktop"]]]
+    .map(([name, gb, places]) => ({ size: gb * GB, paths: places.map((p) => `C:\\Users\\sam\\${p}\\${name}`) }))
+    .sort((a, b) => b.size * b.paths.length - a.size * a.paths.length);
   const answers = {
+    index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },
+    // Only plain words and video: work here; the real thing is in src/query.rs.
+    search({ id, text, order, back }) {
+      const words = text.toLowerCase().split(/\s+/).filter((w) => w && !w.includes(":"));
+      const hits = everything.filter((h) => words.every((w) => h.name.toLowerCase().includes(w)) && (words.length || !h.folder) && (!text.includes("video:") || h.name.endsWith("mp4")));
+      const key = { name: (h) => h.name.toLowerCase(), size: (h) => h.size, date: (h) => h.time }[order];
+      hits.sort((a, b) => (key(a) < key(b) ? -1 : 1) * (back ? -1 : 1));
+      tell("hits", { id, hits, total: hits.length, bytes: hits.reduce((s, h) => s + (h.folder ? 0 : h.size), 0), bases: ["C:"], missed: false }, 5);
+    },
+    dupes() { tell("comparing"); tell("progress", { files: 3, bytes: 4 * GB }, 200); tell("dupes", { groups, total: groups.length, extra: groups.reduce((s, g) => s + g.size * (g.paths.length - 1), 0) }, 900); },
     drives: () => tell("drives", { drives }),
     scan() {
       tell("scanning", { base: "C:", drive: drives[0], whole: true });
@@ -51,7 +75,7 @@
       const counted = items.reduce((s, i) => s + i.size, 0) + 14 * GB;
       const types = [["pak", 146, 812], ["mp4", 61, 96], ["dll", 21, 30211], ["sys", 27, 940], ["exe", 12, 2210], ["", 3, 40122]]
         .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
-      tell("found", { base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted, files: 402118, denied: 3, types }, 800);
+      tell("found", { base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted, files: 402118, denied: 3, types, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
       tell("ready", {}, 850);
     },
     kids: ({ node }) => {

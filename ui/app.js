@@ -30,12 +30,9 @@ const state = {
   stack: null,
 };
 
-const settings = { look: "explained", colour: "windows" };
-try {
-  const saved = JSON.parse(localStorage.getItem("settings") || "{}");
-  if (["explained", "tree"].includes(saved.look)) settings.look = saved.look;
-  if (["windows", "light", "dark"].includes(saved.colour)) settings.colour = saved.colour;
-} catch { /* Unreadable settings go back to normal. */ }
+// What the program passes along at the start: settings, admin and version.
+const known = window.known || { settings: {}, admin: false, version: "" };
+const settings = { look: "explained", colour: "windows", admin: false, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -84,6 +81,9 @@ function draw() {
   main.scrollTop = 0;
   if (state.page === "settings") return drawSettings();
   if (state.page === "space") return drawSpace();
+  if (state.page === "search") return drawSearch();
+  if (state.page === "copies") return drawCopies();
+  if (state.page === "changes") return drawChanges();
   if (state.scan) return drawScan();
   if (!state.found) return drawStart();
   main.className = "fixed";
@@ -132,7 +132,11 @@ function drawStart() {
     el("div.wide.panel", null,
       el("div", null, el("h2", null, "Just one folder"),
         el("p.soft", null, "See what is taking up space inside any folder.")),
-      el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder"))));
+      el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder")),
+    !known.admin && el("div.wide.panel.gap", null,
+      el("div", null, el("h2", null, "Scan as administrator"),
+        el("p.soft", null, "Much faster on most drives, and it includes the folders Windows keeps private.")),
+      el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
 }
 
 function drawScan() {
@@ -194,7 +198,7 @@ function drawCut() {
       list.append(el("p.soft.end", null,
         `Smaller things add up to ${size(f.small)}.`,
         // Rounding and disk blocks always leave a little; only mention a lot.
-        unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.`));
+        unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.${known.admin ? "" : " Scan as administrator to see those."}`));
     }
     state.stack?.pick(state.open < 0 ? null : state.open);
   };
@@ -321,7 +325,9 @@ function drawTree() {
       el("div.pane.types.panel", null, head(["File type", "Size", "Files"]), f.types.map((t) => {
         const dot = el("i.dot");
         dot.style.background = colourOf(t.name);
-        return el("div.line", null, el("span", null, dot, t.name ? `.${t.name}` : "No type"),
+        return el(t.name ? "button.line" : "div.line", t.name && {
+          title: "Find these files", onclick: () => searchFor(`ext:${t.name} path:"${f.base}"`),
+        }, el("span", null, dot, t.name ? `.${t.name}` : "No type"),
           el("span", null, size(t.size)), el("span", null, t.files.toLocaleString("en-GB")));
       }))),
     holder,
@@ -676,7 +682,7 @@ function drawSettings() {
     type: "radio", name: key, value, checked: settings[key] === value,
     onchange: () => {
       settings[key] = value;
-      try { localStorage.setItem("settings", JSON.stringify(settings)); } catch { /* Still works until closed. */ }
+      ask("save", settings);
       paint();
     },
   });
@@ -690,7 +696,15 @@ function drawSettings() {
       look("tree", "Folder tree and map", "Every folder with its size, and a block map underneath. Good if you know your way around.", smallMap()))),
     el("fieldset", null, el("legend", null, "Colours"), el("div.colours", null,
       colour("windows", "Same as Windows", "windows"), colour("light", "Light", "light"), colour("dark", "Dark", "dark-one"))),
-    el("p.soft.end", null, "Stowaway 1.0. It works offline and has no ads or tracking.")));
+    el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
+      el("div", null,
+        el("p", null, known.admin ? "Stowaway is running as administrator." : "Drives are read much faster, and folders Windows keeps private are counted too."),
+        el("label.tick", null, el("input", {
+          type: "checkbox", checked: settings.admin,
+          onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
+        }), "Always open as administrator (Windows asks each time)")),
+      !known.admin && el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))),
+    el("p.soft.end", null, `Stowaway ${known.version}. It works offline and has no ads or tracking. It remembers folder sizes from earlier scans on this PC only.`)));
 }
 
 const prefersDark = matchMedia("(prefers-color-scheme: dark)");
@@ -720,6 +734,8 @@ const hear = {
       if (state.page === "storage") state.scan.update?.();
     } else if (["shrink", "undo", "move"].includes(state.working) && state.line) {
       state.line.textContent = `${count(files, "file")} done, ${size(bytes)} in all.`;
+    } else if (state.working === "copies" && state.line) {
+      state.line.textContent = state.comparing ? `Comparing files, ${size(bytes)} read so far.` : `Reading names, ${count(files, "file")} so far.`;
     }
   },
   stopped() { state.scan = null; ask("drives"); draw(); },
@@ -761,11 +777,11 @@ const hear = {
     if (state.page === "space") drawSpace();
   },
   message({ text }) { say(text); },
-  failed() { state.scan = null; state.working = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
+  failed() { state.scan = null; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
   idle() {
     if (!state.working) return;
     state.working = "";
-    if (state.page === "space") drawSpace();
+    if (["space", "copies"].includes(state.page)) draw();
   },
 };
 
@@ -790,7 +806,3 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 // The usual browser menu has nothing useful in it here.
 addEventListener("contextmenu", (e) => e.preventDefault());
-
-paint();
-draw();
-ask("drives");

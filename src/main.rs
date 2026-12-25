@@ -2,25 +2,33 @@
 //!
 //! The window is a web page from `ui/`, built into the program. The page can
 //! only send the messages in `Ask`. It names things by their number in the
-//! last scan and never by path, so it can't reach anything that wasn't
+//! last scan or search and never by path, so it can't reach anything that wasn't
 //! scanned or picked by the person using it.
 
 #![windows_subsystem = "windows"]
 
 mod compress;
+mod dupes;
 mod explain;
+mod history;
+mod index;
+mod mft;
 mod moving;
+mod query;
 mod scan;
 mod system;
+mod watch;
 
 use explain::{Item, Places};
+use index::Index;
 use scan::{Node, Progress};
-use serde::Deserialize;
+use query::{Order, Query};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tao::dpi::LogicalSize;
@@ -64,6 +72,42 @@ enum Ask {
     MoveTo,
     Move { link: bool },
     Look { dark: bool },
+    IndexAll,
+    Search { id: u64, text: String, order: Order, back: bool },
+    /// A search result: the number of its index, and its number in there.
+    OpenHit { at: (u32, u32), show: bool },
+    Export { text: String, order: Order, back: bool },
+    Dupes,
+    OpenSame { group: usize, path: usize },
+    OpenChange { change: usize },
+    Admin,
+    Save(Settings),
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    look: Look,
+    colour: Colour,
+    /// Always open as administrator.
+    admin: bool,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Look {
+    #[default]
+    Explained,
+    Tree,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Colour {
+    #[default]
+    Windows,
+    Light,
+    Dark,
 }
 
 enum Tell {
@@ -91,6 +135,16 @@ struct App {
     /// The folder to move, already checked, and where to once that is chosen.
     moving: Mutex<Option<PathBuf>>,
     plan: Mutex<Option<moving::Plan>>,
+    /// The names on every drive read so far. The number tells one reading of
+    /// a drive from the next, so an old search result can't open the wrong file.
+    indexes: Mutex<Vec<(u32, Index)>>,
+    /// The newest search. Older ones that are still waiting give up.
+    search: AtomicU64,
+    same: Mutex<Vec<dupes::Same>>,
+    changes: Mutex<Vec<history::Change>>,
+    admin: bool,
+    /// The program's own folder for settings and sizes of earlier scans.
+    data: Option<PathBuf>,
 }
 
 /// Marks the app as busy until dropped, even if the work fails.
@@ -325,6 +379,51 @@ impl App {
                     Err(text) => app.tell("move_to", json!({ "problem": text })),
                 }
             }),
+            Ask::IndexAll => self.work(|app, p| app.index_all(&p)),
+            Ask::Search { id, text, order, back } => {
+                self.search.store(id, SeqCst);
+                let app = self.clone();
+                let _ = std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn(move || app.search(id, &text, order, back));
+            }
+            Ask::OpenHit { at, show } => {
+                let Some(path) = self.hit(at) else { return };
+                // Opened from here it would run as administrator too.
+                if show || self.admin {
+                    show_in_explorer(&path);
+                } else {
+                    system::open(&path);
+                }
+            }
+            Ask::Export { text, order, back } => {
+                self.work(move |app, _| app.export(&text, order, back));
+            }
+            Ask::Dupes => self.work(|app, p| app.dupes(&p)),
+            Ask::OpenSame { group, path } => {
+                let same = self.same.lock().unwrap();
+                if let Some(path) = same.get(group).and_then(|g| g.paths.get(path)) {
+                    show_in_explorer(path);
+                }
+            }
+            Ask::OpenChange { change } => {
+                if let Some(change) = self.changes.lock().unwrap().get(change) {
+                    show_in_explorer(&change.path);
+                }
+            }
+            Ask::Admin => self.work(|app, _| match system::restart_as_admin() {
+                Ok(()) => {
+                    let _ = app.proxy.lock().unwrap().send_event(Tell::Quit);
+                }
+                Err(text) => app.tell("message", json!({ "text": text })),
+            }),
+            Ask::Save(settings) => {
+                if let Some(data) = &self.data {
+                    let _ = std::fs::create_dir_all(data);
+                    let text = serde_json::to_string(&settings).unwrap_or_default();
+                    let _ = std::fs::write(data.join("settings.json"), text);
+                }
+            }
             Ask::Look { dark } => {
                 let _ = self.proxy.lock().unwrap().send_event(Tell::Look(dark));
             }
@@ -340,10 +439,19 @@ impl App {
         let whole = base.len() == 2;
         let drive = scan::drive(&base[..2]);
         self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
-        let root = self.watched(p, || scan::scan(&base, p));
+        let root = self.watched(p, || self.read(&base, p));
         if p.stop.load(Relaxed) {
             return self.tell("stopped", json!({}));
         }
+        let compared = match &self.data {
+            Some(data) if whole => {
+                // One made as administrator sees more, so those are kept apart.
+                let what = format!("{}{}", &base[..1], if self.admin { " admin" } else { "" });
+                history::compare(&data.join("Sizes"), &what, &base, &root, query::now())
+            }
+            _ => None,
+        };
+        let (since, changes) = compared.map_or((None, vec![]), |(time, list)| (Some(time), list));
         let report = explain::sort(&root, &base, &Places::of_this_pc(&base[..2]), &explain::load());
 
         let mut types: Vec<_> = p.types.lock().unwrap().drain().collect();
@@ -367,10 +475,184 @@ impl App {
                 "files": root.files,
                 "denied": p.denied.load(Relaxed),
                 "types": types,
+                "since": since,
+                "changes": changes,
             }),
         );
+        *self.changes.lock().unwrap() = changes;
         *self.found.lock().unwrap() = Some(Found { base, root, items: report.items });
         self.tell("ready", json!({}));
+    }
+
+    /// Reads a drive or folder, and keeps its names for searching.
+    fn read(&self, base: &str, p: &Progress) -> Node {
+        // Listens from before the start, so nothing falls in between.
+        let watch = watch::Watch::start(base);
+        let quick = if self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS" {
+            mft::scan(base, p)
+        } else {
+            None
+        };
+        let root = quick.unwrap_or_else(|| {
+            p.bytes.store(0, Relaxed);
+            p.files.store(0, Relaxed);
+            scan::scan(base, p)
+        });
+        if p.stop.load(Relaxed) {
+            return root;
+        }
+        let mut index = std::mem::take(&mut *p.index.lock().unwrap());
+        index.watch = watch;
+        let mut indexes = self.indexes.lock().unwrap();
+        let within = |inner: &str, outer: &str| {
+            let (inner, outer) = (inner.to_lowercase(), outer.to_lowercase());
+            inner == outer || inner.starts_with(&format!("{outer}\\"))
+        };
+        indexes.retain(|(_, old)| !within(&old.base, base));
+        // A folder on a drive that is there already would be found twice.
+        if !indexes.iter().any(|(_, old)| within(base, &old.base)) {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            indexes.push((NEXT.fetch_add(1, Relaxed) as u32, index));
+            indexes.sort_by(|a, b| a.1.base.cmp(&b.1.base));
+        }
+        root
+    }
+
+    /// Reads the names on every drive that hasn't been scanned yet.
+    fn index_all(&self, p: &Progress) {
+        for drive in scan::drives() {
+            let known = self.indexes.lock().unwrap().iter().any(|(_, i)| i.base == drive.letter);
+            if known || p.stop.load(Relaxed) {
+                continue;
+            }
+            self.tell("indexing", json!({ "base": drive.letter }));
+            self.watched(p, || self.read(&drive.letter, p));
+            *p.types.lock().unwrap() = Default::default();
+        }
+        self.tell("indexed", json!({}));
+    }
+
+    /// Runs a search over all drives. Gives what was found, in order, up to
+    /// `most`, and how much there is in all.
+    fn matching(
+        indexes: &[&Index],
+        query: &Query,
+        order: Order,
+        back: bool,
+        most: usize,
+    ) -> (Vec<(u8, u32)>, usize, u64) {
+        let mut hits = vec![];
+        for (n, index) in indexes.iter().enumerate().take(26) {
+            hits.extend(query.find(index).into_iter().map(|i| (n as u8, i)));
+        }
+        let at = |h: &(u8, u32)| (indexes[h.0 as usize], h.1 as usize);
+        let bytes = hits.iter().map(at).filter(|(x, i)| !x.folder(*i)).map(|(x, i)| x.size(i)).sum();
+        let total = hits.len();
+        query::first(indexes, &mut hits, order, back, most);
+        (hits, total, bytes)
+    }
+
+    fn search(&self, id: u64, text: &str, order: Order, back: bool) {
+        const SHOWN: usize = 400;
+        let mut held = self.indexes.lock().unwrap();
+        // Something else was typed while this one waited its turn.
+        if self.search.load(SeqCst) != id || text.len() > 1000 {
+            return;
+        }
+        let query = match Query::read(text, query::now()) {
+            Ok(query) => query,
+            Err(hint) => return self.tell("hits", json!({ "id": id, "hint": hint })),
+        };
+        let mut missed = false;
+        for (_, index) in held.iter_mut() {
+            missed |= !index.catch_up();
+        }
+        let indexes: Vec<&Index> = held.iter().map(|(_, i)| i).collect();
+        let (hits, total, bytes) = Self::matching(&indexes, &query, order, back, SHOWN);
+        let shown: Vec<Value> = hits
+            .iter()
+            .map(|(n, i)| {
+                let (index, i) = (indexes[*n as usize], *i as usize);
+                json!({ "at": [held[*n as usize].0, i], "name": index.name(i), "place": index.place(i),
+                        "size": index.size(i), "time": index.time(i), "folder": index.folder(i) })
+            })
+            .collect();
+        let bases: Vec<&str> = indexes.iter().map(|i| i.base.as_str()).collect();
+        self.tell(
+            "hits",
+            json!({ "id": id, "hits": shown, "total": total, "bytes": bytes, "bases": bases, "missed": missed }),
+        );
+    }
+
+    fn hit(&self, (serial, i): (u32, u32)) -> Option<String> {
+        let indexes = self.indexes.lock().unwrap();
+        let (_, index) = indexes.iter().find(|(s, _)| *s == serial)?;
+        let i = i as usize;
+        (i < index.len() && !index.gone(i)).then(|| index.path(i))
+    }
+
+    /// Saves everything a search finds as a table for a spreadsheet.
+    fn export(&self, text: &str, order: Order, back: bool) {
+        let Ok(query) = Query::read(text, query::now()) else { return };
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("Save this list")
+            .set_parent(&Parent(self.window))
+            .set_file_name("Files.csv")
+            .add_filter("Table (CSV)", &["csv"])
+            .save_file()
+        else {
+            return;
+        };
+        let held = self.indexes.lock().unwrap();
+        let indexes: Vec<&Index> = held.iter().map(|(_, i)| i).collect();
+        let (hits, total, _) = Self::matching(&indexes, &query, order, back, usize::MAX);
+        // The mark at the start tells Excel that this is UTF-8.
+        let mut table = String::from("\u{FEFF}Path,Bytes,Changed (UTC)\r\n");
+        for (n, i) in hits {
+            let (index, i) = (indexes[n as usize], i as usize);
+            let path = index.path(i).replace('"', "\"\"");
+            table += &format!("\"{path}\",{},{}\r\n", index.size(i), query::written(index.time(i)));
+        }
+        drop(held);
+        let text = match std::fs::write(&file, table) {
+            Ok(()) => format!("Saved {total} lines to {}.", file.display()),
+            Err(e) => format!("That couldn't be saved. {e}"),
+        };
+        self.tell("message", json!({ "text": text }));
+    }
+
+    fn dupes(&self, p: &Progress) {
+        self.index_all(p);
+        let windows = format!("{}\\", system::windows_folder().to_lowercase());
+        let mut paths = vec![];
+        for (_, index) in self.indexes.lock().unwrap().iter_mut() {
+            index.catch_up();
+            for i in 1..index.len() {
+                if index.gone(i) || index.folder(i) || index.size(i) < dupes::SMALLEST {
+                    continue;
+                }
+                // Windows needs its copies, and the bin is on its way out.
+                let lower = index.lower_path(i);
+                if !lower.starts_with(&windows) && !lower.contains(":\\$recycle.bin\\") {
+                    paths.push(index.path(i));
+                }
+            }
+        }
+        if p.stop.load(Relaxed) {
+            return self.tell("dupes", json!({ "stopped": true }));
+        }
+        p.bytes.store(0, Relaxed);
+        p.files.store(0, Relaxed);
+        self.tell("comparing", json!({}));
+        let mut same = self.watched(p, || dupes::find(paths, p));
+        if p.stop.load(Relaxed) {
+            return self.tell("dupes", json!({ "stopped": true }));
+        }
+        let extra: u64 = same.iter().map(|s| s.size * (s.paths.len() as u64 - 1)).sum();
+        let total = same.len();
+        same.truncate(300);
+        self.tell("dupes", json!({ "groups": same, "total": total, "extra": extra }));
+        *self.same.lock().unwrap() = same;
     }
 
     fn tools(&self, problem: Option<String>) {
@@ -475,6 +757,8 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/" => ("text/html; charset=utf-8", include_bytes!("../ui/index.html")),
         "/style.css" => ("text/css; charset=utf-8", include_bytes!("../ui/style.css")),
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+        "/search.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/search.js")),
+        "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
         "/icons.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/icons.js")),
@@ -514,11 +798,33 @@ fn complain(text: &str) {
 }
 
 fn main() {
+    let admin = system::is_admin();
+    if admin {
+        // These could make the window load something else with these rights.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().to_uppercase().starts_with("WEBVIEW2_") {
+                // Nothing else is running yet that could be reading them.
+                unsafe { std::env::remove_var(name) };
+            }
+        }
+    }
+    let data = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Stowaway"));
+    let settings: Settings = data
+        .as_ref()
+        .and_then(|d| std::fs::read(d.join("settings.json")).ok())
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    // Tried once only: on some PCs asking doesn't change anything.
+    let again = std::env::args_os().any(|a| a == system::AGAIN);
+    if settings.admin && !admin && !again && system::restart_as_admin().is_ok() {
+        return;
+    }
+
     let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
 
     let events = EventLoopBuilder::<Tell>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Stowaway")
+        .with_title(if admin { "Stowaway (administrator)" } else { "Stowaway" })
         .with_inner_size(LogicalSize::new(1200.0, 790.0))
         .with_min_inner_size(LogicalSize::new(820.0, 560.0))
         .with_window_icon(Icon::from_resource(1, None).ok())
@@ -536,12 +842,20 @@ fn main() {
         targets: Mutex::default(),
         moving: Mutex::default(),
         plan: Mutex::default(),
+        indexes: Mutex::default(),
+        search: AtomicU64::new(0),
+        same: Mutex::default(),
+        changes: Mutex::default(),
+        admin,
+        data: data.clone(),
     });
 
-    let data = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Stowaway"));
-    let mut context = WebContext::new(data);
+    // The two kinds of window can't share one browser folder.
+    let mut context = WebContext::new(data.map(|d| if admin { d.join("Administrator") } else { d }));
+    let known = json!({ "settings": settings, "admin": admin, "version": env!("CARGO_PKG_VERSION") });
     let ears = app.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_initialization_script(format!("window.known = {known};"))
         .with_custom_protocol("stowaway".into(), |_, request| serve(&request))
         .with_ipc_handler(move |request: Request<String>| {
             if !request.uri().to_string().starts_with(HOME) {

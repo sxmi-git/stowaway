@@ -1,0 +1,294 @@
+"use strict";
+// Searching every name on the drives, finding copies, and what has grown.
+
+const find = {
+  text: "", order: "size", back: true,
+  id: 0, asked: "", shown: "", result: null, picked: 0,
+  reading: "", // the drive whose names are being read
+  tried: false,
+};
+let page = null; // the parts of the search page that change
+
+const CHIPS = [
+  ["Largest", ""], ["Over 1 GB", "size:>1gb"], ["Not changed for a year", "old:1y size:>100mb"],
+  ["Changed this week", "dm:week"], ["Videos", "video:"], ["Pictures", "pic:"], ["Music", "audio:"],
+  ["Documents", "doc:"], ["ZIP and disc files", "zip:"], ["Programs", "exe:"],
+];
+const HELP = [
+  ["beach 2024", "both words, in any order"], ["\"beach 2024\"", "exactly that"], ["cat|dog", "either one"],
+  ["!draft", "without that word"], ["*.psd", "* is any letters, ? is one"], ["ext:mp4;mkv", "these file types"],
+  ["size:>1gb", "or size:10mb..50mb"], ["dm:week", "or dm:2024, dm:<2023-06"], ["old:6m", "not changed for 6 months"],
+  ["path:downloads", "anywhere in the full path"], ["folder:", "only folders, or file: for only files"],
+];
+
+const day = (time) => time ? new Date(time * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+
+function drawSearch() {
+  const box = el("input", {
+    type: "text", id: "find", value: find.text, spellcheck: "false", autocomplete: "off", maxlength: 300,
+    placeholder: "Search every file by name", "aria-label": "Search every file by name",
+    oninput: () => { find.text = box.value; seek(); },
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); page.rows.firstChild?.focus?.(); }
+      else if (e.key === "Enter") openHit(0, e.ctrlKey);
+      else if (e.key === "Escape" && box.value) { box.value = find.text = ""; seek(); }
+    },
+  });
+  const use = (text) => { if (!help.hidden) helper.click(); box.value = find.text = text; seek(); box.focus(); };
+  const help = el("div.help.panel", { hidden: true }, HELP.map(([code, means]) =>
+    el("button", { onclick: () => use(code) }, el("b", null, code), el("span.soft", null, means))));
+  const helper = el("button.quiet", { "aria-expanded": "false", onclick: () => {
+    help.hidden = !help.hidden;
+    helper.setAttribute("aria-expanded", String(!help.hidden));
+  } }, "How to search");
+  const chips = el("div.chips", null, CHIPS.map(([name, text]) =>
+    el("button.chip", { "data-text": text, onclick: () => use(text) }, name)));
+  const heads = el("div.hit.head");
+  const rows = el("div", { role: "listbox", "aria-label": "Found", onkeydown: hitKeys });
+  const status = el("span.soft", { role: "status" });
+  const buttons = el("div.row-of-buttons");
+  main.className = "fixed";
+  main.replaceChildren(
+    el("div.finder.panel", null, icon("search"), box, helper), chips, help,
+    el("div.hits.panel", null, heads, rows),
+    el("div.under", null, status, buttons));
+  page = { box, chips, heads, rows, status, buttons };
+  find.shown = "";
+  drawHeads();
+  if (find.result) gotHits(find.result, true);
+  box.focus();
+  if (!find.tried && !state.scan && !state.working) {
+    find.tried = true;
+    ask("index_all");
+  }
+  seek();
+}
+
+function drawHeads() {
+  const head = (name, order, back) => el("button", {
+    "aria-pressed": String(find.order === order),
+    onclick: () => {
+      find.back = find.order === order ? !find.back : back;
+      find.order = order;
+      drawHeads();
+      seek();
+    },
+  }, name, find.order === order && el(find.back ? "i.falling" : "i.rising"));
+  page.heads.replaceChildren(head("Name", "name", false), el("span", null, "Folder"), head("Size", "size", true), head("Changed", "date", true));
+}
+
+function seek() {
+  find.id += 1;
+  find.asked = JSON.stringify([find.text, find.order, find.back]);
+  ask("search", { id: find.id, text: find.text, order: find.order, back: find.back });
+  for (const chip of page?.chips.children || []) {
+    chip.setAttribute("aria-pressed", String(chip.dataset.text === find.text.trim()));
+  }
+}
+
+// Files come and go, so the same search is repeated while it is on screen.
+setInterval(() => {
+  if (state.page === "search" && page && !document.hidden) seek();
+}, 2000);
+
+// The words of a search that stand for part of a name.
+const plain = () => (find.text.match(/"[^"]*"|[^\s|]+/g) || [])
+  .filter((w) => !/^!|[*?\\]/.test(w) && (w[0] === '"' || !w.includes(":")))
+  .map((w) => w.replaceAll('"', "").toLowerCase()).filter(Boolean);
+
+function marked(name) {
+  const lower = name.toLowerCase();
+  // Some letters change length in lower case, so places wouldn't line up.
+  if (lower.length !== name.length) return [name];
+  const on = new Array(name.length).fill(false);
+  for (const word of plain()) {
+    for (let i = lower.indexOf(word); i >= 0; i = lower.indexOf(word, i + 1)) on.fill(true, i, i + word.length);
+  }
+  const parts = [];
+  for (let i = 0; i < name.length;) {
+    let end = i;
+    while (end < name.length && on[end] === on[i]) end++;
+    parts.push(on[i] ? el("mark", null, name.slice(i, end)) : name.slice(i, end));
+    i = end;
+  }
+  return parts;
+}
+
+function gotHits(result, again) {
+  if (!again && result.id !== find.id) return;
+  find.result = result;
+  if (state.page !== "search" || !page) return;
+  if (result.hint) {
+    page.status.textContent = result.hint;
+    return;
+  }
+  const { hits, total, bytes, bases, missed } = result;
+  const known = JSON.stringify([hits, find.asked]);
+  if (known !== find.shown) {
+    const same = find.shown.endsWith(JSON.stringify(find.asked) + "]");
+    const held = page.rows.contains(document.activeElement);
+    const top = page.rows.parentNode.scrollTop;
+    find.shown = known;
+    if (!same) find.picked = 0;
+    page.rows.replaceChildren(...hits.map(hitRow));
+    page.rows.parentNode.scrollTop = same ? top : 0;
+    pickHit(Math.min(find.picked, hits.length - 1), held);
+  }
+  if (find.reading && !bases.length) return;
+  page.status.textContent = !bases.length ? "No drive has been read yet."
+    : `${total === 1 ? "1 thing" : `${total.toLocaleString("en-GB")} things`}${bytes ? `, ${size(bytes)},` : ""} on ${bases.join(" and ")}.`
+      + (total > hits.length ? ` Showing the first ${hits.length}.` : "")
+      + (find.reading ? ` Still reading ${find.reading}.` : "")
+      + (missed ? " A lot has changed since, so scan again to be sure." : "");
+}
+
+function hitRow(hit, i) {
+  return el("div.hit", {
+    role: "option", tabindex: -1, "aria-selected": "false",
+    onclick: () => pickHit(i, true),
+    ondblclick: () => openHit(i),
+  },
+    el("span.name", { title: hit.name }, icon(hit.folder ? "folder" : "doc"), el("span", null, marked(hit.name))),
+    el("span.soft", { title: hit.place }, hit.place),
+    el("span", null, size(hit.size)),
+    el("span.soft", null, day(hit.time)));
+}
+
+function pickHit(i, focus) {
+  const { rows, buttons } = page;
+  const hit = find.result?.hits?.[i];
+  rows.children[find.picked]?.setAttribute("aria-selected", "false");
+  buttons.replaceChildren();
+  if (!hit) return;
+  find.picked = i;
+  rows.children[i].setAttribute("aria-selected", "true");
+  if (focus) rows.children[i].focus();
+  const save = el("button.button", { title: "Everything found, as a table for Excel", onclick: () =>
+    ask("export", { text: find.text, order: find.order, back: find.back }) }, "Save this list");
+  buttons.append(...[
+    !known.admin && el("button.button", { onclick: () => openHit(i) }, "Open"),
+    el("button.button", { onclick: () => openHit(i, true) }, "Show in File Explorer"),
+    el("button.button", { onclick: (e) => copy(`${hit.place}\\${hit.name}`, e.target) }, "Copy path"),
+    save].filter(Boolean));
+}
+
+function openHit(i, show = false) {
+  const hit = find.result?.hits?.[i];
+  if (hit) ask("open_hit", { at: hit.at, show });
+}
+
+function hitKeys(e) {
+  const to = { ArrowDown: 1, ArrowUp: -1, PageDown: 12, PageUp: -12 }[e.key];
+  const last = page.rows.children.length - 1;
+  if (to === -1 && find.picked === 0) page.box.focus();
+  else if (to) pickHit(Math.max(0, Math.min(last, find.picked + to)), true);
+  else if (e.key === "Home") pickHit(0, true);
+  else if (e.key === "End") pickHit(last, true);
+  else if (e.key === "Enter") openHit(find.picked, e.ctrlKey);
+  else if (e.key === "c" && e.ctrlKey) page.buttons.querySelector("button:nth-last-child(2)")?.click();
+  else return;
+  e.preventDefault();
+}
+
+function searchFor(text) {
+  find.text = text;
+  Object.assign(find, { order: "size", back: true });
+  go("search");
+}
+
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    if (state.page === "search" && page) { page.box.focus(); page.box.select(); } else go("search");
+  }
+});
+
+// ---- Copies ---------------------------------------------------------------
+
+function drawCopies() {
+  const same = state.same;
+  const body = [el("h1", null, "Duplicates"), el("p.soft", null,
+    "Finds files of 1 MB and up with exactly the same contents, whatever they are called. Windows' own files are left out.")];
+  if (state.working === "copies") {
+    state.line = el("p", { role: "status" }, "Reading the names on your drives.");
+    body.push(el("div.wide.panel.gap", null, state.line, el("button.button", { onclick: () => ask("stop") }, "Stop")));
+  } else {
+    body.push(el("div.wide.panel.gap", null,
+      el("div", null,
+        el("h2", null, !same ? "Every drive is searched" : !same.total ? "No duplicates were found" : `${size(same.extra)} is in extra copies`),
+        el("p.soft", null, same?.total
+          ? "Programs and games often need their own copy. Photos, videos and downloads are the ones to look at."
+          : "This reads the files that could be the same, so it can take a few minutes.")),
+      el("button.button" + (same ? "" : ".main"), {
+        onclick: () => { state.working = "copies"; ask("dupes"); draw(); },
+      }, same ? "Look again" : "Look for duplicates")));
+    if (same?.total) {
+      body.push(el("div.panel.copies", null, same.groups.map((g, i) => el("details", null,
+        el("summary", null, el("span.name", null, el("b", null, g.paths[0].split("\\").pop()),
+          el("span", null, `${g.paths.length} copies of ${size(g.size)}`)), el("span.figure", null, size(g.size * (g.paths.length - 1)))),
+        el("ul.paths", null, g.paths.map((path, n) => el("li", null,
+          el("button", { title: "Show in File Explorer", onclick: () => ask("open_same", { group: i, path: n }) }, path))))))));
+      if (same.total > same.groups.length) body.push(el("p.soft.end", null, `Showing the largest ${same.groups.length} of ${same.total.toLocaleString("en-GB")}.`));
+    }
+  }
+  main.replaceChildren(el("div.page", null, body));
+}
+
+// ---- What has grown -------------------------------------------------------
+
+function ago(time) {
+  const hours = (Date.now() / 1000 - time) / 3600;
+  if (hours < 1) return "less than an hour ago";
+  if (hours < 36) return `${count(Math.round(hours), "hour")} ago`;
+  return `${count(Math.round(hours / 24), "day")} ago`;
+}
+
+function drawChanges() {
+  const f = state.found;
+  const body = [el("h1", null, "What has changed")];
+  const button = el("button.button.main", { onclick: () => { state.found = null; ask("drives"); go("storage"); } }, icon("drive"), "Choose a drive");
+  if (!f || !f.whole) {
+    body.push(el("p.soft", null, "See which folders grew or shrank since the last time you scanned a drive."),
+      el("div.wide.panel.gap", null, el("div", null, el("h2", null, "Scan a whole drive first"),
+        el("p.soft", null, "Folder sizes are remembered once a day, on this PC only.")), button));
+  } else if (!f.since) {
+    body.push(el("p.soft", null, `This is the first scan of ${f.base} that Stowaway remembers. Scan it again another day to see what has grown.`));
+  } else {
+    const grown = f.changes.reduce((s, c) => s + c.now - c.was, 0);
+    body.push(el("p.soft", null, `On ${f.base}, compared with ${ago(f.since)}. ` + (f.changes.length
+      ? grown >= 0 ? `Together these take up ${size(grown)} more.` : `Together these take up ${size(-grown)} less.`
+      : "Nothing changed by more than 50 MB.")));
+    const most = Math.max(...f.changes.map((c) => Math.abs(c.now - c.was)), 1);
+    if (f.changes.length) body.push(el("div.panel.changes", null, f.changes.map((c, i) => {
+      const more = c.now - c.was;
+      const bar = el("i");
+      bar.style.width = `${Math.max(1, (Math.abs(more) / most) * 100)}%`;
+      const row = el(`button.change.${more > 0 ? "yours" : "safe"}`, {
+        title: c.now ? "Show in File Explorer" : null, disabled: !c.now,
+        onclick: () => ask("open_change", { change: i }),
+      },
+        el("span.figure", null, `${more > 0 ? "+" : "−"}${size(Math.abs(more))}`),
+        el("span.name", null, el("b", null, c.path.split("\\").pop()), el("span", { title: c.path }, c.path)),
+        el("span.soft", null, !c.was ? "New" : !c.now ? "Gone" : `${size(c.was)} before, ${size(c.now)} now`),
+        el("span.grew", null, bar));
+      return row;
+    })));
+  }
+  main.replaceChildren(el("div.page", null, body));
+}
+
+Object.assign(hear, {
+  hits: (r) => gotHits(r),
+  indexing({ base }) {
+    find.reading = base;
+    if (state.page === "search" && page) { page.status.textContent = `Reading the names on ${base}.`; seek(); }
+  },
+  indexed() { find.reading = ""; if (state.page === "search" && page) seek(); },
+  comparing() { if (state.working === "copies") state.comparing = true; },
+  dupes(r) {
+    if (!r.stopped) state.same = r;
+    state.working = "";
+    state.comparing = false;
+    if (state.page === "copies") drawCopies();
+  },
+});

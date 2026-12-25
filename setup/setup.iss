@@ -69,6 +69,6 @@ Filename: "{app}\stowaway.exe"; Description: "Open {#App}"; Flags: nowait postin
 
 #ifndef Try
 [UninstallDelete]
-; The window's own settings and cache. Nothing else is kept anywhere.
+; Settings, folder sizes from earlier scans and the window's cache.
 Type: filesandordirs; Name: "{localappdata}\Stowaway"
 #endif

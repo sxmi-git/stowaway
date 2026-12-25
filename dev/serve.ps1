@@ -7,6 +7,7 @@ $files = @{
     '/' = 'ui\index.html', 'text/html'; '/style.css' = 'ui\style.css', 'text/css'
     '/app.js' = 'ui\app.js', 'text/javascript'; '/map.js' = 'ui\map.js', 'text/javascript'
     '/stack.js' = 'ui\stack.js', 'text/javascript'; '/icons.js' = 'ui\icons.js', 'text/javascript'
+    '/search.js' = 'ui\search.js', 'text/javascript'; '/start.js' = 'ui\start.js', 'text/javascript'
     '/demo.js' = 'dev\demo.js', 'text/javascript'
 }
 while ($true) {

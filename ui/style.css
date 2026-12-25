@@ -232,6 +232,7 @@ main.fixed { overflow: hidden; display: flex; flex-direction: column; }
 .share { position: relative; height: 16px; background: var(--ground); border-radius: 3px; overflow: hidden; font-size: 11px; line-height: 16px; text-align: right; padding-right: 6px; }
 .share i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--press) 42%, transparent); }
 .share span { position: relative; }
+button.line { width: 100%; }
 .types .line { grid-template-columns: 1fr 74px 62px; padding-left: 12px; }
 .types .line > :nth-child(n+2) { text-align: right; }
 .types .line > :first-child { overflow: hidden; text-overflow: ellipsis; }
@@ -241,6 +242,54 @@ main.fixed { overflow: hidden; display: flex; flex-direction: column; }
 .under { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 36px; }
 .under > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .under .row-of-buttons { margin: 0; flex: none; }
+
+/* Searching */
+.finder { display: flex; align-items: center; gap: 12px; padding: 0 16px; flex: none; }
+.finder:focus-within { border-color: var(--press); }
+.finder svg { color: var(--soft); }
+.finder input { flex: 1; min-width: 0; height: 48px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: 17px "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: text; }
+.finder input::placeholder { color: var(--soft); }
+.chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; flex: none; }
+.chip { padding: 4px 11px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel); font-size: 13px; }
+.chip:hover { border-color: var(--soft); }
+.chip[aria-pressed=true] { background: var(--press); border-color: var(--press); color: var(--press-ink); }
+.help { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 2px 14px; padding: 8px; margin-bottom: 12px; flex: 0 1 auto; min-height: 0; overflow: auto; }
+.help:not([hidden]) + .hits { display: none; }
+.help:not([hidden]) ~ .under { margin-top: auto; }
+.help button { padding: 5px 8px; border-radius: 6px; }
+.help button:hover { background: var(--raised); }
+.help b { display: block; font-weight: 600; }
+.help span { font-size: 12.5px; }
+.hits { flex: 1; min-height: 0; overflow: auto; margin-bottom: 12px; }
+.hit { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(100px, 1fr) 82px 104px; gap: 14px; align-items: center; height: 29px; padding: 0 14px; font-size: 13px; white-space: nowrap; }
+.hit > * { overflow: hidden; text-overflow: ellipsis; }
+.hit > :nth-child(n+3) { text-align: right; }
+.hit.head { position: sticky; top: 0; z-index: 1; height: 33px; background: var(--raised); border-bottom: 1px solid var(--edge); color: var(--soft); }
+.hit.head button:hover, .hit.head [aria-pressed=true] { color: var(--ink); }
+.hit.head i { display: inline-block; margin-left: 6px; border: 4px solid transparent; vertical-align: 1px; }
+.hit.head .falling { border-top-color: currentColor; border-bottom: 0; }
+.hit.head .rising { border-bottom-color: currentColor; border-top: 0; }
+.hit .name { display: flex; align-items: center; gap: 8px; }
+.hit .name span { color: inherit; font-size: inherit; overflow: hidden; text-overflow: ellipsis; }
+.hit .name svg { width: 16px; height: 16px; color: var(--soft); }
+.hit:not(.head):hover { background: var(--raised); }
+.hit[aria-selected=true] { background: color-mix(in srgb, var(--press) 26%, var(--panel)); }
+.hit:focus-visible { outline-offset: -2px; }
+mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: var(--press); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+
+/* Duplicates and changes */
+.gap { margin-top: 18px; }
+.copies, .changes { margin-top: 16px; padding: 6px; }
+.copies summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px; border-radius: 8px; list-style: none; }
+.copies summary:hover, .copies details[open] { background: var(--raised); border-radius: 8px; }
+.copies .paths { margin: 0; padding: 2px 12px 12px; }
+.copies .paths li { padding: 2px 0; }
+.change { display: grid; grid-template-columns: 96px 1fr auto; gap: 2px 16px; align-items: center; width: 100%; padding: 9px 12px; border-radius: 8px; }
+.change:hover:enabled { background: var(--raised); }
+.change > .figure { font-size: 16px; }
+.change > .soft { font-size: 13px; }
+.grew { grid-column: 2 / -1; height: 4px; }
+.grew i { display: block; height: 100%; border-radius: 2px; background: var(--kind); }
 
 /* Free up space, and settings */
 .page { max-width: 960px; margin: 0 auto; }

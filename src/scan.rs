@@ -1,5 +1,6 @@
 //! Walks a drive or folder and adds up what each part really takes up. Read only.
 
+use crate::index::{Index, New, seconds};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -13,14 +14,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use windows_sys::Win32::Storage::FileSystem::*;
 
 /// Files smaller than this are added to their folder and not kept by name.
-const KEEP_FILE: u64 = 1 << 20;
+pub const KEEP_FILE: u64 = 1 << 20;
 
 /// Nothing real is nested this deep. The limit stops a folder made to be
 /// endless from using up the stack.
-const DEEPEST: usize = 400;
+pub const DEEPEST: usize = 400;
 
 /// OneDrive and similar: the file is listed here but its contents are online.
-const ONLINE_ONLY: u32 =
+pub const ONLINE_ONLY: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 #[derive(Default, Debug)]
@@ -41,6 +42,8 @@ pub struct Progress {
     pub stop: AtomicBool,
     /// Size and number of files for each file type.
     pub types: Mutex<HashMap<String, (u64, u64)>>,
+    /// Every name that was seen, for searching.
+    pub index: Mutex<Index>,
 }
 
 /// The \\?\ prefix lets Windows accept paths longer than 260 characters.
@@ -55,10 +58,19 @@ pub fn long(path: &str) -> PathBuf {
 
 /// `root` is a drive such as `C:` or the full path of a folder.
 pub fn scan(root: &str, progress: &Progress) -> Node {
-    walk(&long(root), String::new(), false, 0, progress)
+    *progress.index.lock().unwrap() = Index::new(root);
+    let node = walk(&long(root), String::new(), 0, false, 0, progress);
+    progress.index.lock().unwrap().add_up(1);
+    node
 }
 
-fn walk(path: &Path, name: String, shared_store: bool, depth: usize, p: &Progress) -> Node {
+/// Adds what is in a folder to an index that already has the folder itself.
+pub fn walk_into(path: &Path, number: u32, p: &Progress) {
+    walk(path, String::new(), number, false, 0, p);
+}
+
+/// `number` is the folder in the index.
+fn walk(path: &Path, name: String, number: u32, shared_store: bool, depth: usize, p: &Progress) -> Node {
     let mut node = Node { name, ..Default::default() };
     if p.stop.load(Relaxed) {
         return node;
@@ -71,7 +83,8 @@ fn walk(path: &Path, name: String, shared_store: bool, depth: usize, p: &Progres
         }
     };
 
-    let mut folders: Vec<OsString> = Vec::new();
+    let mut folders: Vec<(OsString, u32)> = Vec::new();
+    let mut files: Vec<(OsString, u64, u32)> = Vec::new();
     let mut types: HashMap<String, (u64, u64)> = HashMap::new();
     for entry in entries.flatten() {
         // On Windows this comes with the listing, so it costs nothing extra.
@@ -84,7 +97,7 @@ fn walk(path: &Path, name: String, shared_store: bool, depth: usize, p: &Progres
         if meta.is_dir() {
             // Listing an online-only folder would make OneDrive download it.
             if attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN == 0 {
-                folders.push(entry.file_name());
+                folders.push((entry.file_name(), seconds(meta.last_write_time())));
             }
             continue;
         }
@@ -101,6 +114,7 @@ fn walk(path: &Path, name: String, shared_store: bool, depth: usize, p: &Progres
         total.1 += 1;
         node.size += size;
         node.files += 1;
+        files.push((entry.file_name(), size, seconds(meta.last_write_time())));
         if size >= KEEP_FILE {
             let name = entry.file_name().to_string_lossy().into_owned();
             node.kids.push(Node { name, size, files: 1, is_file: true, kids: vec![] });
@@ -117,11 +131,23 @@ fn walk(path: &Path, name: String, shared_store: bool, depth: usize, p: &Progres
         }
     }
 
+    let names: Vec<_> = folders.iter().map(|f| &f.0).chain(files.iter().map(|f| &f.0)).map(|n| n.to_string_lossy()).collect();
+    let news: Vec<New> = names
+        .iter()
+        .zip(folders.iter().map(|f| (0, f.1, true)).chain(files.iter().map(|f| (f.1, f.2, false))))
+        .map(|(name, (size, time, folder))| New { name, size, time, folder })
+        .collect();
+    let first = p.index.lock().unwrap().add(number, &news);
+    drop(news);
+    drop(names);
+    drop(files);
+
     let folders: Vec<Node> = folders
         .into_par_iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(i, (name, _))| {
             let shared = shared_store || name.eq_ignore_ascii_case("WinSxS");
-            walk(&path.join(&name), name.to_string_lossy().into_owned(), shared, depth + 1, p)
+            walk(&path.join(&name), name.to_string_lossy().into_owned(), first + i as u32, shared, depth + 1, p)
         })
         .collect();
     for folder in folders {

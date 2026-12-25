@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Shell::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 const MEMORY_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
@@ -230,6 +230,38 @@ fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
         CloseHandle(info.hProcess);
     }
     if code == 0 { Ok(()) } else { Err("Windows refused the change.".into()) }
+}
+
+/// Tells a copy started by `restart_as_admin` not to ask again.
+pub const AGAIN: &str = "--asked";
+
+pub fn is_admin() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// Opens this program again with administrator rights. Windows asks first.
+pub fn restart_as_admin() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (verb, file, arguments) = (wide("runas"), wide(&me.to_string_lossy()), wide(AGAIN));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = arguments.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err("Windows wasn't given permission, so Stowaway carries on as it was.".into());
+    }
+    Ok(())
+}
+
+/// Opens a file or folder the way a double-click would.
+pub fn open(path: &str) {
+    let path = wide(path);
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
 }
 
 /// Free space on the Windows drive.

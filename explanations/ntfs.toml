@@ -1,0 +1,6 @@
+name = "The drive's own records"
+verdict = "keep"
+paths = ["{drive}/$MFT", "{drive}/$MFTMirr", "{drive}/$LogFile", "{drive}/$Extend", "{drive}/$Bitmap", "{drive}/$Secure", "{drive}/$UpCase", "{drive}/$Boot"]
+what = "Where Windows keeps track of every file on the drive. It grows with the number of files."
+if_deleted = "Windows won't let you. The drive would be unreadable without it."
+icon = "drive"

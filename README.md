@@ -13,6 +13,11 @@ part is, whether you can delete it and what happens if you do.
   delete*, *your call*, *leave alone* and *not explained yet*.
 - **Shows everything.** Settings has a second view: a folder tree with a map of
   every large file, coloured by type.
+- **Finds files instantly.** Every name on every drive is searched as you type,
+  and results keep up as files change. See [searching](#searching).
+- **Shows what grew.** Scan a drive again another day to see which folders got
+  bigger or smaller.
+- **Finds duplicates**, by comparing contents rather than names.
 - **Frees up space**, only when you press a button:
   - moves a folder to another drive, leaving a link so programs still find it
   - shrinks a folder in place with Windows' own file compression, and undoes it
@@ -23,6 +28,40 @@ It doesn't delete what it finds. It tells you where to do that yourself.
 
 ![The folder tree and map](docs/map.jpg)
 
+## Searching
+
+![Searching every drive for videos](docs/search.jpg)
+
+Works like [Everything](https://www.voidtools.com), which inspired it, and uses
+the same words where it can:
+
+| Type | To find |
+| --- | --- |
+| `beach 2024` | names with both words |
+| `"beach 2024"` | exactly that |
+| `cat\|dog` | either one |
+| `!draft` | without that word |
+| `*.psd` | `*` is any letters, `?` is one |
+| `ext:mp4;mkv` | file types |
+| `video:` `pic:` `audio:` `doc:` `zip:` `exe:` | kinds of file |
+| `size:>1gb` `size:10mb..50mb` | sizes |
+| `dm:week` `dm:2024` `dm:<2023-06` | when it last changed |
+| `old:6m` | not changed for that long (`d`, `w`, `m`, `y`) |
+| `path:downloads` | anywhere in the full path |
+| `folder:` `file:` | only folders, or only files |
+
+Ctrl+F opens search from anywhere. Enter opens a result, Ctrl+Enter shows it in
+File Explorer. "Save this list" writes everything found to a CSV file.
+
+## Running as administrator
+
+Optional, from the start page or Settings. Stowaway then reads an NTFS drive's
+own table of files in one go, as WizTree does, instead of opening every folder.
+That is faster and includes folders Windows keeps private. Settings can make it
+always start this way; Windows still asks each time. While running like this it
+shows files in File Explorer but won't open them, because whatever it opened
+would run as administrator too.
+
 ## Installing
 
 Needs 64-bit Windows 10 (1809) or 11. The setup asks for an administrator, so
@@ -32,8 +71,13 @@ Windows may warn you about it.
 ## What to know
 
 - Scanning only reads names and sizes. Stowaway has no network code of its own.
-- It runs without administrator rights, so other accounts and a few Windows
-  folders can't be measured. It says how much that is.
+- It remembers the names and sizes of folders over 10 MB from up to 12 scans per
+  drive, to show what grew. That and the settings are in `%LOCALAPPDATA%\Stowaway`
+  and go when you uninstall.
+- Without administrator rights, other accounts and a few Windows folders can't be
+  measured. It says how much that is.
+- Looking for duplicates reads the files that could be the same. Online-only
+  files are left alone.
 - Page file and hibernation changes go through Windows' own `reg.exe` and
   `powercfg.exe`, and Windows asks for permission each time.
 - Moving copies the folder, compares every byte, and only then removes the
