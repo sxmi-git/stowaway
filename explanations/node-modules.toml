@@ -5,3 +5,4 @@ what = "Code libraries that JavaScript projects download."
 if_deleted = "Those projects won't run until you type \"npm install\" in them again."
 how = "Clear the projects you are not working on. Keep any where you have edited a library by hand."
 icon = "code"
+delete = true

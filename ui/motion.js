@@ -56,21 +56,23 @@ function follow(node, goal, show) {
 }
 
 // Makes a change to a list, then lets every row travel from where it was.
-// Rows are told apart by `name(row)`. Returns the rows that are new.
+// Rows are told apart by `name(row)`. Returns the rows that are new. When the
+// change makes a new list as well, `list` is a function that finds it.
 function glide(list, view, name, change) {
+  const rows = () => (typeof list === "function" ? list() : list).children;
   if (calm()) { change(); return []; }
   const frame = view.getBoundingClientRect();
   const seen = (top, height) => top < frame.bottom && top + height > frame.top;
   const before = new Map();
-  for (const row of list.children) before.set(name(row), row.getBoundingClientRect().top);
+  for (const row of rows()) before.set(name(row), row.getBoundingClientRect().top);
   change();
   const moves = [];
   const fresh = [];
-  for (const row of list.children) {
+  for (const row of rows()) {
     // Anything still on its way sets off again from where it had got to.
     for (const a of row.getAnimations()) if (a.id === "glide") a.cancel();
   }
-  for (const row of list.children) {
+  for (const row of rows()) {
     const { top, height } = row.getBoundingClientRect();
     const old = before.get(name(row));
     if (old === undefined) { if (seen(top, height)) fresh.push(row); continue; }

@@ -4,3 +4,4 @@ paths = ["{home}/.cache/huggingface"]
 what = "AI models and datasets that Python programs have downloaded."
 if_deleted = "They download again when a program needs them."
 icon = "memory"
+delete = true

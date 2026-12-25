@@ -109,6 +109,8 @@ nav svg { width: 24px; height: 24px; }
 .button.main:hover { filter: brightness(1.08); }
 .button:disabled { opacity: .5; }
 .button svg { width: 17px; height: 17px; }
+.button.risk { border-color: color-mix(in srgb, var(--keep) 70%, var(--edge)); }
+.button.risk:hover { background: color-mix(in srgb, var(--keep) 26%, var(--raised)); }
 .quiet { color: var(--soft); }
 .quiet:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .row-of-buttons { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-top: 16px; align-items: center; }
@@ -194,6 +196,10 @@ main.fixed { overflow: hidden; display: flex; flex-direction: column; }
 .paths { margin: 12px 0 0; padding: 0; list-style: none; }
 .paths button { color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; }
 .paths button:hover { color: var(--ink); text-decoration: underline; }
+.paths li { display: flex; align-items: center; gap: 8px; }
+.toss { flex: none; display: grid; place-items: center; width: 24px; height: 22px; border-radius: 5px; }
+.toss svg { width: 15px; height: 15px; }
+.paths .toss:hover { background: color-mix(in srgb, var(--keep) 30%, var(--panel)); }
 .end { padding: 14px; font-size: 13px; }
 
 /* The tree and map look */
@@ -296,6 +302,28 @@ mark { background: none; color: inherit; font-weight: 700; text-decoration: unde
 .grew { grid-column: 2 / -1; height: 4px; }
 .grew i { transform-origin: 0 0; display: block; height: 100%; border-radius: 2px; background: var(--kind); }
 
+/* Before something is deleted */
+.asking {
+  width: min(500px, 100vw - 48px);
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  padding: 22px 24px 24px;
+  overflow: auto;
+  color: inherit;
+  background: var(--raised);
+  user-select: text;
+}
+.asking::backdrop { background: rgb(12 18 24 / .45); }
+.asking h2 { font-size: 20px; overflow-wrap: anywhere; }
+.asking p { margin-top: 12px; }
+.asking .paths { margin-top: 5px; }
+.asking .paths li { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 12.5px; }
+.asking .row-of-buttons { margin-top: 22px; }
+.amount { display: flex; align-items: baseline; gap: 10px; }
+.amount .figure { font-size: 27px; line-height: 1.2; }
+.bar { height: 8px; margin-top: 16px; border-radius: 4px; background: var(--ground); overflow: hidden; }
+.bar i { display: block; width: 0; height: 100%; background: var(--press); }
+
 /* Free up space, and settings */
 .page { max-width: 960px; margin: 0 auto; }
 .jobs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 20px 0 14px; }
@@ -342,6 +370,7 @@ legend { padding: 0; margin-bottom: 10px; font: 600 17px "Segoe UI Variable Disp
   & .begun #here { transition: transform .38s cubic-bezier(.3, 1.25, .4, 1), height .2s; }
   & .drive canvas { transition: transform .25s cubic-bezier(.3, 1.4, .5, 1); }
   & :is(.button, .chip, .total, .choice, .drive, nav button) { transition: background-color .14s, border-color .14s, color .14s, transform .1s; }
+  & .bar i { transition: width .15s linear; }
   & .map .over { transition: opacity .12s; }
   & .map .mark { transition: left .26s, top .26s, width .26s, height .26s, opacity .15s; transition-timing-function: cubic-bezier(.2, .75, .2, 1); }
   & .copies details::details-content { height: 0; opacity: 0; overflow: clip; transition: height .24s cubic-bezier(.2, .75, .2, 1), opacity .2s, content-visibility .24s allow-discrete; }

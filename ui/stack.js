@@ -225,7 +225,8 @@ function pile(width, height, slabs, a = width * 0.42) {
 class Stack {
   // layers, top first: { kind, name, size, note, id }. id is null when it
   // can't be opened.
-  constructor(holder, layers, { free, freeNote, onPick, settle }) {
+  // `was` is the stack this one takes over from, when something was deleted.
+  constructor(holder, layers, { free, freeNote, onPick, settle, was }) {
     this.holder = holder;
     this.layers = Stack.join(layers, 24).map((l, i) => ({ ...l, seed: i * 7 + 3, out: 0, speed: 0, dull: 0 }));
     this.free = free;
@@ -237,6 +238,9 @@ class Stack {
     // The stack is laid once, when a scan finishes.
     this.laying = !!settle && !calm();
     this.born = 0;
+    // What is gone slides out, and then the slabs above it come down.
+    this.was = calm() || !was?.layers.every((l) => l.plain) ? null : was.layers;
+    this.gone = [];
     this.names = this.laying ? 0 : 1;
     this.canvas = document.createElement("canvas");
     this.canvas.setAttribute("role", "img");
@@ -265,6 +269,28 @@ class Stack {
     this.hover = layer;
     this.canvas.style.cursor = layer?.id != null ? "pointer" : "";
     this.wake();
+  }
+
+  // Works out who left and how far everybody above has to come down.
+  replace() {
+    const same = (l, o) => l.name === o.name && l.kind === o.kind;
+    this.gone = [];
+    let raised = 0;
+    let under = -1;
+    // From the bottom up. The bottom stays put.
+    for (const o of [...this.was].reverse()) {
+      const i = this.layers.findIndex((l) => same(l, o));
+      if (i >= 0) {
+        Object.assign(this.layers[i], { seed: o.seed, lift: raised });
+        under = i;
+      } else if (under >= 0) {
+        // Drawn right after the slab it rested on.
+        this.gone.push({ plain: o.plain, thick: o.thick, x: o.x, y: this.layers[under].top - raised - o.thick, on: under });
+        raised += o.thick;
+      }
+    }
+    this.was = null;
+    this.left = 0;
   }
 
   at(e) {
@@ -347,12 +373,28 @@ class Stack {
       if (Math.abs(dull - l.dull) > 0.01) moving = true; else l.dull = dull;
     }
     shadow(g, x, y, a);
+    if (this.was) this.replace();
+    this.left ||= now;
+    const since = (now - this.left) / 1000;
+    const AWAY = 0.3;
+    const leave = (on) => {
+      for (const o of this.gone) {
+        if (o.on !== on) continue;
+        const t = Math.min(1, since / AWAY);
+        g.globalAlpha = 1 - t * t;
+        place(g, o.plain, o.x + t * t * a * 0.9, o.y + t * t * a * 0.9 * FLAT);
+        g.globalAlpha = 1;
+      }
+      moving ||= this.gone.length > 0;
+    };
+    if (since > AWAY) this.gone = [];
 
     // From the bottom up, so that each slab rests on the one below.
     const age = (now - this.born) / 1000;
     let falling = false;
     const colours = {};
     for (let i = layers.length - 1; i >= 0; i--) {
+      if (i < layers.length - 1) leave(i + 1);
       const l = layers[i];
       const roll = dice(l.seed);
       const [aside, width, tone] = [(roll() - 0.5) * 7, a - roll() * 7, 0.93 + roll() * 0.12];
@@ -365,6 +407,11 @@ class Stack {
         if (t <= 0) continue;
         up = landed(t) ? 0 : fallen(t, 110);
         g.globalAlpha = Math.min(1, t * 9);
+      }
+      if (l.lift) {
+        const t = since - AWAY * 0.7;
+        up = landed(t) ? l.lift = 0 : t > 0 ? fallen(t, l.lift) : l.lift;
+        moving = true;
       }
       const slide = l.out * a * 0.11;
       l.x = x + aside + slide;
@@ -382,6 +429,7 @@ class Stack {
         place(g, l.faint, l.x, l.y);
       }
     }
+    leave(0);
     g.globalAlpha = 1;
     if (this.laying && !falling) this.laying = false;
     if (this.free) ghost(g, x, this.roof, a, this.gap, "rgba(150,175,195,.38)");

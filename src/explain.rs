@@ -46,6 +46,10 @@ pub struct Explanation {
     /// Set to true where shrinking the files in place is pointless or unwise.
     #[serde(default)]
     pub no_compress: bool,
+    /// Set to true for things of the person's own that can simply be deleted.
+    /// What is safe always can.
+    #[serde(default)]
+    pub delete: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +82,7 @@ pub struct Item {
     pub pattern: String,
     pub tool: Option<Tool>,
     pub compress: bool,
+    pub delete: bool,
     pub icon: String,
 }
 
@@ -103,6 +108,20 @@ impl Places {
             ("{programs}", var("ProgramFiles")),
             ("{windows}", var("SystemRoot")),
             ("{drive}", drive.to_string()),
+        ])
+    }
+
+    #[cfg(test)]
+    pub fn made_up() -> Self {
+        Self(vec![
+            ("{local}", r"C:\Users\sam\AppData\Local".into()),
+            ("{roaming}", r"C:\Users\sam\AppData\Roaming".into()),
+            ("{home}", r"C:\Users\sam".into()),
+            ("{programdata}", r"C:\ProgramData".into()),
+            ("{programs86}", r"C:\Program Files (x86)".into()),
+            ("{programs}", r"C:\Program Files".into()),
+            ("{windows}", r"C:\Windows".into()),
+            ("{drive}", "C:".into()),
         ])
     }
 
@@ -144,7 +163,72 @@ impl Places {
     }
 }
 
-fn split(path: &str) -> Vec<String> {
+/// Every pattern that is about this drive, the most exact first.
+fn rules(explanations: &[Explanation], places: &Places, drive: &str) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for (i, e) in explanations.iter().enumerate() {
+        for pattern in &e.paths {
+            if let Some(mut parts) = places.resolve(pattern, drive) {
+                let anywhere = parts.first().is_some_and(|p| p == "**");
+                if anywhere {
+                    parts.remove(0);
+                }
+                rules.push(Rule { parts, anywhere, explanation: i });
+            }
+        }
+    }
+    rules.sort_by_key(Rule::vagueness);
+    rules
+}
+
+/// Looks up single places on a drive.
+pub struct Guide {
+    explanations: Vec<Explanation>,
+    rules: Vec<Rule>,
+}
+
+impl Guide {
+    pub fn new(drive: &str, places: &Places) -> Self {
+        let explanations = load();
+        let rules = rules(&explanations, places, drive);
+        Self { explanations, rules }
+    }
+
+    /// The closest explanation of a path below the drive, in lower case, and
+    /// how many of its parts that is about: fewer than all of them when it is
+    /// only about a folder around it.
+    pub fn about(&self, path: &[String], is_file: bool) -> Option<(&Explanation, usize)> {
+        (1..=path.len()).rev().find_map(|n| {
+            let rule = self.rules.iter().find(|r| r.matches(&path[..n], is_file && n == path.len()))?;
+            Some((&self.explanations[rule.explanation], n))
+        })
+    }
+
+    /// Something in this folder that is best left alone.
+    pub fn best_left(&self, folder: &std::path::Path, path: &[String]) -> Option<&Explanation> {
+        self.rules
+            .iter()
+            .filter(|r| self.explanations[r.explanation].verdict == Verdict::Keep)
+            .filter(|r| !r.anywhere && r.parts.len() > path.len())
+            .find(|r| r.parts.iter().zip(path).all(|(pattern, name)| glob(pattern, name)) && there(folder, &r.parts[path.len()..]))
+            .map(|r| &self.explanations[r.explanation])
+    }
+}
+
+/// Whether a folder has something in it that fits the pattern.
+fn there(folder: &std::path::Path, parts: &[String]) -> bool {
+    let Some((first, rest)) = parts.split_first() else { return folder.symlink_metadata().is_ok() };
+    if !first.contains('*') {
+        return there(&folder.join(first), rest);
+    }
+    folder.read_dir().is_ok_and(|names| {
+        names.flatten().any(|e| {
+            glob(first, &e.file_name().to_string_lossy().to_lowercase()) && there(&e.path(), rest)
+        })
+    })
+}
+
+pub fn split(path: &str) -> Vec<String> {
     path.split('\\').filter(|s| !s.is_empty()).map(str::to_lowercase).collect()
 }
 
@@ -229,19 +313,7 @@ pub fn sort(root: &Node, base: &str, places: &Places, explanations: &[Explanatio
     let mut real: Vec<String> =
         below.split('\\').filter(|s| !s.is_empty()).map(String::from).collect();
     let mut path = split(below);
-    let mut rules = Vec::new();
-    for (i, e) in explanations.iter().enumerate() {
-        for pattern in &e.paths {
-            if let Some(mut parts) = places.resolve(pattern, drive) {
-                let anywhere = parts.first().is_some_and(|p| p == "**");
-                if anywhere {
-                    parts.remove(0);
-                }
-                rules.push(Rule { parts, anywhere, explanation: i });
-            }
-        }
-    }
-    rules.sort_by_key(Rule::vagueness);
+    let rules = rules(explanations, places, drive);
 
     // Folders that only hold other folders: name what is inside them instead.
     let mut containers: Vec<_> = ["{drive}", "{drive}/Users", "{home}", "{home}/AppData", "{local}",
@@ -288,7 +360,7 @@ pub fn sort(root: &Node, base: &str, places: &Places, explanations: &[Explanatio
 impl Sorter<'_> {
     fn explain<'n>(&mut self, node: &'n Node, path: &mut Vec<String>, real: &mut Vec<String>) -> Rest<'n> {
         let mut rest = Rest { node, size: node.size, files: node.files, kids: vec![] };
-        for kid in &node.kids {
+        for kid in node.kids.iter().filter(|k| !k.gone) {
             path.push(kid.name.to_lowercase());
             real.push(kid.name.clone());
             let left = self.explain(kid, path, real);
@@ -330,6 +402,7 @@ impl Sorter<'_> {
                     pattern: String::new(),
                     tool: e.tool,
                     compress: !node.is_file && e.verdict == Verdict::Yours && !e.no_compress,
+                    delete: e.verdict == Verdict::Safe || e.delete,
                     icon: e.icon.clone(),
                 });
                 self.path_sizes.push(vec![]);
@@ -394,6 +467,8 @@ impl Sorter<'_> {
             tool: None,
             compress: !rest.node.is_file
                 && around.is_none_or(|e| e.verdict == Verdict::Yours && !e.no_compress),
+            // A part of a program is no use without the rest.
+            delete: around.is_none_or(|e| e.verdict != Verdict::Keep && !e.each),
             icon: around.map_or("folder", |e| &e.icon).to_string(),
         });
         self.path_sizes.push(vec![(rest.size, path)]);
@@ -407,16 +482,7 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     fn places() -> Places {
-        Places(vec![
-            ("{local}", r"C:\Users\sam\AppData\Local".into()),
-            ("{roaming}", r"C:\Users\sam\AppData\Roaming".into()),
-            ("{home}", r"C:\Users\sam".into()),
-            ("{programdata}", r"C:\ProgramData".into()),
-            ("{programs86}", r"C:\Program Files (x86)".into()),
-            ("{programs}", r"C:\Program Files".into()),
-            ("{windows}", r"C:\Windows".into()),
-            ("{drive}", "C:".into()),
-        ])
+        Places::made_up()
     }
 
     /// Builds a drive from a list of (path, size in MB).
@@ -522,6 +588,33 @@ mod tests {
         let r = sort(&files, r"C:\Windows\System32", &places(), &load());
         assert_eq!(find(&r, "Holiday").verdict, Verdict::Keep);
         assert!(!find(&r, "Holiday").compress);
+    }
+
+    #[test]
+    fn places_can_be_looked_up() {
+        let guide = Guide::new("C:", &places());
+        let about = |path: &str, is_file| guide.about(&split(path), is_file).map(|(e, n)| (e.name.as_str(), n));
+        let chrome = r"Users\sam\AppData\Local\Google\Chrome\User Data";
+        assert_eq!(about(&format!(r"{chrome}\Default\Cache\f_01"), true), Some(("Chrome's saved web pages", 9)));
+        assert_eq!(about(&format!(r"{chrome}\Default\Bookmarks"), true), Some(("Chrome profile", 7)));
+        assert_eq!(about(r"Windows\Temp\setup.log", true), Some(("Windows temporary files", 2)));
+        assert_eq!(about(r"Windows\explorer.exe", true), Some(("Windows", 1)));
+        assert_eq!(about(r"Films\a.mkv", true), None);
+        assert_eq!(about(r"code\site\node_modules", false), Some(("Project packages (node_modules)", 3)));
+        // A file that happens to have the name of such a folder.
+        assert_eq!(about(r"code\site\node_modules", true), None);
+    }
+
+    #[test]
+    fn what_a_folder_holds_is_noticed() {
+        let guide = Guide::new("C:", &places());
+        let home = std::env::temp_dir().join(format!("stowaway-holds-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(r"Chrome\User Data")).unwrap();
+        let path = split(r"Users\sam\AppData\Local\Google");
+        assert_eq!(guide.best_left(&home, &path).unwrap().name, "Chrome profile");
+        std::fs::remove_dir(home.join(r"Chrome\User Data")).unwrap();
+        assert!(guide.best_left(&home, &path).is_none());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

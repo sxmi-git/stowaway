@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod compress;
+mod delete;
 mod dupes;
 mod explain;
 mod history;
@@ -19,6 +20,7 @@ mod scan;
 mod system;
 mod watch;
 
+use delete::{Target, Weight};
 use explain::{Item, Places};
 use index::Index;
 use scan::{Node, Progress};
@@ -79,6 +81,14 @@ enum Ask {
     /// A search result: the number of its index, and its number in there.
     OpenHit { at: (u32, u32), show: bool },
     Export { text: String, order: Order, back: bool },
+    /// Everything an explained item is about, or one of its folders.
+    DeleteItem { item: usize, path: Option<usize> },
+    DeleteNode { node: Vec<usize> },
+    DeleteHits { at: Vec<(u32, u32)> },
+    DeleteSame { group: usize, path: usize },
+    /// The answer to what one of those four asked.
+    Delete { bin: bool },
+    Forget,
     Dupes,
     OpenSame { group: usize, path: usize },
     OpenChange { change: usize },
@@ -137,6 +147,19 @@ struct Found {
     base: String,
     root: Node,
     items: Vec<Item>,
+    /// What is too small to be an item.
+    small: u64,
+    /// The size and number of files of each type.
+    types: Vec<(String, u64, u64)>,
+}
+
+/// What somebody is being asked about, until they answer.
+struct Doomed {
+    targets: Vec<Target>,
+    /// How much each of those holds.
+    was: Vec<Weight>,
+    /// For a duplicate, the other copies. One of them has to be there still.
+    copies: Vec<String>,
 }
 
 struct App {
@@ -164,7 +187,9 @@ struct App {
     version: AtomicU64,
     /// The search that was answered last, and the version it was for.
     answered: Mutex<Option<(String, Order, bool, u64)>>,
+    /// Those that have been deleted since have an empty path.
     same: Mutex<Vec<dupes::Same>>,
+    doomed: Mutex<Option<Doomed>>,
     changes: Mutex<Vec<history::Change>>,
     admin: bool,
     /// The program's own folder for settings and sizes of earlier scans.
@@ -458,10 +483,47 @@ impl App {
             Ask::Export { text, order, back } => {
                 self.work(move |app, _| app.export(&text, order, back));
             }
+            Ask::DeleteItem { item, path } => {
+                let paths = {
+                    let found = self.found.lock().unwrap();
+                    match (found.as_ref().and_then(|f| f.items.get(item)), path) {
+                        (Some(i), None) if i.delete => i.paths.clone(),
+                        (Some(i), Some(n)) if i.delete && n < i.paths.len() => vec![i.paths[n].clone()],
+                        _ => return,
+                    }
+                };
+                self.work(move |app, p| app.doom(paths, vec![], &p));
+            }
+            Ask::DeleteNode { node } => {
+                // What was scanned is not one thing in it.
+                if let Some((path, _)) = self.path_of(&node).filter(|_| !node.is_empty()) {
+                    self.work(move |app, p| app.doom(vec![path], vec![], &p));
+                }
+            }
+            Ask::DeleteHits { at } => self.work(move |app, p| {
+                let paths: Vec<String> = at.into_iter().filter_map(|at| app.hit(at)).collect();
+                if !paths.is_empty() {
+                    app.doom(paths, vec![], &p);
+                }
+            }),
+            Ask::DeleteSame { group, path } => {
+                let mut copies = match self.same.lock().unwrap().get(group) {
+                    Some(same) if same.paths.get(path).is_some_and(|p| !p.is_empty()) => same.paths.clone(),
+                    _ => return,
+                };
+                let path = copies.swap_remove(path);
+                copies.retain(|p| !p.is_empty());
+                self.work(move |app, p| match copies.is_empty() {
+                    true => app.tell("message", json!({ "text": "That is the last copy, so it stays." })),
+                    false => app.doom(vec![path], copies, &p),
+                });
+            }
+            Ask::Delete { bin } => self.work(move |app, p| app.delete(bin, &p)),
+            Ask::Forget => *self.doomed.lock().unwrap() = None,
             Ask::Dupes => self.work(|app, p| app.dupes(&p)),
             Ask::OpenSame { group, path } => {
                 let same = self.same.lock().unwrap();
-                if let Some(path) = same.get(group).and_then(|g| g.paths.get(path)) {
+                if let Some(path) = same.get(group).and_then(|g| g.paths.get(path)).filter(|p| !p.is_empty()) {
                     show_in_explorer(path);
                 }
             }
@@ -515,34 +577,15 @@ impl App {
             _ => None,
         };
         let (since, changes) = compared.map_or((None, vec![]), |(time, list)| (Some(time), list));
-        let report = explain::sort(&root, &base, &Places::of_this_pc(&base[..2]), &explain::load());
-
-        let types: Vec<Value> = types
-            .into_iter()
-            .take(60)
-            .map(|(name, size, files)| json!({ "name": name, "size": size, "files": files }))
-            .collect();
-
-        self.tell(
-            "found",
-            json!({
-                "base": base,
-                // Asked again: a scan takes a while and the drive is in use.
-                "drive": scan::drive(&base[..2]),
-                "whole": whole,
-                "items": report.items,
-                "small": report.small_size,
-                "counted": report.counted,
-                "files": root.files,
-                "denied": p.denied.load(Relaxed),
-                "types": types,
-                "since": since,
-                "changes": changes,
-            }),
-        );
+        let mut found = Found { base, root, items: vec![], small: 0, types };
+        found.explain();
+        let mut told = found.told();
+        told["denied"] = json!(p.denied.load(Relaxed));
+        told["since"] = json!(since);
+        told["changes"] = json!(changes);
+        self.tell("found", told);
         *self.changes.lock().unwrap() = changes;
-        let new = Some(Found { base, root, items: report.items });
-        let old = std::mem::replace(&mut *self.found.lock().unwrap(), new);
+        let old = self.found.lock().unwrap().replace(found);
         self.tell("ready", json!({}));
         // Clearing away a large tree takes a moment, so nobody waits for it.
         drop(old);
@@ -731,6 +774,117 @@ impl App {
         *self.same.lock().unwrap() = same;
     }
 
+    /// Works out whether these may be deleted and what that would mean, for the
+    /// page to ask about.
+    fn doom(&self, paths: Vec<String>, copies: Vec<String>, p: &Progress) {
+        *self.doomed.lock().unwrap() = None;
+        let about = json!({ "paths": paths[..paths.len().min(5)], "many": paths.len(), "copy": !copies.is_empty() });
+        let tell = |more: Value| {
+            let mut told = about.clone();
+            told.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+            self.tell("doomed", told);
+        };
+        tell(json!({}));
+        let checked = self.watched(p, || {
+            let targets = delete::Fence::of_this_pc(self.data.as_deref()).check(&paths)?;
+            let twin = |copy: &String| {
+                dupes::find(vec![paths[0].clone(), copy.clone()], p).iter().any(|same| same.paths.len() == 2)
+            };
+            if !copies.is_empty() && !copies.iter().any(twin) && !p.stop.load(Relaxed) {
+                return Err("The other copies have changed or are gone, so this one stays. Look for duplicates again.".into());
+            }
+            p.bytes.store(0, Relaxed);
+            p.files.store(0, Relaxed);
+            let was: Vec<Weight> = targets.iter().map(|t| delete::weigh(&t.path, p)).collect();
+            let bin = delete::fits_bin(&targets);
+            Ok::<_, String>((targets, was, bin))
+        });
+        if p.stop.load(Relaxed) {
+            return self.tell("spared", json!({}));
+        }
+        match checked {
+            Err(problem) => tell(json!({ "problem": problem })),
+            Ok((targets, was, bin)) => {
+                let list = |of: fn(&Target) -> &String| {
+                    let mut all: Vec<&String> = targets.iter().map(of).filter(|t| !t.is_empty()).collect();
+                    all.dedup();
+                    all.truncate(3);
+                    json!(all)
+                };
+                tell(json!({
+                    "files": was.iter().map(|w| w.files).sum::<u64>(),
+                    "bytes": was.iter().map(|w| w.bytes).sum::<u64>(),
+                    "contents": targets.iter().all(|t| t.contents),
+                    "notes": list(|t| &t.note),
+                    "how": list(|t| &t.how),
+                    "bin": bin,
+                }));
+                *self.doomed.lock().unwrap() = Some(Doomed { targets, was, copies });
+            }
+        }
+    }
+
+    fn delete(&self, bin: bool, p: &Progress) {
+        // Taken, so it can't be done twice.
+        let Some(Doomed { targets, was, copies }) = self.doomed.lock().unwrap().take() else { return };
+        let length = |path: &std::path::Path| std::fs::metadata(path).map(|m| m.len()).ok();
+        if !copies.is_empty() && !copies.iter().any(|c| length(&scan::long(c)) == length(&targets[0].path)) {
+            let text = "The other copies are gone, so this one stays.";
+            self.tell("spared", json!({}));
+            return self.tell("message", json!({ "text": text }));
+        }
+        let tally = self.watched(p, || match bin {
+            true => delete::to_bin(&targets, p).0,
+            false => delete::for_good(&targets, p),
+        });
+        let now: Vec<Weight> = targets.iter().map(|t| delete::weigh(&t.path, &Progress::default())).collect();
+        let sum = |all: &[Weight], of: fn(&Weight) -> u64| all.iter().map(of).sum::<u64>();
+        let mut told = json!({
+            "bin": bin,
+            "bytes": sum(&was, |w| w.bytes).saturating_sub(sum(&now, |w| w.bytes)),
+            "files": sum(&was, |w| w.files).saturating_sub(sum(&now, |w| w.files)),
+            "in_use": tally.count(|t| &t.in_use),
+            "denied": tally.count(|t| &t.denied),
+            "other": tally.count(|t| &t.other),
+            "no_bin": tally.count(|t| &t.no_bin),
+            "stopped": p.stop.load(Relaxed),
+            "done": now.iter().zip(&targets).all(|(n, t)| n.node.is_none() || (t.contents && n.files == 0)),
+        });
+        for (_, index) in self.indexes.lock().unwrap().iter_mut() {
+            for target in &targets {
+                index.look_again(&target.asked);
+            }
+        }
+        self.version.fetch_add(1, SeqCst);
+
+        let gone: Vec<String> =
+            targets.iter().zip(&now).filter(|(_, n)| n.node.is_none()).map(|(t, _)| t.asked.to_lowercase()).collect();
+        let mut lost = vec![];
+        for (g, same) in self.same.lock().unwrap().iter_mut().enumerate() {
+            for (n, path) in same.paths.iter_mut().enumerate().filter(|(_, p)| !p.is_empty()) {
+                if gone.iter().any(|gone| delete::within(&path.to_lowercase(), gone)) {
+                    path.clear();
+                    lost.push([g, n]);
+                }
+            }
+        }
+        told["copies"] = json!(lost);
+
+        if let Some(found) = self.found.lock().unwrap().as_mut() {
+            let cuts: Vec<Value> = targets
+                .iter()
+                .zip(was.iter().zip(now))
+                .filter_map(|(target, (was, now))| found.cut(&target.asked, was, now))
+                .collect();
+            if !cuts.is_empty() {
+                found.explain();
+                told["found"] = found.told();
+                told["cuts"] = json!(cuts);
+            }
+        }
+        self.tell("deleted", told);
+    }
+
     fn tools(&self, problem: Option<String>) {
         self.tell("tools", json!({ "status": system::status(), "problem": problem }));
     }
@@ -782,40 +936,111 @@ impl App {
     }
 }
 
+impl Found {
+    fn explain(&mut self) {
+        let places = Places::of_this_pc(&self.base[..2]);
+        let report = explain::sort(&self.root, &self.base, &places, &explain::load());
+        (self.items, self.small) = (report.items, report.small_size);
+    }
+
+    /// What the page needs to know.
+    fn told(&self) -> Value {
+        let types: Vec<Value> = self
+            .types
+            .iter()
+            .take(60)
+            .map(|(name, size, files)| json!({ "name": name, "size": size, "files": files }))
+            .collect();
+        json!({
+            "base": self.base,
+            // Asked again: a scan takes a while and the drive is in use.
+            "drive": scan::drive(&self.base[..2]),
+            "whole": self.base.len() == 2,
+            "items": self.items,
+            "small": self.small,
+            "counted": self.root.size,
+            "files": self.root.files,
+            "types": types,
+        })
+    }
+
+    /// Takes out what was deleted. `now` is what is left of it. Returns where
+    /// that was in the tree, and the new size and number of files of every
+    /// folder on the way there. Gives nothing if it was somewhere else.
+    fn cut(&mut self, path: &str, was: &Weight, now: Weight) -> Option<Value> {
+        let (path, base) = (path.to_lowercase(), self.base.to_lowercase());
+        if !delete::within(&path, &base) {
+            return None;
+        }
+        let parts = explain::split(&path[base.len()..]);
+        let left = now.node.is_some();
+        self.root.cut(&parts, (was.bytes, was.files), now.node);
+
+        for (types, more) in [(&was.types, false), (&now.types, true)] {
+            for (name, size, files) in types {
+                match self.types.iter_mut().find(|t| t.0 == *name) {
+                    Some(t) if more => (t.1, t.2) = (t.1 + size, t.2 + files),
+                    Some(t) => (t.1, t.2) = (t.1.saturating_sub(*size), t.2.saturating_sub(*files)),
+                    None if more => self.types.push((name.clone(), *size, *files)),
+                    None => {}
+                }
+            }
+        }
+        self.types.retain(|t| t.2 > 0);
+        self.types.sort_by_key(|t| std::cmp::Reverse(t.1));
+
+        let (mut at, mut node, mut trail) = (&self.root, vec![], vec![]);
+        trail.push([at.size, at.files]);
+        for name in &parts {
+            // Of two with this name, one deleted earlier, the last one counts.
+            let Some(i) = at.kids.iter().rposition(|k| k.name.to_lowercase() == *name) else { break };
+            at = &at.kids[i];
+            node.push(i);
+            trail.push([at.size, at.files]);
+        }
+        let how = match (node.len() == parts.len(), left) {
+            (true, false) => "gone",
+            (true, true) => "new",
+            // Too small to be in the tree by name.
+            _ => "less",
+        };
+        Some(json!({ "node": node, "how": how, "trail": trail }))
+    }
+}
+
 fn follow<'a>(root: &'a Node, node: &[usize]) -> Option<&'a Node> {
     node.iter().try_fold(root, |at, i| at.kids.get(*i))
 }
 
-/// The contents of one folder, largest first, for the folder tree.
+/// The contents of one folder, largest first, for the folder tree. Each has its
+/// number with it, because those that were deleted are left out.
 fn kids(node: &Node) -> Value {
     const MOST: usize = 500;
-    let shown: Vec<Value> = node
-        .kids
+    let mut all: Vec<(usize, &Node)> = node.kids.iter().enumerate().filter(|(_, k)| !k.gone).collect();
+    // After a deletion the sizes may be out of order.
+    all.sort_by_key(|(_, k)| std::cmp::Reverse(k.size));
+    all.truncate(MOST);
+    let shown: Vec<Value> = all
         .iter()
-        .take(MOST)
-        .map(|k| {
-            json!({ "name": k.name, "size": k.size, "files": k.files, "file": k.is_file,
+        .map(|(at, k)| {
+            json!({ "at": at, "name": k.name, "size": k.size, "files": k.files, "file": k.is_file,
                     "open": !k.kids.is_empty() })
         })
         .collect();
-    let size: u64 = node.kids.iter().take(MOST).map(|k| k.size).sum();
-    let files: u64 = node.kids.iter().take(MOST).map(|k| k.files).sum();
+    let size: u64 = all.iter().map(|(_, k)| k.size).sum();
+    let files: u64 = all.iter().map(|(_, k)| k.files).sum();
     json!({ "shown": shown, "rest": node.size - size, "rest_files": node.files - files })
 }
 
 /// The folder as nested blocks, leaving out what would be too small to see:
 /// [number, name, size, is file, [blocks inside]].
 fn map(node: &Node, number: usize, smallest: u64, depth: usize) -> Value {
-    let inside: Vec<Value> = if depth < 14 {
-        node.kids
-            .iter()
-            .enumerate()
-            .take_while(|(_, k)| k.size >= smallest)
-            .map(|(i, k)| map(k, i, smallest, depth + 1))
-            .collect()
-    } else {
-        vec![]
+    let mut inside: Vec<(usize, &Node)> = match depth {
+        ..14 => node.kids.iter().enumerate().filter(|(_, k)| k.size >= smallest).collect(),
+        _ => vec![],
     };
+    inside.sort_by_key(|(_, k)| std::cmp::Reverse(k.size));
+    let inside: Vec<Value> = inside.into_iter().map(|(i, k)| map(k, i, smallest, depth + 1)).collect();
     json!([number, node.name, node.size, node.is_file, inside])
 }
 
@@ -834,6 +1059,7 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/style.css" => ("text/css; charset=utf-8", include_bytes!("../ui/style.css")),
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
         "/search.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/search.js")),
+        "/delete.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/delete.js")),
         "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
@@ -926,6 +1152,7 @@ fn main() {
         version: AtomicU64::new(0),
         answered: Mutex::default(),
         same: Mutex::default(),
+        doomed: Mutex::default(),
         changes: Mutex::default(),
         admin,
         data: data.clone(),

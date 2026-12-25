@@ -4,6 +4,8 @@
 const find = {
   text: "", order: "size", back: true,
   id: 0, asked: "", shown: "", result: null, picked: 0,
+  chosen: new Set(), // which results are selected, by what they are called in `at`
+  from: 0, // where a selection made with Shift starts
   waiting: 0, // when a search was sent that has no answer yet
   reading: "", // the drive whose names are being read
   tried: false,
@@ -45,7 +47,7 @@ function drawSearch() {
   const chips = el("div.chips", null, CHIPS.map(([name, text]) =>
     el("button.chip", { "data-text": text, onclick: () => use(text) }, name)));
   const heads = el("div.hit.head");
-  const rows = el("div", { role: "listbox", "aria-label": "Found", onkeydown: hitKeys });
+  const rows = el("div", { role: "listbox", "aria-label": "Found", "aria-multiselectable": "true", onkeydown: hitKeys });
   const status = el("span.soft", { role: "status" });
   const buttons = el("div.row-of-buttons");
   main.className = "fixed";
@@ -139,7 +141,7 @@ function gotHits(result, again) {
     const top = pane.scrollTop;
     find.shown = known;
     page.asked = find.asked;
-    if (!same) find.picked = 0;
+    if (!same) { find.picked = find.from = 0; find.chosen.clear(); }
     // Rows that stay the same are kept, which is quicker than new ones.
     const words = plain().join("\n");
     const old = new Map([...page.rows.children].map((row) => [row.key, row]));
@@ -158,7 +160,10 @@ function gotHits(result, again) {
         move(row, [{ background: "color-mix(in srgb, var(--press) 45%, transparent)" }, { background: "transparent" }], 1400, { easing: "ease-out" });
       }
     } else change();
-    pickHit(Math.max(0, Math.min(find.picked, hits.length - 1)), held);
+    // Of what was selected, whatever is still there stays selected.
+    const names = new Set(hits.map((hit) => String(hit.at)));
+    for (const at of find.chosen) if (!names.has(at)) find.chosen.delete(at);
+    pickHit(Math.max(0, Math.min(find.picked, hits.length - 1)), held, find.chosen.size ? "keep" : "");
   }
   if (find.reading && !bases.length) return;
   page.status.textContent = !bases.length ? "No drive has been read yet."
@@ -171,7 +176,7 @@ function gotHits(result, again) {
 function hitRow(hit) {
   const row = el("div.hit", {
     role: "option", tabindex: -1, "aria-selected": "false",
-    onclick: () => pickHit(row.index, true),
+    onclick: (e) => pickHit(row.index, true, e.shiftKey ? "to" : e.ctrlKey ? "also" : ""),
     ondblclick: () => openHit(row.index),
   },
     el("span.name", { title: hit.name }, icon(hit.folder ? "folder" : "doc"), el("span", null, marked(hit.name))),
@@ -181,22 +186,45 @@ function hitRow(hit) {
   return row;
 }
 
-function pickHit(i, focus) {
+// Selects a result: only that one, "also" that one, or everything from the last
+// one "to" here. "keep" changes nothing.
+function pickHit(i, focus, how = "") {
   const { rows, buttons } = page;
-  const hit = find.result?.hits?.[i];
-  rows.querySelector("[aria-selected=true]")?.setAttribute("aria-selected", "false");
+  const hits = find.result?.hits ?? [];
+  const hit = hits[i];
   buttons.replaceChildren();
   if (!hit) return;
+  const { chosen } = find;
+  const name = String(hit.at);
+  if (how !== "to" && how !== "keep") find.from = i;
+  if (how === "also") chosen.has(name) && chosen.size > 1 ? chosen.delete(name) : chosen.add(name);
+  else if (how !== "keep") {
+    chosen.clear();
+    const [a, b] = how === "to" ? [Math.min(find.from, i), Math.max(find.from, i)] : [i, i];
+    for (const h of hits.slice(a, b + 1)) chosen.add(String(h.at));
+  }
   find.picked = i;
-  rows.children[i].setAttribute("aria-selected", "true");
+  for (const row of rows.children) {
+    const on = String(chosen.has(row.name));
+    if (row.getAttribute("aria-selected") !== on) row.setAttribute("aria-selected", on);
+  }
   if (focus) rows.children[i].focus();
   const save = el("button.button", { title: "Everything found, as a table for Excel", onclick: () =>
     ask("export", { text: find.text, order: find.order, back: find.back }) }, "Save this list");
+  const several = chosen.size > 1;
   buttons.append(...[
-    !known.admin && el("button.button", { onclick: () => openHit(i) }, "Open"),
-    el("button.button", { onclick: () => openHit(i, true) }, "Show in File Explorer"),
-    el("button.button", { onclick: (e) => copy(`${hit.place}\\${hit.name}`, e.target) }, "Copy path"),
+    el("button.button", { title: "Or press Delete", onclick: deleteHits }, icon("bin"), several ? `Delete ${chosen.size} things` : "Delete"),
+    !several && !known.admin && el("button.button", { onclick: () => openHit(i) }, "Open"),
+    !several && el("button.button", { onclick: () => openHit(i, true) }, "Show in File Explorer"),
+    el("button.button.copier", { onclick: (e) => copy(chosenHits().map((h) => `${h.place}\\${h.name}`).join("\r\n"), e.target) }, several ? "Copy paths" : "Copy path"),
     save].filter(Boolean));
+}
+
+const chosenHits = () => (find.result?.hits ?? []).filter((hit) => find.chosen.has(String(hit.at)));
+
+function deleteHits() {
+  const at = chosenHits().map((hit) => hit.at);
+  if (at.length) ask("delete_hits", { at });
 }
 
 function openHit(i, show = false) {
@@ -208,11 +236,14 @@ function hitKeys(e) {
   const to = { ArrowDown: 1, ArrowUp: -1, PageDown: 12, PageUp: -12 }[e.key];
   const last = page.rows.children.length - 1;
   if (to === -1 && find.picked === 0) page.box.focus();
-  else if (to) pickHit(Math.max(0, Math.min(last, find.picked + to)), true);
-  else if (e.key === "Home") pickHit(0, true);
-  else if (e.key === "End") pickHit(last, true);
+  else if (to) pickHit(Math.max(0, Math.min(last, find.picked + to)), true, e.shiftKey ? "to" : "");
+  else if (e.key === "Home") pickHit(0, true, e.shiftKey ? "to" : "");
+  else if (e.key === "End") pickHit(last, true, e.shiftKey ? "to" : "");
+  else if (e.key === "Delete") deleteHits();
+  else if (e.key === " " && e.ctrlKey) pickHit(find.picked, true, "also");
+  else if (e.key === "a" && e.ctrlKey) { find.from = 0; pickHit(last, true, "to"); }
   else if (e.key === "Enter") openHit(find.picked, e.ctrlKey);
-  else if (e.key === "c" && e.ctrlKey) page.buttons.querySelector("button:nth-last-child(2)")?.click();
+  else if (e.key === "c" && e.ctrlKey) page.buttons.querySelector(".copier")?.click();
   else return;
   e.preventDefault();
 }
@@ -250,11 +281,19 @@ function drawCopies() {
         onclick: () => { state.working = "copies"; ask("dupes"); draw(); },
       }, same ? "Look again" : "Look for duplicates")));
     if (same?.total) {
-      body.push(el("div.panel.copies", null, same.groups.map((g, i) => el("details", null,
-        el("summary", null, el("span.name", null, el("b", null, g.paths[0].split("\\").pop()),
-          el("span", null, `${g.paths.length} copies of ${size(g.size)}`)), el("span.figure", null, size(g.size * (g.paths.length - 1)))),
-        el("ul.paths", null, g.paths.map((path, n) => el("li", null,
-          el("button", { title: "Show in File Explorer", onclick: () => ask("open_same", { group: i, path: n }) }, path))))))));
+      const open = new Set([...main.querySelectorAll(".copies details[open]")].map((d) => d.dataset.group));
+      body.push(el("div.panel.copies", null, same.groups.map((g, i) => {
+        // Those that were deleted here have no path any more.
+        const left = g.paths.filter(Boolean);
+        if (!left.length) return null;
+        return el("details", { "data-group": i, open: open.has(String(i)) },
+          el("summary", null, el("span.name", null, el("b", null, left[0].split("\\").pop()),
+            el("span", null, left.length > 1 ? `${left.length} copies of ${size(g.size)}` : "Only this copy is left")),
+            el("span.figure", null, left.length > 1 && size(g.size * (left.length - 1)))),
+          el("ul.paths", null, g.paths.map((path, n) => path && el("li", null,
+            el("button", { title: "Show in File Explorer", onclick: () => ask("open_same", { group: i, path: n }) }, path),
+            left.length > 1 && toss(path, () => ask("delete_same", { group: i, path: n }))))));
+      })));
       if (same.total > same.groups.length) body.push(el("p.soft.end", null, `Showing the largest ${same.groups.length} of ${same.total.toLocaleString("en-GB")}.`));
     }
   }

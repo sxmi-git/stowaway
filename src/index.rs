@@ -242,6 +242,7 @@ impl Index {
             size: self.size(i),
             files: if folder { files[i] as u64 } else { 1 },
             is_file: !folder,
+            gone: false,
             kids,
         }
     }
@@ -395,6 +396,31 @@ impl Index {
             self.refresh(&paths);
         }
         (!paths.is_empty(), watch.missed())
+    }
+
+    /// Notes that something was deleted, for drives that aren't listened to.
+    pub fn look_again(&mut self, path: &str) {
+        let lower = path.to_lowercase();
+        if !lower.starts_with(self.lower(0)) {
+            return;
+        }
+        if fs::symlink_metadata(scan::long(path)).is_err() {
+            return self.refresh(&[path.to_string()]);
+        }
+        if self.watch.is_some() {
+            return;
+        }
+        let Some(top) = self.numbers(&HashSet::from([lower.clone()])).get(&lower).copied() else { return };
+        let mut inside = HashSet::from([top]);
+        for i in top + 1..self.len() {
+            if inside.contains(&self.parent(i)) && !self.gone(i) {
+                inside.insert(i);
+            }
+        }
+        inside.remove(&top);
+        let mut paths: Vec<String> = inside.into_iter().map(|i| self.path(i)).collect();
+        paths.sort_unstable();
+        self.refresh(&paths);
     }
 
     /// Looks at these paths again. They must be sorted.

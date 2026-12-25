@@ -18,13 +18,12 @@ part is, whether you can delete it and what happens if you do.
 - **Shows what grew.** Scan a drive again another day to see which folders got
   bigger or smaller.
 - **Finds duplicates**, by comparing contents rather than names.
-- **Frees up space**, only when you press a button:
+- **Deletes**, straight from any of these lists. See [deleting](#deleting).
+- **Frees up space** in other ways, only when you press a button:
   - moves a folder to another drive, leaving a link so programs still find it
   - shrinks a folder in place with Windows' own file compression, and undoes it
   - empties the Recycle Bin
   - limits the page file and shrinks or turns off hibernation
-
-It doesn't delete what it finds. It tells you where to do that yourself.
 
 ![The folder tree and map](docs/map.jpg)
 
@@ -52,6 +51,25 @@ the same words where it can:
 
 Ctrl+F opens search from anywhere. Enter opens a result, Ctrl+Enter shows it in
 File Explorer. "Save this list" writes everything found to a CSV file.
+
+## Deleting
+
+Press Delete on anything in a list, or use its button. In a search, Ctrl and Shift
+select several. Stowaway first adds up what would go, says what happens if you do
+it, and then asks:
+
+- **Move to Recycle Bin**, so that a mistake can be undone. The space comes free when
+  you empty the bin.
+- **Delete for good.**
+
+Some things it won't touch: Windows itself, anything marked *leave alone*, other
+people's files, and folders that have to be there, such as Documents or Program
+Files (what is in those can go). For caches and temporary files it empties the
+folder and leaves the folder itself. Files in use stay, and it says how many. Of a
+duplicate, one copy always stays: the contents are compared again first.
+
+Windows deletes for good, without a word, whatever is too large for the Recycle
+Bin. Stowaway checks how much the bin holds and tells you instead.
 
 ## Running as administrator
 
@@ -87,7 +105,8 @@ Windows may warn you about it.
 - Moving copies the folder, compares every byte, and only then removes the
   original. Folders with links or online-only files in them are refused. File
   permissions are not copied: the folder takes on those of its new place.
-- Windows' own folders can't be shrunk or moved.
+- Windows' own folders can't be shrunk, moved or deleted.
+- Deleting never follows a link: the link goes and what it points to stays.
 
 ## Adding an explanation
 

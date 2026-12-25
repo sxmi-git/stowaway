@@ -149,7 +149,7 @@ const scanAgain = () => el("button.button", {
 
 // ---- The explained look ---------------------------------------------------
 
-function drawCut() {
+function drawCut(was) {
   const f = state.found;
   const totals = { safe: 0, yours: 0, keep: 0, unknown: 0 };
   for (const item of f.items) totals[item.verdict] += item.size;
@@ -165,12 +165,14 @@ function drawCut() {
       "aria-pressed": String(state.filter === v),
       onclick: () => { state.filter = state.filter === v ? "all" : v; state.open = -1; fill(); },
     }, el("span.figure", null, size(totals[v])), VERDICTS[v])));
-  if (state.settle) {
+  if (state.settle || was) {
     Object.keys(totals).filter((v) => totals[v]).forEach((v, i) => {
       const figure = filters.children[i].firstChild;
-      requestAnimationFrame(() => tween(figure, 900, (t) => { figure.textContent = size(totals[v] * t); }));
+      const from = was ? state.totals[v] : 0;
+      requestAnimationFrame(() => tween(figure, 900, (t) => { figure.textContent = size(from + (totals[v] - from) * t); }));
     });
   }
+  state.totals = totals;
 
   const list = el("div.list.panel");
   const fill = () => {
@@ -187,9 +189,11 @@ function drawCut() {
         // Rounding and disk blocks always leave a little; only mention a lot.
         unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.${known.admin ? "" : " Scan as administrator to see those."}`));
     });
-    for (const item of fresh) move(item, [{ opacity: 0 }, { opacity: 1 }], 260);
+    // After a deletion the rows come from where they were in the old list.
+    if (!was) for (const item of fresh) move(item, [{ opacity: 0 }, { opacity: 1 }], 260);
     state.stack?.filter(state.filter === "all" ? null : state.filter);
     state.stack?.pick(state.open < 0 ? null : state.open);
+    was = null;
   };
   state.fill = fill;
 
@@ -206,12 +210,27 @@ function drawCut() {
     free: f.whole && f.drive ? f.drive.free : 0,
     freeNote: f.drive ? size(f.drive.free) : "",
     settle: !!state.settle,
+    was,
     onPick: (i) => {
       if (state.filter !== "all" && state.filter !== f.items[i].verdict) { state.filter = "all"; fill(); }
       toggle(i, true);
     },
   });
   fill();
+}
+
+// Shows the list again without what was deleted.
+function recut() {
+  const list = () => main.querySelector(".list");
+  const top = list().scrollTop;
+  const was = state.stack;
+  was.close();
+  const fresh = glide(list, main, (row) => row.dataset.key ?? "end", () => {
+    if (!state.found.items.some((i) => i.verdict === state.filter)) state.filter = "all";
+    drawCut(was);
+    list().scrollTop = top;
+  });
+  for (const row of fresh) move(row, [{ opacity: 0 }, { opacity: 1 }], 260);
 }
 
 function row(item, i) {
@@ -225,7 +244,7 @@ function row(item, i) {
     el("span.badge", null, icon(item.icon)),
     el("span.name", null, el("b", null, item.name), el("span", null, item.paths[0])),
     el("span.figure", null, size(item.size)));
-  const box = el(`div.item.${item.verdict}`, { "data-item": i }, button);
+  const box = el(`div.item.${item.verdict}`, { "data-item": i, "data-key": `${item.name}|${item.paths[0]}` }, button);
   if (open) { box.classList.add("open"); box.append(about(item, i)); }
   return box;
 }
@@ -271,9 +290,12 @@ function about(item, i) {
       part("How to do it", item.how)),
     item.paths.length > 1 && el("ul.paths", null,
       item.paths.slice(0, PATHS).map((path, n) => el("li", null,
-        el("button", { title: "Show in File Explorer", onclick: () => ask("open_item", { item: i, path: n }) }, path))),
+        el("button", { title: "Show in File Explorer", onclick: () => ask("open_item", { item: i, path: n }) }, path),
+        item.delete && toss(path, () => ask("delete_item", { item: i, path: n })))),
       item.paths.length > PATHS && el("li.soft", null, `and ${item.paths.length - PATHS} more`)),
     el("div.row-of-buttons", null,
+      item.delete && el("button.button" + (item.verdict === "safe" ? ".main" : ""), { onclick: () => ask("delete_item", { item: i }) },
+        icon("bin"), item.paths.length > 1 ? "Delete all of these" : "Delete"),
       el("button.button", { onclick: () => ask("open_item", { item: i, path: 0 }) }, icon("folder"), "Show in File Explorer"),
       item.compress && el("button.button", { onclick: () => aim("compress_item", { item: i }) }, icon("squeeze"), "Shrink in place"),
       item.compress && item.paths.length === 1 && el("button.button", { onclick: () => shift("move_item", { item: i }) }, icon("move"), "Move to another drive"),
@@ -283,6 +305,10 @@ function about(item, i) {
         onclick: (e) => copy(starter(item), e.target),
       }, "Copy a blank explanation")));
 }
+
+// The small bin beside a path.
+const toss = (path, onclick) =>
+  el("button.toss", { title: "Delete this one", "aria-label": `Delete ${path}`, onclick }, icon("bin"));
 
 // A file ready to be filled in and sent to the project.
 function starter(item) {
@@ -319,18 +345,10 @@ function drawTree() {
   const out = el("button.button", { hidden: true, title: "Or press Esc", onclick: zoomOut }, "Zoom out");
   const head = (cells) => el("div.line.head", null, cells.map((c) => el("span", null, c)));
 
-  const [title, place] = heading(f);
-  main.replaceChildren(el("div.top", null, el("div", null, el("h1", null, title), place && el("p.soft", null, place)), scanAgain()), el("div.tree", null,
+  main.replaceChildren(treeTop(f), el("div.tree", null,
     el("div.panes", null,
       el("div.pane.panel", null, head(["Folder", "Share of its folder", "Size", "Files"]), rows),
-      el("div.pane.types.panel", null, head(["File type", "Size", "Files"]), f.types.map((t) => {
-        const dot = el("i.dot");
-        dot.style.background = colourOf(t.name);
-        return el(t.name ? "button.line" : "div.line", t.name && {
-          title: "Find these files", onclick: () => searchFor(`ext:${t.name} path:"${f.base}"`),
-        }, el("span", null, dot, t.name ? `.${t.name}` : "No type"),
-          el("span", null, size(t.size)), el("span", null, t.files.toLocaleString("en-GB")));
-      }))),
+      el("div.pane.types.panel", null, head(["File type", "Size", "Files"]), el("div", null, typeLines(f)))),
     holder,
     el("div.under", null, where, el("div.row-of-buttons", null, out, buttons))));
 
@@ -345,9 +363,23 @@ function drawTree() {
     }),
     names: new Map([["", { name: f.base }]]),
   };
-  rows.append(line([], { name: f.base, size: f.counted, files: f.files, file: false, open: true }, f.counted));
+  rows.append(line([], { name: f.base, size: f.counted, files: f.files, file: false, open: true }));
   if (state.ready) startTree();
 }
+
+function treeTop(f) {
+  const [title, place] = heading(f);
+  return el("div.top", null, el("div", null, el("h1", null, title), place && el("p.soft", null, place)), scanAgain());
+}
+
+const typeLines = (f) => f.types.map((t) => {
+  const dot = el("i.dot");
+  dot.style.background = colourOf(t.name);
+  return el(t.name ? "button.line" : "div.line", t.name && {
+    title: "Find these files", onclick: () => searchFor(`ext:${t.name} path:"${f.base}"`),
+  }, el("span", null, dot, t.name ? `.${t.name}` : "No type"),
+    el("span", null, size(t.size)), el("span", null, t.files.toLocaleString("en-GB")));
+});
 
 function startTree() {
   const root = state.tree?.rows.firstChild;
@@ -394,10 +426,10 @@ function gotMap({ node, map }) {
   tree.out.hidden = !tree.back.length;
 }
 
-function line(node, kid, around) {
-  const share = around ? (kid.size / around) * 100 : 0;
+// `up` is the row of the folder it is in.
+function line(node, kid, up) {
   const bar = el("i");
-  bar.style.width = `${share}%`;
+  const [part, bytes, files] = [el("span"), el("span"), el("span")];
   const row = el("div.line", {
     role: "treeitem", tabindex: node.length ? -1 : 0,
     "aria-level": node.length + 1, "aria-expanded": kid.open ? "false" : null, "aria-selected": "false",
@@ -408,12 +440,17 @@ function line(node, kid, around) {
     ondblclick: (e) => { if (!e.target.classList.contains("can")) expand(row); },
   },
     el("div.name", null, el(kid.open ? "i.can" : "i"), icon(kid.file ? "doc" : node.length ? "folder" : "drive"), el("span", { title: kid.name }, kid.name)),
-    el("div.share", null, bar, el("span", null, `${share.toFixed(share < 10 ? 1 : 0)}%`)),
-    el("span", null, size(kid.size)),
-    el("span", null, kid.file ? "" : kid.files.toLocaleString("en-GB")));
+    el("div.share", null, bar, part), bytes, files);
   row.style.setProperty("--deep", node.length);
-  row.node = node;
-  row.kid = kid;
+  Object.assign(row, { node, kid, up });
+  row.write = () => {
+    const share = !up ? 100 : up.kid.size ? (kid.size / up.kid.size) * 100 : 0;
+    bar.style.width = `${share}%`;
+    part.textContent = `${share.toFixed(share < 10 ? 1 : 0)}%`;
+    bytes.textContent = size(kid.size);
+    files.textContent = kid.file ? "" : kid.files.toLocaleString("en-GB");
+  };
+  row.write();
   state.tree?.at.set(node.join(), row);
   return row;
 }
@@ -431,6 +468,7 @@ function choose(row) {
   tree.hint = `${pathOf(row.node)}  ${size(row.kid.size)}`;
   tree.where.textContent = tree.hint;
   tree.buttons.replaceChildren(
+    ...(row.node.length ? [el("button.button", { title: "Or press Delete", onclick: () => ask("delete_node", { node: row.node }) }, icon("bin"), "Delete")] : []),
     el("button.button", { onclick: () => ask("open_node", { node: row.node }) }, "Show in File Explorer"),
     ...(row.kid.file || !row.node.length ? [] : [
       el("button.button", { onclick: () => aim("compress_node", { node: row.node }) }, "Shrink in place"),
@@ -440,21 +478,82 @@ function choose(row) {
 function expand(row, only) {
   if (!row.kid?.open) return;
   if (row.getAttribute("aria-expanded") === "true") {
-    if (only) return;
-    row.setAttribute("aria-expanded", "false");
-    const deep = row.node.length;
-    let many = 0;
-    while (row.nextSibling && Number(row.nextSibling.ariaLevel) > deep + 1) {
-      const gone = row.nextSibling;
-      if (gone === state.tree.picked) choose(row);
-      if (gone.node) state.tree.at.delete(gone.node.join());
-      gone.remove();
-      many++;
-    }
-    slideRows(row.nextSibling, many * ROW);
+    if (!only) slideRows(row.nextSibling, fold(row) * ROW);
     return;
   }
   ask("kids", { node: row.node });
+}
+
+// Closes a folder in the list. Returns how many rows that took away.
+function fold(row) {
+  if (row.getAttribute("aria-expanded") !== "true") return 0;
+  row.setAttribute("aria-expanded", "false");
+  let many = 0;
+  while (row.nextSibling && Number(row.nextSibling.ariaLevel) > row.node.length + 1) {
+    const gone = row.nextSibling;
+    if (gone === state.tree.picked) choose(row);
+    if (gone.node) state.tree.at.delete(gone.node.join());
+    gone.remove();
+    many++;
+  }
+  return many;
+}
+
+// Takes what was deleted out of the list and the map. Each cut says where it
+// was and the new size of every folder on the way there.
+function prune(cuts) {
+  const tree = state.tree;
+  const under = (node, cut) => node.length > cut.node.length && cut.node.every((n, i) => n === node[i]);
+  for (const cut of cuts) {
+    const { node, how, trail } = cut;
+    trail.forEach(([bytes, files], i) => {
+      const key = node.slice(0, i).join();
+      for (const kid of [tree.at.get(key)?.kid, tree.names.get(key)]) if (kid) Object.assign(kid, { size: bytes, files });
+    });
+    if (how === "less") continue;
+    for (const key of [...tree.names.keys()]) if (key.startsWith(`${node.join()},`)) tree.names.delete(key);
+    const row = rowAt(node);
+    if (!row) continue;
+    const many = fold(row);
+    const next = row.nextSibling;
+    if (how === "gone" && node.length) {
+      if (tree.picked === row) choose([next, row.previousSibling].find((r) => r?.node));
+      tree.at.delete(node.join());
+      row.remove();
+      slideRows(next, (many + 1) * ROW);
+    } else {
+      slideRows(next, many * ROW);
+      if (!row.kid.size) { row.kid.open = false; row.removeAttribute("aria-expanded"); row.querySelector(".can")?.classList.remove("can"); }
+    }
+  }
+  // What is too small to be listed is whatever the others don't account for.
+  const named = new Map();
+  for (const { node, kid, up } of tree.rows.children) {
+    if (!node || !up) continue;
+    const sum = named.get(up) ?? named.set(up, { size: 0, files: 0 }).get(up);
+    sum.size += kid.size;
+    sum.files += kid.files;
+  }
+  for (const row of tree.rows.children) {
+    if (!row.node) {
+      const sum = named.get(row.up) ?? { size: 0, files: 0 };
+      Object.assign(row.kid, { size: Math.max(0, row.up.kid.size - sum.size), files: Math.max(0, row.up.kid.files - sum.files) });
+    }
+    row.write();
+  }
+  if (tree.picked) choose(tree.picked);
+  main.querySelector(".top").replaceWith(treeTop(state.found));
+  main.querySelector(".types > :last-child").replaceChildren(...typeLines(state.found));
+
+  // The map goes to the closest folder that is still there.
+  let root = tree.map.root;
+  for (const cut of cuts) {
+    if (cut.how === "gone" && (under(root, cut) || root.join() === cut.node.join())) root = cut.node.slice(0, -1);
+    else if (cut.how === "new" && under(root, cut)) root = cut.node;
+  }
+  tree.back = tree.back.filter((node) => node.length < root.length && !cuts.some((cut) => under(node, cut)));
+  tree.from = null;
+  ask("map", { node: root });
 }
 
 const rowAt = (node) => state.tree.at.get(node.join());
@@ -489,12 +588,13 @@ function gotKids({ node, kids }) {
   const row = state.tree && rowAt(node);
   if (!row || row.getAttribute("aria-expanded") === "true") return;
   row.setAttribute("aria-expanded", "true");
-  const lines = kids.shown.map((kid, i) => {
-    state.tree.names.set([...node, i].join(), kid);
-    return line([...node, i], kid, row.kid.size);
+  const lines = kids.shown.map((kid) => {
+    const at = [...node, kid.at];
+    state.tree.names.set(at.join(), kid);
+    return line(at, kid, row);
   });
   if (kids.rest > 0) {
-    const rest = line([...node, -1], { name: "Smaller files", size: kids.rest, files: kids.rest_files }, row.kid.size);
+    const rest = line([...node, -1], { name: "Smaller files", size: kids.rest, files: kids.rest_files }, row);
     rest.node = null;
     state.tree.at.delete([...node, -1].join());
     rest.classList.add("soft");
@@ -520,6 +620,7 @@ function treeKeys(e) {
   };
   if (e.key === "ArrowDown") near("nextSibling");
   else if (e.key === "ArrowUp") near("previousSibling");
+  else if (e.key === "Delete" && row.node.length) ask("delete_node", { node: row.node });
   else if (e.key === "ArrowRight") open === "false" ? expand(row) : open && near("nextSibling");
   else if (e.key === "ArrowLeft") {
     if (open === "true") expand(row);

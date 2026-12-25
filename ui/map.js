@@ -149,16 +149,31 @@ class TreeMap {
     const deeper = old && node.length > old.root.length;
     this.map = map;
     this.root = node;
-    if (!old || node.join() === old.root.join()) {
+    if (!old) {
       this.arrange();
-      if (!old) move(this.canvas, [{ opacity: 0, transform: "scale(.985)" }, { opacity: 1, transform: "none" }], 320);
+      move(this.canvas, [{ opacity: 0, transform: "scale(.985)" }, { opacity: 1, transform: "none" }], 320);
       return;
     }
     const fresh = this.canvas = this.sheet();
     this.arrange();
+    const land = () => {
+      if (this.land !== land) return;
+      this.land = null;
+      old.canvas.remove();
+      for (const a of fresh.getAnimations()) a.cancel();
+      fresh.style.zIndex = "";
+    };
+    this.land = land;
+    if (node.join() === old.root.join()) {
+      // The same folder with less in it.
+      fresh.style.zIndex = 1;
+      const change = move(fresh, [{ opacity: 0 }, { opacity: 1 }], 380, { easing: "ease-in-out" });
+      change ? change.onfinish = land : land();
+      return;
+    }
     const small = (deeper ? old.spots.get(node.join()) : this.spots.get(old.root.join()));
     const { clientWidth: w, clientHeight: h } = this.holder;
-    if (!small || !small.w || !small.h || calm()) return old.canvas.remove();
+    if (!small || !small.w || !small.h || calm()) return land();
     const [x, y] = [w / small.w, h / small.h];
     const far = `translate(${-small.x * x}px, ${-small.y * y}px) scale(${x}, ${y})`;
     const near = `translate(${small.x}px, ${small.y}px) scale(${1 / x}, ${1 / y})`;
@@ -169,14 +184,6 @@ class TreeMap {
     inner.style.zIndex = 1;
     outer.animate([{ transform: "none" }, { transform: far }], { duration: 420, ...how });
     const last = inner.animate([{ transform: near, opacity: 0 }, { opacity: 1, offset: 0.55 }, { transform: "none", opacity: 1 }], { duration: 420, ...how });
-    const land = () => {
-      if (this.land !== land) return;
-      this.land = null;
-      old.canvas.remove();
-      for (const a of fresh.getAnimations()) a.cancel();
-      fresh.style.zIndex = "";
-    };
-    this.land = land;
     last.onfinish = land;
   }
 

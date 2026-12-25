@@ -8,3 +8,4 @@ what = "Full backups of an iPhone or iPad made on this PC."
 if_deleted = "You can't restore a device from them. This may be the only copy of older photos and messages."
 how = "Remove old ones in the Apple Devices app or iTunes, where you can see which device each belongs to."
 icon = "phone"
+delete = true

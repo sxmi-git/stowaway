@@ -8,6 +8,7 @@ use crate::scan::{drive, wide};
 use serde::Serialize;
 use std::fs;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
@@ -130,10 +131,14 @@ fn file_size(letter: &str, name: &str) -> u64 {
 }
 
 fn number(key: &str, name: &str) -> Option<u32> {
+    number_in(HKEY_LOCAL_MACHINE, key, name)
+}
+
+fn number_in(hive: HKEY, key: &str, name: &str) -> Option<u32> {
     let (mut value, mut size) = (0u32, 4u32);
     let result = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            hive,
             wide(key).as_ptr(),
             wide(name).as_ptr(),
             RRF_RT_REG_DWORD,
@@ -167,6 +172,34 @@ fn page_setting() -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// How much the Recycle Bin of a drive has room for. Whatever is larger Windows
+/// deletes for good without a word, so this has to be known beforehand.
+pub fn bin_room(letter: &str) -> u64 {
+    const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    const BINS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
+    let banned = |hive| number_in(hive, POLICIES, "NoRecycleFiles") == Some(1);
+    if banned(HKEY_CURRENT_USER) || banned(HKEY_LOCAL_MACHINE) {
+        return 0;
+    }
+    let mut name = [0u16; 64];
+    let root = wide(&format!("{letter}\\"));
+    if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), 64) } == 0 {
+        return 0;
+    }
+    let name = String::from_utf16_lossy(&name);
+    let Some(volume) = name.find('{').zip(name.find('}')).map(|(a, b)| &name[a..=b]) else { return 0 };
+    let key = format!("{BINS}\\{volume}");
+    if number_in(HKEY_CURRENT_USER, &key, "NukeOnDelete") == Some(1) {
+        return 0;
+    }
+    match number_in(HKEY_CURRENT_USER, &key, "MaxCapacity") {
+        Some(megabytes) => (megabytes as u64) << 20,
+        // Never used so far. What Windows will allow it is at least this much,
+        // and drives that get pulled out have none.
+        None => drive(letter).filter(|d| d.fixed).map_or(0, |d| d.total / 25),
+    }
 }
 
 /// Windows shows its own "are you sure" box first.

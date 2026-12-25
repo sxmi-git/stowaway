@@ -6,7 +6,7 @@
   const GB = 2 ** 30, MB = 2 ** 20;
   let moving;
   const item = (name, verdict, gb, path, what, if_deleted, how = "", more = {}) =>
-    ({ name, verdict, size: gb * GB, files: Math.round(gb * 900), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", ...more });
+    ({ name, verdict, size: gb * GB, files: Math.round(gb * 900), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", delete: verdict === "safe" || verdict === "unknown", ...more });
   const items = [
     item("Baldur's Gate 3", "yours", 146, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Baldurs Gate 3", "A game installed through Steam.", "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder.", "In Steam, right-click the game, then Manage > Uninstall."),
     item("Videos", "yours", 61.2, "C:\\Users\\sam\\Videos", "Your videos. Screen and game recordings usually land here.", "This may be the only copy.", "Old recordings are often the largest. Moving them to another drive frees the same space."),
@@ -25,6 +25,7 @@
   ];
   const icons = { "Baldur's Gate 3": "game", "Capture": "folder", "Discord's saved pictures": "chat", "Downloaded Windows updates": "system", "Downloads": "down", "Hibernation file": "memory", "NVIDIA shader cache": "game", "Page file": "memory", "Recycle Bin": "bin", "Temporary files": "temp", "Videos": "film", "Windows": "system", "Windows Installer files": "system", "iPhone and iPad backups": "phone" };
   for (const i of items) i.icon = icons[i.name];
+  items.find((i) => i.name === "iPhone and iPad backups").delete = true;
   const file = (name, gb) => ({ name, size: gb * GB, files: 1, file: true, kids: [] });
   const dir = (name, ...kids) => {
     kids.sort((a, b) => b.size - a.size);
@@ -57,7 +58,54 @@
   const groups = [["IMG 4.jpg", 0.021, ["Pictures", "Downloads\\phone"]], ["Recording 3.mp4", 3.1, ["Videos", "Desktop\\to edit"]], ["setup 1.exe", 0.9, ["Downloads", "Downloads\\old", "Desktop"]]]
     .map(([name, gb, places]) => ({ size: gb * GB, paths: places.map((p) => `C:\\Users\\sam\\${p}\\${name}`) }))
     .sort((a, b) => b.size * b.paths.length - a.size * a.paths.length);
+  const types = [["pak", 146, 812], ["mp4", 61, 96], ["dll", 21, 30211], ["sys", 27, 940], ["exe", 12, 2210], ["", 3, 40122]]
+    .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
+  const found = () => ({ base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted: items.reduce((s, i) => s + i.size, 0) + 14 * GB, files: 402118, types });
+  // What is being asked about: its paths, its size, and what to do when it goes.
+  let doomed = null;
+  const doom = (paths, bytes, gone, more = {}) => {
+    const what = { paths: paths.slice(0, 5), many: paths.length, copy: false };
+    if (/^C:\\(Windows|pagefile|hiberfil|Users\\sam$|Users$|Program Files \(x86\)$)/.test(paths[0])) {
+      return tell("doomed", { ...what, problem: "This belongs to Windows, so it is off limits. Deleting it can stop the PC starting." });
+    }
+    doomed = { bytes, gone, files: Math.max(1, Math.round(bytes / GB * 900)) };
+    tell("doomed", { ...what, ...more });
+    tell("doomed", { ...what, files: doomed.files, bytes, contents: false, notes: [], how: [], bin: bytes < 40 * GB, ...more }, 90);
+  };
+  const cut = (node) => {
+    const trail = node.map((_, i) => at(node.slice(0, i)));
+    const lost = at(node);
+    const { size, files } = lost;
+    for (const n of trail) { n.size -= size; n.files -= files; }
+    Object.assign(lost, { gone: true, size: 0, files: 0, kids: [] });
+    return { node, how: "gone", trail: [...trail, lost].map((n) => [n.size, n.files]) };
+  };
   const answers = {
+    delete_item({ item: i }) {
+      const it = items[i];
+      doom(it.paths, it.size, () => { items.splice(i, 1); return { found: found(), cuts: [] }; },
+        { contents: it.verdict === "safe", notes: [it.if_deleted || ""].filter(Boolean), how: [it.how].filter(Boolean) });
+    },
+    delete_node({ node }) {
+      const path = ["C:", ...node.map((_, i) => at(node.slice(0, i + 1)).name)].join("\\");
+      doom([path], at(node).size, () => ({ cuts: [cut(node)], found: found() }));
+    },
+    delete_hits({ at: list }) {
+      const hits = everything.filter((h) => list.some((a) => String(a) === String(h.at)));
+      doom(hits.map((h) => `${h.place}\\${h.name}`), hits.reduce((s, h) => s + h.size, 0), () => { for (const h of hits) everything.splice(everything.indexOf(h), 1); return {}; });
+    },
+    delete_same({ group: g, path: n }) {
+      doom([groups[g].paths[n]], groups[g].size, () => ({ copies: [[g, n]] }), { copy: true });
+    },
+    delete({ bin }) {
+      const { bytes, files, gone } = doomed;
+      for (let i = 1; i < 6; i++) tell("progress", { bytes: bytes * i / 6, files: bin ? 0 : Math.round(files * i / 6) }, i * 130);
+      setTimeout(() => {
+        drives[0].free += bin ? 0 : bytes;
+        tell("deleted", { bin, bytes, files, in_use: 0, denied: 0, other: 0, no_bin: 0, stopped: false, done: true, copies: [], ...gone() });
+      }, 800);
+    },
+    forget() { doomed = null; },
     index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },
     // Only plain words and video: work here; the real thing is in src/query.rs.
     search({ id, text, order, back }) {
@@ -73,15 +121,12 @@
     scan() {
       tell("scanning", { base: "C:", drive: drives[0], whole: true });
       for (let i = 1; i < 6; i++) tell("progress", { bytes: i * 70 * GB, files: i * 61234 }, i * 120);
-      const counted = items.reduce((s, i) => s + i.size, 0) + 14 * GB;
-      const types = [["pak", 146, 812], ["mp4", 61, 96], ["dll", 21, 30211], ["sys", 27, 940], ["exe", 12, 2210], ["", 3, 40122]]
-        .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
-      tell("found", { base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted, files: 402118, denied: 3, types, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
+      tell("found", { ...found(), denied: 3, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
       tell("ready", {}, 850);
     },
     kids: ({ node }) => {
       const n = at(node);
-      tell("kids", { node, kids: { shown: n.kids.map((k) => ({ ...k, kids: undefined, open: k.kids.length > 0 })), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 } });
+      tell("kids", { node, kids: { shown: n.kids.map((k, i) => ({ ...k, at: i, kids: undefined, open: k.kids.length > 0 })).filter((k) => !k.gone), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 } });
     },
     map: ({ node }) => tell("map", { node, map: map(at(node), 0) }),
     tools: () => tell("tools", { status, problem: null }),

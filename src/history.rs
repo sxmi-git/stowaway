@@ -130,7 +130,7 @@ mod tests {
     fn folder(name: &str, own: u64, mut kids: Vec<Node>) -> Node {
         kids.sort_by_key(|k| std::cmp::Reverse(k.size));
         let size = own * (1 << 20) + kids.iter().map(|k| k.size).sum::<u64>();
-        Node { name: name.into(), size, files: 1, is_file: false, kids }
+        Node { name: name.into(), size, files: 1, is_file: false, gone: false, kids }
     }
 
     #[test]
