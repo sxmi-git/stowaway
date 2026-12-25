@@ -114,7 +114,7 @@ function drawStart() {
       el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder")),
     !known.admin && el("div.wide.panel.gap", null,
       el("div", null, el("h2", null, "Scan as administrator"),
-        el("p.soft", null, "Includes the folders Windows keeps private.")),
+        el("p.soft", null, "Faster, and includes the folders Windows keeps private.")),
       el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
 }
 
@@ -793,7 +793,7 @@ function drawSettings() {
       moving("windows", "Same as Windows"), moving("on", "On"), moving("off", "Off"))),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
-        el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private."),
+        el("p", null, known.admin ? "Stowaway is running as administrator." : "Faster, and counts the folders Windows keeps private."),
         el("label.tick", null, el("input", {
           type: "checkbox", checked: settings.admin,
           onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },

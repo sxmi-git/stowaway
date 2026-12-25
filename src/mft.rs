@@ -204,7 +204,11 @@ fn read_record(number: u32, bytes: &[u8], out: &mut Part) -> Option<()> {
                     Some(value) => Some(value.len() as u64),
                     // Later parts of a file in many pieces repeat no size.
                     None if u64_at(a.all, 16) != Some(0) => None,
-                    None if a.flags & SPARSE_OR_COMPRESSED != 0 => u64_at(a.all, 64),
+                    // The room it takes is rounded up, so it can be more than
+                    // the length. The ordinary scan counts the length then.
+                    None if a.flags & SPARSE_OR_COMPRESSED != 0 => {
+                        u64_at(a.all, 64).zip(u64_at(a.all, 48)).map(|(room, length)| room.min(length))
+                    }
                     None => u64_at(a.all, 48),
                 };
                 let Some(size) = size else { continue };
@@ -576,6 +580,8 @@ mod tests {
             // Two folders inside each other, unreachable from the top.
             /* 20 */ folder(21, "ring"),
             /* 21 */ folder(20, "ring"),
+            // Marked as sparse but full, so it has been given a little too much.
+            /* 22 */ record(1, 0, &[named(5, 7, "full.bin", 3), data(6 * MB - 9, 6 * MB, 0x8000, "", 0)]),
         ]);
         let mut part = Part::default();
         for (i, r) in records.iter_mut().enumerate() {
@@ -592,7 +598,7 @@ mod tests {
         let mut expected = vec![
             (r"C:\Windows", 0), (r"C:\Windows\System32", 0), (r"C:\Windows\System32\part.dll", 3 * MB),
             (r"C:\Windows\WinSxS", 0), (r"C:\Windows\WinSxS\part.dll", 3 * MB),
-            (r"C:\game.exe", 30 * MB), (r"C:\sparse.vhd", 2 * MB), (r"C:\tiny.txt", 5), (&long, 5 * MB),
+            (r"C:\full.bin", 6 * MB - 9), (r"C:\game.exe", 30 * MB), (r"C:\sparse.vhd", 2 * MB), (r"C:\tiny.txt", 5), (&long, 5 * MB),
         ];
         expected.sort();
         for ((path, size), (wanted, bytes)) in all.iter().zip(&expected) {
@@ -602,38 +608,60 @@ mod tests {
             }
         }
         assert_eq!(all.len(), expected.len());
-        assert_eq!((root.size, root.files), (40 * MB + 5, 6));
-        assert_eq!(index.size(0), 40 * MB + 5, "folders add up");
+        assert_eq!((root.size, root.files), (46 * MB - 4, 7));
+        assert_eq!(index.size(0), 46 * MB - 4, "folders add up");
     }
 
     /// Compares this with the ordinary scan. Needs an administrator:
-    /// `cargo test -- --ignored agrees` in an administrator's terminal.
+    /// `cargo test -- --ignored agrees` in an administrator's terminal. Started
+    /// from a Store app, Windows shows that app's own files in a second place,
+    /// and the ordinary scan then finds those there too.
     #[test]
     #[ignore]
     fn agrees_with_the_ordinary_scan() {
+        use std::collections::{HashMap, HashSet};
         for drive in crate::scan::drives() {
-            let (fast, slow) = (Progress::default(), Progress::default());
-            let start = std::time::Instant::now();
-            let a = match scan(&drive.letter, &fast) {
-                Ok(()) => fast.index.lock().unwrap().tree(),
-                Err(why) => {
+            // Files come and go meanwhile, so this way goes both before and
+            // after: what is in neither of those was missed.
+            let mut scans = vec![];
+            for way in ["this", "ordinary", "this"] {
+                let p = Progress::default();
+                let start = std::time::Instant::now();
+                if way == "ordinary" {
+                    crate::scan::scan(&drive.letter, &p);
+                } else if let Err(why) = scan(&drive.letter, &p) {
                     println!("{} can't be read this way: {why}", drive.letter);
-                    continue;
+                    break;
                 }
-            };
-            let took = start.elapsed();
-            let start = std::time::Instant::now();
-            crate::scan::scan(&drive.letter, &slow);
-            let b = slow.index.lock().unwrap().tree();
-            println!(
-                "{} {} files {} MB in {:?}; ordinary {} files {} MB in {:?}, {} refused; used {} MB",
-                drive.letter, a.files, a.size >> 20, took, b.files, b.size >> 20, start.elapsed(),
-                slow.denied.load(Relaxed), (drive.total - drive.free) >> 20
-            );
-            for k in a.kids.iter().take(12) {
-                let other = b.kids.iter().find(|o| o.name == k.name);
-                println!("   {} {} {} | {:?}", k.name, k.files, k.size >> 20, other.map(|o| (o.files, o.size >> 20)));
+                let index = p.index.lock().unwrap();
+                let all = index.tree();
+                println!("{} {way}: {} files, {} MB in {:?}, {} refused", drive.letter, all.files, all.size >> 20, start.elapsed(), p.denied.load(Relaxed));
+                let files: HashMap<String, (u64, bool)> = (1..index.len())
+                    .filter(|i| !index.folder(*i))
+                    .map(|i| (index.path(i), (index.size(i), index.counts(i))))
+                    .collect();
+                scans.push(files);
             }
+            let [before, ordinary, after] = &scans[..] else { continue };
+            println!("   used {} MB", (drive.total - drive.free) >> 20);
+            let show = |what: &str, found: Vec<&String>| {
+                println!("   {what}: {}", found.len());
+                let mut places: HashMap<String, usize> = HashMap::new();
+                for path in &found {
+                    let parts: Vec<&str> = path.split('\\').collect();
+                    *places.entry(parts[..parts.len().saturating_sub(1).min(7)].join("\\")).or_default() += 1;
+                }
+                let mut places: Vec<_> = places.into_iter().collect();
+                places.sort_by_key(|p| std::cmp::Reverse(p.1));
+                places.iter().take(12).for_each(|(place, n)| println!("      {n} in {place}"));
+            };
+            let here: HashSet<&String> = before.keys().chain(after.keys()).collect();
+            show("missed by this", ordinary.keys().filter(|f| !here.contains(f)).collect());
+            show("missed by the ordinary scan", before.keys().filter(|f| after.contains_key(*f) && !ordinary.contains_key(*f)).collect());
+            show("counted under another name", ordinary.iter().filter(|(f, o)| before.get(*f).is_some_and(|b| b.1 != o.1)).map(|f| f.0).collect());
+            show("another size, though the same before and after", ordinary.iter()
+                .filter(|(f, o)| o.1 && before.get(*f).is_some_and(|b| b.1 && b.0.abs_diff(o.0) > 16 << 10 && after.get(*f) == Some(b)))
+                .map(|f| f.0).collect());
         }
     }
 }
