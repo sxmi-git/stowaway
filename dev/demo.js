@@ -106,6 +106,8 @@
       }, 800);
     },
     forget() { doomed = null; },
+    room() { tell("room", { bytes: 41 * 1048576 }); },
+    save({ remember }) { if (!remember) tell("room", { bytes: 0 }); },
     index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },
     // Only plain words and video: work here; the real thing is in src/query.rs.
     search({ id, text, order, back }) {
@@ -116,7 +118,6 @@
       tell("hits", { id, hits, total: hits.length, bytes: hits.reduce((s, h) => s + (h.folder ? 0 : h.size), 0), bases: ["C:"], missed: false }, 5);
     },
     dupes() { tell("comparing"); tell("progress", { files: 3, bytes: 4 * GB }, 200); tell("dupes", { groups, total: groups.length, extra: groups.reduce((s, g) => s + g.size * (g.paths.length - 1), 0) }, 900); },
-    save() {},
     drives: () => tell("drives", { drives }),
     scan() {
       tell("scanning", { base: "C:", drive: drives[0], whole: true });

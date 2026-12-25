@@ -273,7 +273,7 @@ fn change(files: Vec<File>, p: &Progress, wanted: fn(&File) -> bool, shrink: boo
 }
 
 /// Ok(false) means there was nothing to gain.
-fn convert(path: &Path, shrink: bool) -> std::io::Result<bool> {
+pub fn convert(path: &Path, shrink: bool) -> std::io::Result<bool> {
     let file = fs::OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)

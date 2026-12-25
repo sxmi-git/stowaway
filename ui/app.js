@@ -34,7 +34,7 @@ const state = {
 
 // What the program passes along at the start: settings, admin and version.
 const known = window.known || { settings: {}, admin: false, version: "" };
-const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, ...known.settings };
+const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, remember: true, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -103,7 +103,7 @@ function drawStart() {
     el("h1", null, "What do you want to look through?"),
     el("p.soft", null, "Scanning only reads names and sizes. Nothing is changed or sent anywhere."),
     el("div.drives", null, (drives || []).map((d, i) =>
-      el("button.drive.panel", { onclick: () => ask("scan", { drive: d.letter }) },
+      el("button.drive.panel", { onclick: () => state.scan || ask("scan", { drive: d.letter }) },
         pour(210, 165, 6, { seed: i * 11, full: 1 - d.free / d.total }),
         el("b", null, d.label ? `${d.label} (${d.letter})` : `Drive ${d.letter}`),
         el("span.soft", null, `${size(d.free)} free of ${size(d.total)}`)))),
@@ -114,7 +114,7 @@ function drawStart() {
       el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder")),
     !known.admin && el("div.wide.panel.gap", null,
       el("div", null, el("h2", null, "Scan as administrator"),
-        el("p.soft", null, "Faster, and includes the folders Windows keeps private.")),
+        el("p.soft", null, "Includes the folders Windows keeps private, and makes a first scan quicker.")),
       el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
 }
 
@@ -883,6 +883,9 @@ function drawSettings() {
     el("div.picture", null, picture), el("b", null, name), el("span.soft", null, note));
   const moving = (value, name) => el("label.choice.swatch.panel", null, pick("motion", value), name);
   const colour = (value, name, swatch) => el("label.choice.swatch.panel", null, pick("colour", value), el(`i.${swatch}`), name);
+  const room = el("p.soft");
+  state.roomLine = room;
+  ask("room");
   main.replaceChildren(el("div.page", null, el("h1", null, "Settings"),
     el("fieldset", null, el("legend", null, "How to show a scan"), el("div.looks", null,
       look("explained", "Explained", "What each thing is and whether it can go, beside the drive as a stack.",
@@ -892,9 +895,16 @@ function drawSettings() {
       colour("windows", "Same as Windows", "windows"), colour("light", "Light", "light"), colour("dark", "Dark", "dark-one"))),
     el("fieldset", null, el("legend", null, "Animations"), el("div.colours", null,
       moving("windows", "Same as Windows"), moving("on", "On"), moving("off", "Off"))),
+    el("fieldset", null, el("legend", null, "Scanning again"), el("div.wide.panel", null,
+      el("div", null,
+        el("p", null, "Stowaway can remember the names and sizes on each drive. The next scan then only looks at what changed."),
+        el("label.tick", null, el("input", {
+          type: "checkbox", checked: settings.remember,
+          onchange: (e) => { settings.remember = e.target.checked; ask("save", settings); },
+        }), "Remember my drives"), room))),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
-        el("p", null, known.admin ? "Stowaway is running as administrator." : "Faster, and counts the folders Windows keeps private."),
+        el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private too, and makes a first scan quicker."),
         el("label.tick", null, el("input", {
           type: "checkbox", checked: settings.admin,
           onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
@@ -928,9 +938,14 @@ const hear = {
   scanning(s) {
     say();
     state.scan = { ...s, bytes: 0, files: 0 };
-    state.page = "storage";
-    draw();
-    arrive(0);
+    // A drive that is remembered is done before anyone could read this page.
+    const scan = state.scan;
+    setTimeout(() => {
+      if (state.scan !== scan) return;
+      state.page = "storage";
+      draw();
+      arrive(0);
+    }, 450);
   },
   progress({ bytes, files }) {
     if (state.scan) {
@@ -980,6 +995,9 @@ const hear = {
     state.mover = { ...state.mover, moved };
     state.working = "";
     if (state.page === "space") drawSpace();
+  },
+  room({ bytes }) {
+    if (state.roomLine) state.roomLine.textContent = bytes ? `Takes up ${size(bytes)}, on this PC only.` : "Nothing is remembered yet.";
   },
   message({ text }) { say(text); },
   failed() { state.scan = null; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },

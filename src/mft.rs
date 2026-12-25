@@ -613,6 +613,21 @@ mod tests {
     }
 
     /// Compares this with the ordinary scan. Needs an administrator:
+    /// `cargo test --release -- --ignored fast_as_administrator --nocapture` in
+    /// an administrator's terminal.
+    #[test]
+    #[ignore]
+    fn fast_as_administrator() {
+        for drive in crate::scan::drives() {
+            for _ in 0..3 {
+                let p = Progress::default();
+                let start = std::time::Instant::now();
+                let done = scan(&drive.letter, &p);
+                println!("{} {:?} {} entries in {:?}", drive.letter, done, p.index.lock().unwrap().len(), start.elapsed());
+            }
+        }
+    }
+
     /// `cargo test -- --ignored agrees` in an administrator's terminal. Started
     /// from a Store app, Windows shows that app's own files in a second place,
     /// and the ordinary scan then finds those there too.

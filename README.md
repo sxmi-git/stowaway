@@ -9,8 +9,8 @@ part is, whether you can delete it and what happens if you do.
 
 ## What it does
 
-- **Explains.** Scans a drive or a folder in seconds and sorts what it finds into *safe to
-  delete*, *your call*, *leave alone* and *not explained yet*.
+- **Explains.** Scans a drive or a folder in seconds. Sorts what it finds into *safe to delete*, *your call*,
+  *leave alone* and *not explained yet*.
 - **Shows everything.** Settings has a second view: a folder tree with a map of
   every large file, coloured by type. Double-click a folder in the map to zoom in.
 - **Finds files instantly.** Every name on every drive is searched as you type,
@@ -52,6 +52,17 @@ the same words where it can:
 Ctrl+F opens search from anywhere. Enter opens a result, Ctrl+Enter shows it in
 File Explorer. "Save this list" writes everything found to a CSV file.
 
+## Scanning
+
+The first scan of a drive opens every folder. After that Stowaway remembers what
+was there, asks NTFS's own log which folders changed since, and only looks at
+those. The result is the same as that of a full scan.
+
+Everything is read from the start again once a week, and whenever the log doesn't
+reach back far enough or the sizes don't fit what Windows says is in use. This
+works on built-in NTFS drives. The names and sizes are kept in Stowaway's own
+folder, compressed. Settings shows how much it is and can turn it off, which deletes it.
+
 ## Deleting
 
 Press Delete on anything in a list, or use its button. In a search, Ctrl and Shift
@@ -75,9 +86,10 @@ Bin. Stowaway checks how much the bin holds and tells you instead.
 
 Optional, from the start page or Settings. Stowaway then reads an NTFS drive's
 own table of files, as WizTree does, instead of opening every folder. That
-includes the folders Windows keeps private and is faster.
-Settings can make it always start
-this way; Windows still asks each time. While running like this it shows files in
+includes the folders Windows keeps private and makes a first scan faster.
+Nothing is remembered then, because other
+programs could read what only an administrator may see. Settings can make it
+always start this way; Windows still asks each time. While running like this it shows files in
 File Explorer but won't open them, because whatever it opened would run as
 administrator too.
 
@@ -93,8 +105,8 @@ Windows may warn you about it.
 - Animations follow the setting in Windows, or can be turned off in Stowaway's own
   settings.
 - Scanning only reads names and sizes. Stowaway has no network code of its own.
-- It remembers the names and sizes of folders over 10 MB from up to 12 scans per
-  drive, to show what grew. That and the settings are in `%LOCALAPPDATA%\Stowaway`
+- To show what grew, it also remembers the names and sizes of folders over 10 MB
+  from up to 12 scans per drive. That, the drives and the settings are in `%LOCALAPPDATA%\Stowaway`
   and go when you uninstall.
 - Without administrator rights, other accounts and a few Windows folders can't be
   measured. It says how much that is.

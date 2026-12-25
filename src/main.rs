@@ -13,6 +13,7 @@ mod dupes;
 mod explain;
 mod history;
 mod index;
+mod memory;
 mod mft;
 mod moving;
 mod query;
@@ -94,9 +95,11 @@ enum Ask {
     OpenChange { change: usize },
     Admin,
     Save(Settings),
+    /// How much room the remembered drives take.
+    Room,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     look: Look,
@@ -104,6 +107,14 @@ struct Settings {
     motion: Motion,
     /// Always open as administrator.
     admin: bool,
+    /// Keep what was on each drive, so that the next scan is quicker.
+    remember: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { look: Look::default(), colour: Colour::default(), motion: Motion::default(), admin: false, remember: true }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
@@ -192,6 +203,7 @@ struct App {
     doomed: Mutex<Option<Doomed>>,
     changes: Mutex<Vec<history::Change>>,
     admin: bool,
+    remember: AtomicBool,
     /// The program's own folder for settings and sizes of earlier scans.
     data: Option<PathBuf>,
 }
@@ -285,7 +297,7 @@ impl App {
     fn watched<T>(&self, p: &Progress, job: impl FnOnce() -> T) -> T {
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
+            let ticker = scope.spawn(|| {
                 while !done.load(Relaxed) {
                     self.tell(
                         "progress",
@@ -294,13 +306,15 @@ impl App {
                     std::thread::park_timeout(Duration::from_millis(120));
                 }
             });
-            struct Finish<'a>(&'a AtomicBool);
+            struct Finish<'a>(&'a AtomicBool, std::thread::Thread);
             impl Drop for Finish<'_> {
                 fn drop(&mut self) {
                     self.0.store(true, Relaxed);
+                    // Or everybody would wait for it to wake up by itself.
+                    self.1.unpark();
                 }
             }
-            let _finish = Finish(&done);
+            let _finish = Finish(&done, ticker.thread().clone());
             job()
         })
     }
@@ -538,7 +552,17 @@ impl App {
                 }
                 Err(text) => app.tell("message", json!({ "text": text })),
             }),
+            Ask::Room => self.aside(App::room),
             Ask::Save(settings) => {
+                let was = self.remember.swap(settings.remember, SeqCst);
+                if was && !settings.remember {
+                    self.aside(|app| {
+                        if let Some(folder) = app.drives() {
+                            memory::forget(&folder);
+                        }
+                        app.room();
+                    });
+                }
                 if let Some(data) = &self.data {
                     let _ = std::fs::create_dir_all(data);
                     let text = serde_json::to_string(&settings).unwrap_or_default();
@@ -591,15 +615,35 @@ impl App {
         drop(old);
     }
 
+    /// Where the drives are remembered.
+    fn drives(&self) -> Option<PathBuf> {
+        Some(self.data.as_ref()?.join("Drives"))
+    }
+
+    fn memory(&self, base: &str) -> Option<memory::Memory> {
+        let on = self.remember.load(Relaxed) && base.len() == 2;
+        memory::Memory::of(&self.drives().filter(|_| on)?, base)
+    }
+
+    /// Tells the page how much room that takes.
+    fn room(&self) {
+        let bytes = self.drives().map_or(0, |folder| memory::room(&folder));
+        self.tell("room", json!({ "bytes": bytes }));
+    }
+
     /// Reads a drive or folder, shows it to `look` and keeps its names for
     /// searching. Gives nothing if it was stopped.
     fn read<T>(&self, base: &str, p: &Progress, look: impl FnOnce(&Index) -> T) -> Option<T> {
         // Listens from before the start, so nothing falls in between.
         let watch = watch::Watch::start(base);
         let table = self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS";
-        if !table || mft::scan(base, p).is_err() {
-            p.bytes.store(0, Relaxed);
-            p.files.store(0, Relaxed);
+        // What an administrator sees isn't left where any program can read it.
+        let mut memory = if table { None } else { self.memory(base) };
+        let recalled = memory.as_mut().is_some_and(|m| m.recall(p).is_some());
+        if !recalled && (!table || mft::scan(base, p).is_err()) {
+            for count in [&p.bytes, &p.files, &p.denied] {
+                count.store(0, Relaxed);
+            }
             scan::scan(base, p);
         }
         if p.stop.load(Relaxed) {
@@ -607,6 +651,10 @@ impl App {
         }
         let mut index = std::mem::take(&mut *p.index.lock().unwrap());
         let seen = look(&index);
+        if let Some(memory) = memory.filter(|_| self.remember.load(Relaxed)) {
+            memory.keep(&index, p);
+        }
+        index.finish();
         index.watch = watch;
         let mut indexes = self.indexes.lock().unwrap();
         let within = |inner: &str, outer: &str| {
@@ -1155,6 +1203,7 @@ fn main() {
         doomed: Mutex::default(),
         changes: Mutex::default(),
         admin,
+        remember: AtomicBool::new(settings.remember),
         data: data.clone(),
     });
 

@@ -130,28 +130,14 @@ fn walk(path: &Path, number: u32, depth: usize, p: &Progress) {
     let mut folders: Vec<(OsString, u32)> = Vec::new();
     let (mut bytes, mut files) = (0, 0);
     let mut each = |e: Listed| {
-        // Links and junctions point at something counted elsewhere.
-        if e.link || e.name == [b'.' as u16] || e.name == [b'.' as u16; 2] {
-            return;
-        }
-        let folder = e.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-        let mut entry = Entry { size: 0, time: seconds(e.time), folder, unsure: false, id: e.id };
-        if folder {
-            // Listing an online-only folder would make OneDrive download it.
-            if e.attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0 {
-                return;
-            }
+        let Some(entry) = e.entry() else { return };
+        if entry.folder {
             folders.push((OsString::from_wide(e.name), list.len() as u32));
         } else {
-            if e.attributes & ONLINE_ONLY == 0 {
-                entry.size = e.size;
-                // It takes up less than its length, so it has been shrunk.
-                entry.unsure = e.size > TINY && (e.room < e.size || e.attributes & SQUEEZED != 0);
-            }
             bytes += entry.size;
             files += 1;
         }
-        list.push(char::decode_utf16(e.name.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')), entry);
+        list.push(e.letters(), entry);
     };
     let read = if depth < DEEPEST { look(path, listing, &mut each) } else { Err(io::Error::other("too deep")) };
     if read.is_err() {
@@ -175,8 +161,31 @@ pub struct Listed<'a> {
     pub size: u64,
     /// The space set aside for it on the drive.
     room: u64,
-    time: u64,
+    pub time: u64,
     id: u64,
+}
+
+impl Listed<'_> {
+    /// `None` for what isn't counted.
+    pub fn entry(&self) -> Option<Entry> {
+        // Links and junctions point at something counted elsewhere.
+        if self.link || self.name == [b'.' as u16] || self.name == [b'.' as u16; 2] {
+            return None;
+        }
+        let folder = self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        // Listing an online-only folder would make OneDrive download it.
+        if folder && self.attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0 {
+            return None;
+        }
+        let size = if folder || self.attributes & ONLINE_ONLY != 0 { 0 } else { self.size };
+        // It takes up less than its length, so it has been shrunk.
+        let unsure = size > TINY && (self.room < size || self.attributes & SQUEEZED != 0);
+        Some(Entry { size, time: seconds(self.time), folder, unsure, id: self.id })
+    }
+
+    pub fn letters(&self) -> impl Iterator<Item = char> {
+        char::decode_utf16(self.name.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'))
+    }
 }
 
 /// Tags with this bit stand for something elsewhere.
