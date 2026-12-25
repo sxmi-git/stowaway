@@ -113,6 +113,9 @@ enum Colour {
 enum Tell {
     Page(String),
     Look(bool),
+    /// Shows the window even if the page hasn't reported in.
+    Show,
+    /// Closes the program, once a running job has stopped.
     Quit,
 }
 
@@ -884,6 +887,13 @@ fn main() {
         }
     };
 
+    let show = events.create_proxy();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        let _ = show.send_event(Tell::Show);
+    });
+
+    let mut closing = false;
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let _ = &context;
@@ -895,17 +905,21 @@ fn main() {
                 paint_title_bar(handle, dark);
                 window.set_visible(true);
             }
-            Event::UserEvent(Tell::Quit) => *flow = ControlFlow::Exit,
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::UserEvent(Tell::Show) => window.set_visible(!closing),
+            Event::UserEvent(Tell::Quit)
+            | Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 // A running job gets to stop tidily, with nothing left half done.
                 app.progress.lock().unwrap().stop.store(true, Relaxed);
                 window.set_visible(false);
+                closing = true;
                 let app = app.clone();
                 std::thread::spawn(move || {
                     while app.busy.load(SeqCst) {
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    let _ = app.proxy.lock().unwrap().send_event(Tell::Quit);
+                    // Not left to the window: closing its browser part can hang,
+                    // and there is nothing left to save.
+                    std::process::exit(0);
                 });
             }
             _ => {}
