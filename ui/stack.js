@@ -119,33 +119,103 @@ function ghost(g, x, y, a, tall, line) {
   g.stroke();
 }
 
+// Gets a canvas ready to be drawn on, clear and as sharp as the screen.
 function sharpen(canvas, w, h) {
   const sharp = window.devicePixelRatio || 1;
-  canvas.width = Math.round(w * sharp);
-  canvas.height = Math.round(h * sharp);
-  canvas.style.width = `${w}px`;
-  canvas.style.height = `${h}px`;
+  const [x, y] = [Math.round(w * sharp), Math.round(h * sharp)];
+  // Setting a size is slow, even when it is the same one.
+  if (canvas.width !== x || canvas.height !== y) {
+    canvas.width = x;
+    canvas.height = y;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+  }
   const g = canvas.getContext("2d");
-  g.scale(sharp, sharp);
+  g.setTransform(sharp, 0, 0, sharp, 0, 0);
+  g.clearRect(0, 0, w, h);
   return g;
 }
 
 const colourFor = (kind) =>
   getComputedStyle(document.documentElement).getPropertyValue(`--${kind}`).trim() || "#83919d";
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+// A slab as a finished picture. Drawing one takes a while, showing it doesn't.
+function carve(a, thick, colour, seed, glow) {
+  const EDGE = 5;
+  const sharp = window.devicePixelRatio || 1;
+  const [left, top] = [a + EDGE, a * FLAT + EDGE];
+  const [w, h] = [Math.ceil(left * 2 * sharp), Math.ceil((top * 2 + thick) * sharp)];
+  const canvas = new OffscreenCanvas(w, h);
+  const g = canvas.getContext("2d");
+  g.scale(sharp, sharp);
+  const paths = slab(g, { x: left, y: top, a, thick, colour, seed, glow });
+  return { picture: canvas.transferToImageBitmap(), paths, left, top, w: w / sharp, h: h / sharp };
+}
+const place = (g, s, x, y) => g.drawImage(s.picture, x - s.left, y - s.top, s.w, s.h);
+
+// Falls faster and faster, then gives a little when it lands. t is in seconds.
+const FALL = 0.24;
+const fallen = (t, from) => t < FALL ? from * (1 - (t / FALL) ** 2)
+  : -2.4 * Math.exp((FALL - t) * 17) * Math.sin((t - FALL) * 46);
+const landed = (t) => t > FALL + 0.3;
+
+// A clear block that slabs drop into, as far as `goal` says it is full.
+function pour(width, high, slabs, { seed = 0, full = 1, goal = 1 } = {}) {
+  const canvas = el("canvas", { "aria-hidden": "true" });
+  const a = width * 0.4;
+  const b = a * FLAT;
+  const room = high - b * 2 - 14;
+  const floor = high - b - 8;
+  const thick = (room * full) / slabs;
+  const drops = [];
+  let [pictures, frame, last] = [[], 0, 0];
+  const draw = (now) => {
+    frame = 0;
+    if (now && !canvas.isConnected) return;
+    const want = Math.min(slabs, Math.floor(canvas.goal * slabs + 0.001));
+    // One after the other, even when a lot was found at once.
+    while (drops.length < want && (calm() || now - last >= 48)) {
+      drops.push(calm() ? -9 : now / 1000);
+      last = now;
+    }
+    const g = sharpen(canvas, width, high);
+    shadow(g, width / 2, floor, a);
+    if (full < 1 || goal < 1) ghost(g, width / 2, floor - room, a, room, "rgba(140,165,185,.42)");
+    let moving = drops.length < want;
+    drops.forEach((start, i) => {
+      const t = now / 1000 - start;
+      const s = pictures[i] ??= carve(a - 2 - ((i * 3) % 5), thick, shadeHex(colourFor("unknown"), 0.82 + ((i * 7) % 5) * 0.06), seed + i, 0);
+      const up = landed(t) ? 0 : fallen(t, 74);
+      if (up) moving = true;
+      g.globalAlpha = Math.min(1, t * 9);
+      place(g, s, width / 2 + ((i * 5) % 4) - 2, floor - thick * (i + 1) - up);
+      g.globalAlpha = 1;
+    });
+    if (moving) wake();
+  };
+  const wake = () => { frame ||= requestAnimationFrame(draw); };
+  canvas.goal = goal;
+  canvas.wake = wake;
+  canvas.paint = () => { pictures = []; wake(); };
+  draw(0);
+  wake();
+  return canvas;
+}
 
 // A small canvas with one or more slabs piled up: [[kind, thickness], ...].
 function pile(width, height, slabs, a = width * 0.42) {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
+  canvas.slabs = slabs;
   canvas.paint = () => {
     const g = sharpen(canvas, width, height);
     const b = a * FLAT;
     let y = height - b - 4;
     shadow(g, width / 2, y, a);
-    slabs.forEach(([kind, thick], i) => {
+    canvas.slabs.forEach(([kind, thick, seed], i) => {
+      if (thick <= 0) return;
       y -= thick;
-      slab(g, { x: width / 2 + (i % 2 ? 3 : -2), y, a: a - (i % 3) * 3, thick, colour: colourFor(kind), seed: i + thick });
+      slab(g, { x: width / 2 + (i % 2 ? 3 : -2), y, a: a - (i % 3) * 3, thick, colour: colourFor(kind), seed: seed ?? i + Math.round(thick) });
     });
   };
   canvas.paint();
@@ -157,16 +227,22 @@ class Stack {
   // can't be opened.
   constructor(holder, layers, { free, freeNote, onPick, settle }) {
     this.holder = holder;
-    this.layers = Stack.join(layers, 24).map((l, i) => ({ ...l, seed: i * 7 + 3, out: 0, drop: settle && !calm.matches ? 1 : 0 }));
+    this.layers = Stack.join(layers, 24).map((l, i) => ({ ...l, seed: i * 7 + 3, out: 0, speed: 0, dull: 0 }));
     this.free = free;
     this.freeNote = freeNote;
     this.onPick = onPick;
     this.hover = null;
     this.picked = null;
-    this.born = performance.now();
+    this.only = null;
+    // The stack is laid once, when a scan finishes.
+    this.laying = !!settle && !calm();
+    this.born = 0;
+    this.names = this.laying ? 0 : 1;
     this.canvas = document.createElement("canvas");
     this.canvas.setAttribute("role", "img");
     this.canvas.setAttribute("aria-label", "The drive as a stack of slabs. The same things are in the list beside it.");
+    this.cut = new Map(); // names shortened to fit, so they are measured once
+    this.pencil = new OffscreenCanvas(1, 1).getContext("2d");
     holder.replaceChildren(this.canvas);
     this.canvas.onmousemove = (e) => this.point(this.at(e));
     this.canvas.onmouseleave = () => this.point(null);
@@ -180,6 +256,10 @@ class Stack {
 
   close() { this.watcher.disconnect(); cancelAnimationFrame(this.frame); this.frame = 0; this.closed = true; }
   pick(id) { this.picked = id; this.wake(); }
+  // Draws attention to one kind, or to all with null.
+  filter(kind) { this.only = kind; this.wake(); }
+  // The colours have changed.
+  repaint() { for (const l of this.layers) l.plain = l.lit = l.faint = null; this.wake(); }
   point(layer) {
     if (layer === this.hover) return;
     this.hover = layer;
@@ -188,10 +268,9 @@ class Stack {
   }
 
   at(e) {
-    const g = this.canvas.getContext("2d");
-    const sharp = window.devicePixelRatio || 1;
-    const [x, y] = [e.offsetX * sharp, e.offsetY * sharp];
-    return this.layers.find((l) => l.paths?.some((p) => g.isPointInPath(p, x, y))) || null;
+    if (this.laying) return null;
+    return this.layers.find((l) => l.plain?.paths.some((p) =>
+      this.pencil.isPointInPath(p, e.offsetX - l.x + l.plain.left, e.offsetY - l.y + l.plain.top))) || null;
   }
 
   // Too many thin slabs would not fit, so the smallest of each kind are joined.
@@ -230,6 +309,7 @@ class Stack {
     const squeeze = Math.min(1, Math.max(0.1, (room - small - this.gap) / Math.max(large, 1)));
     this.layers.forEach((l, i) => { l.thick = thick[i] < LEAST ? LEAST : Math.max(LEAST, thick[i] * squeeze); });
     this.roof = b + 10;
+    this.repaint();
   }
 
   wake() {
@@ -240,53 +320,79 @@ class Stack {
     this.frame = 0;
     if (!this.w || !this.h || !this.canvas.isConnected) return;
     const { x, a, layers } = this;
-    const b = a * FLAT;
     const g = sharpen(this.canvas, this.w, this.h);
-    const style = getComputedStyle(document.documentElement);
-    const [ink, soft] = [style.getPropertyValue("--ink"), style.getPropertyValue("--soft")];
-    const colours = {};
+    this.born ||= now;
+    // After a rest the clock starts again, so nothing jumps.
+    const passed = Math.min(0.04, (now - (this.last || now)) / 1000);
+    this.last = now;
     let moving = false;
 
     let y = this.roof + this.gap;
     for (const l of layers) {
       l.top = y;
       y += l.thick;
-      const goal = l === this.hover || (l.id != null && l.id === this.picked) ? 1 : 0;
-      l.out = calm.matches ? goal : l.out + (goal - l.out) * 0.24;
-      if (Math.abs(goal - l.out) > 0.01) moving = true; else l.out = goal;
+      const kind = !this.only || l.kind === this.only;
+      const goal = l === this.hover || (l.id != null && l.id === this.picked) ? 1 : this.only && kind ? 0.4 : 0;
+      const dull = kind ? 0 : 1;
+      if (calm()) { l.out = goal; l.dull = dull; continue; }
+      // A spring, in small steps so that it is the same at any rate.
+      for (let left = passed; left > 0; left -= 0.004) {
+        const step = Math.min(left, 0.004);
+        l.speed += ((goal - l.out) * 420 - l.speed * 30) * step;
+        l.out += l.speed * step;
+      }
+      l.dull += (dull - l.dull) * (1 - Math.exp(-passed * 14));
+      if (Math.abs(goal - l.out) + Math.abs(l.speed) * 0.02 > 0.004) moving = true;
+      else { l.out = goal; l.speed = 0; }
+      if (Math.abs(dull - l.dull) > 0.01) moving = true; else l.dull = dull;
     }
     shadow(g, x, y, a);
 
     // From the bottom up, so that each slab rests on the one below.
-    const age = now - this.born;
+    const age = (now - this.born) / 1000;
+    let falling = false;
+    const colours = {};
     for (let i = layers.length - 1; i >= 0; i--) {
       const l = layers[i];
-      if (l.drop) {
-        // The stack is laid once, when a scan finishes.
-        const t = Math.min(1, Math.max(0, (age - (layers.length - 1 - i) * 26) / 320));
-        l.drop = t < 1 ? 1 : 0;
-        if (l.drop) moving = true;
-        if (!t) { l.paths = null; continue; }
-        l.lift = (1 - t) ** 3 * 70;
-        g.globalAlpha = Math.min(1, t * 2);
-      } else l.lift = 0;
       const roll = dice(l.seed);
-      const slide = l.out * a * 0.17;
-      colours[l.kind] ??= colourFor(l.kind);
-      l.paths = slab(g, {
-        x: x + (roll() - 0.5) * 7 + slide,
-        y: l.top - l.lift + slide * FLAT,
-        a: a - roll() * 7,
-        thick: l.thick,
-        colour: shadeHex(colours[l.kind], 0.93 + roll() * 0.12),
-        seed: l.seed,
-        glow: l.out * 0.1,
-      });
+      const [aside, width, tone] = [(roll() - 0.5) * 7, a - roll() * 7, 0.93 + roll() * 0.12];
+      const colour = () => shadeHex(colours[l.kind] ??= colourFor(l.kind), tone);
+      let up = 0;
       g.globalAlpha = 1;
+      if (this.laying) {
+        const t = age - (layers.length - 1 - i) * 0.032;
+        if (!landed(t)) falling = true;
+        if (t <= 0) continue;
+        up = landed(t) ? 0 : fallen(t, 110);
+        g.globalAlpha = Math.min(1, t * 9);
+      }
+      const slide = l.out * a * 0.11;
+      l.x = x + aside + slide;
+      l.y = l.top - up + slide * FLAT;
+      l.plain ??= carve(width, l.thick, colour(), l.seed, 0);
+      place(g, l.plain, l.x, l.y);
+      if (l.out > 0.01) {
+        l.lit ??= carve(width, l.thick, colour(), l.seed, 0.1);
+        g.globalAlpha = Math.min(1, l.out);
+        place(g, l.lit, l.x, l.y);
+      }
+      if (l.dull > 0) {
+        l.faint ??= carve(width, l.thick, blend(colour(), colourFor("ground"), 0.78), l.seed, 0);
+        g.globalAlpha = l.dull;
+        place(g, l.faint, l.x, l.y);
+      }
     }
+    g.globalAlpha = 1;
+    if (this.laying && !falling) this.laying = false;
     if (this.free) ghost(g, x, this.roof, a, this.gap, "rgba(150,175,195,.38)");
-    if (this.labels) this.label(g, ink, soft);
-    if (moving) this.wake();
+    if (this.labels && !this.laying) {
+      this.names = calm() ? 1 : Math.min(1, this.names + passed * 5);
+      g.globalAlpha = this.names;
+      this.label(g, colourFor("ink"), colourFor("soft"));
+      g.globalAlpha = 1;
+      if (this.names < 1) moving = true;
+    }
+    if (moving || this.laying) this.wake(); else this.last = 0;
   }
 
   // Names beside the thicker slabs, never on top of each other.
@@ -302,8 +408,10 @@ class Stack {
       g.stroke();
       g.textBaseline = "middle";
       g.font = `${strong ? 600 : 400} 12px "Segoe UI Variable Text", "Segoe UI", sans-serif`;
-      let text = name;
+      const key = `${wide} ${strong} ${name}`;
+      let text = this.cut.get(key) ?? name;
       while (text.length > 3 && g.measureText(text).width > wide) text = text.slice(0, -2).trimEnd() + "…";
+      this.cut.set(key, text);
       g.fillStyle = ink;
       g.fillText(text, left, y - 6);
       g.font = '11px "Segoe UI Variable Text", "Segoe UI", sans-serif';
@@ -319,9 +427,16 @@ class Stack {
     if (first) put(middle(first), first.name, first.note, true);
     if (this.free && fits(this.roof + this.gap / 2)) put(this.roof + this.gap / 2, "Free", this.freeNote);
     for (const l of [...this.layers].sort((p, q) => q.size - p.size)) {
-      if (l !== first && l.thick > 9 && !l.drop && fits(middle(l))) put(middle(l), l.name, l.note);
+      if (l !== first && l.thick > 9 && fits(middle(l))) put(middle(l), l.name, l.note);
     }
   }
+}
+
+// Part of the way from one colour to another.
+function blend(from, to, by) {
+  const [p, q] = [from, to].map((c) => parseInt(c.slice(1), 16));
+  const part = (shift) => Math.round(((p >> shift) & 255) * (1 - by) + ((q >> shift) & 255) * by) << shift;
+  return "#" + ((1 << 24) | part(16) | part(8) | part(0)).toString(16).slice(1);
 }
 
 function shadeHex(hex, by) {

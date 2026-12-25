@@ -72,8 +72,9 @@ h2 { font-size: 17px; line-height: 1.35; }
 * { scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 
 /* The menu */
-nav { display: flex; flex-direction: column; gap: 6px; padding: 18px 10px; background: var(--panel); border-right: 1px solid var(--edge); }
+nav { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 18px 10px; background: var(--panel); border-right: 1px solid var(--edge); }
 nav button {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -85,8 +86,8 @@ nav button {
   line-height: 1.25;
   text-align: center;
 }
-nav button:hover { color: var(--ink); background: var(--raised); }
-nav button[aria-current] { color: var(--ink); background: var(--raised); box-shadow: inset 3px 0 var(--press); }
+nav button:hover, nav button[aria-current] { color: var(--ink); }
+#here { position: absolute; inset: 0 10px auto; height: 0; border-radius: 8px; background: var(--raised); box-shadow: inset 3px 0 var(--press); }
 nav svg { width: 24px; height: 24px; }
 
 .button {
@@ -103,7 +104,7 @@ nav svg { width: 24px; height: 24px; }
   box-shadow: 0 1px 2px rgb(0 0 0 / .1);
 }
 .button:hover { border-color: var(--soft); }
-.button:active { transform: translateY(1px); }
+.button:active:enabled { transform: translateY(1px); }
 .button.main { background: var(--press); border-color: var(--press); color: var(--press-ink); font-weight: 600; }
 .button.main:hover { filter: brightness(1.08); }
 .button:disabled { opacity: .5; }
@@ -132,7 +133,7 @@ main.fixed { overflow: hidden; display: flex; flex-direction: column; }
 .drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 16px; margin: 26px 0 18px; }
 .drive { padding: 14px 18px 18px; }
 .drive:hover { background: var(--raised); border-color: var(--soft); }
-.drive canvas { margin: 0 auto 8px; transition: transform .2s; }
+.drive canvas { margin: 0 auto 8px; }
 .drive:hover canvas { transform: translateY(-4px); }
 .drive b { display: block; font-size: 16px; font-weight: 600; }
 .wide { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 16px 20px; }
@@ -223,7 +224,7 @@ main.fixed { overflow: hidden; display: flex; flex-direction: column; }
 .line .name { display: flex; align-items: center; padding-left: calc(8px + var(--deep, 0) * 16px); }
 .line .name span { color: inherit; font-size: inherit; }
 .line .name i { flex: none; width: 16px; font-style: normal; }
-.line .name i.can::before { content: ""; display: inline-block; border: 4px solid transparent; border-left: 6px solid var(--soft); border-right: 0; }
+.line .name i.can::before { transition: transform .18s; content: ""; display: inline-block; border: 4px solid transparent; border-left: 6px solid var(--soft); border-right: 0; }
 .line .name svg { width: 16px; height: 16px; margin-right: 7px; color: var(--soft); }
 [aria-expanded=true] > .name i.can::before { transform: rotate(90deg); }
 .line:not(.head):hover { background: var(--raised); }
@@ -238,7 +239,10 @@ button.line { width: 100%; }
 .types .line > :first-child { overflow: hidden; text-overflow: ellipsis; }
 .dot { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border-radius: 3px; vertical-align: -1px; }
 .map { flex: 1; min-height: 0; position: relative; overflow: hidden; }
-.map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map canvas { position: absolute; inset: 0; transform-origin: 0 0; }
+.map .over, .map .mark { position: absolute; z-index: 2; opacity: 0; pointer-events: none; }
+.map .over { border: 1px solid var(--ink); background: rgb(255 255 255 / .1); }
+.map .mark { border: 3px solid var(--ink); }
 .under { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 36px; }
 .under > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .under .row-of-buttons { margin: 0; flex: none; }
@@ -261,6 +265,7 @@ button.line { width: 100%; }
 .help b { display: block; font-weight: 600; }
 .help span { font-size: 12.5px; }
 .hits { flex: 1; min-height: 0; overflow: auto; margin-bottom: 12px; }
+.hit:not(.head) { content-visibility: auto; contain-intrinsic-height: 29px; }
 .hit { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(100px, 1fr) 82px 104px; gap: 14px; align-items: center; height: 29px; padding: 0 14px; font-size: 13px; white-space: nowrap; }
 .hit > * { overflow: hidden; text-overflow: ellipsis; }
 .hit > :nth-child(n+3) { text-align: right; }
@@ -289,7 +294,7 @@ mark { background: none; color: inherit; font-weight: 700; text-decoration: unde
 .change > .figure { font-size: 16px; }
 .change > .soft { font-size: 13px; }
 .grew { grid-column: 2 / -1; height: 4px; }
-.grew i { display: block; height: 100%; border-radius: 2px; background: var(--kind); }
+.grew i { transform-origin: 0 0; display: block; height: 100%; border-radius: 2px; background: var(--kind); }
 
 /* Free up space, and settings */
 .page { max-width: 960px; margin: 0 auto; }
@@ -331,6 +336,15 @@ legend { padding: 0; margin-bottom: 10px; font: 600 17px "Segoe UI Variable Disp
   .jobs { grid-template-columns: 1fr 1fr; }
   .shrink { grid-template-columns: 1fr; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .drive canvas { transition: none; }
+/* Movement. `still` is set when animations are off. */
+:root:not(.still) {
+  interpolate-size: allow-keywords;
+  & .begun #here { transition: transform .38s cubic-bezier(.3, 1.25, .4, 1), height .2s; }
+  & .drive canvas { transition: transform .25s cubic-bezier(.3, 1.4, .5, 1); }
+  & :is(.button, .chip, .total, .choice, .drive, nav button) { transition: background-color .14s, border-color .14s, color .14s, transform .1s; }
+  & .map .over { transition: opacity .12s; }
+  & .map .mark { transition: left .26s, top .26s, width .26s, height .26s, opacity .15s; transition-timing-function: cubic-bezier(.2, .75, .2, 1); }
+  & .copies details::details-content { height: 0; opacity: 0; overflow: clip; transition: height .24s cubic-bezier(.2, .75, .2, 1), opacity .2s, content-visibility .24s allow-discrete; }
+  & .copies details[open]::details-content { height: auto; opacity: 1; }
 }
+::view-transition-group(root) { animation-duration: .28s; }

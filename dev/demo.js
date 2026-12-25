@@ -68,6 +68,7 @@
       tell("hits", { id, hits, total: hits.length, bytes: hits.reduce((s, h) => s + (h.folder ? 0 : h.size), 0), bases: ["C:"], missed: false }, 5);
     },
     dupes() { tell("comparing"); tell("progress", { files: 3, bytes: 4 * GB }, 200); tell("dupes", { groups, total: groups.length, extra: groups.reduce((s, g) => s + g.size * (g.paths.length - 1), 0) }, 900); },
+    save() {},
     drives: () => tell("drives", { drives }),
     scan() {
       tell("scanning", { base: "C:", drive: drives[0], whole: true });
@@ -82,7 +83,7 @@
       const n = at(node);
       tell("kids", { node, kids: { shown: n.kids.map((k) => ({ ...k, kids: undefined, open: k.kids.length > 0 })), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 } });
     },
-    map: () => tell("map", { node: [], map: map(root, 0) }),
+    map: ({ node }) => tell("map", { node, map: map(at(node), 0) }),
     tools: () => tell("tools", { status, problem: null }),
     compress_item({ item: i }) {
       tell("target", { paths: items[i].paths });

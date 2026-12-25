@@ -4,6 +4,7 @@
 const find = {
   text: "", order: "size", back: true,
   id: 0, asked: "", shown: "", result: null, picked: 0,
+  waiting: 0, // when a search was sent that has no answer yet
   reading: "", // the drive whose names are being read
   tried: false,
 };
@@ -53,7 +54,7 @@ function drawSearch() {
     el("div.hits.panel", null, heads, rows),
     el("div.under", null, status, buttons));
   page = { box, chips, heads, rows, status, buttons };
-  find.shown = "";
+  find.shown = page.asked = "";
   drawHeads();
   if (find.result) gotHits(find.result, true);
   box.focus();
@@ -77,18 +78,21 @@ function drawHeads() {
   page.heads.replaceChildren(head("Name", "name", false), el("span", null, "Folder"), head("Size", "size", true), head("Changed", "date", true));
 }
 
-function seek() {
+function seek(again = false) {
   find.id += 1;
+  find.waiting = Date.now();
   find.asked = JSON.stringify([find.text, find.order, find.back]);
-  ask("search", { id: find.id, text: find.text, order: find.order, back: find.back });
+  ask("search", { id: find.id, text: find.text, order: find.order, back: find.back, again });
   for (const chip of page?.chips.children || []) {
     chip.setAttribute("aria-pressed", String(chip.dataset.text === find.text.trim()));
   }
 }
 
 // Files come and go, so the same search is repeated while it is on screen.
+// Not while one is still running, or a slow one would never get to answer.
 setInterval(() => {
-  if (state.page === "search" && page && !document.hidden) seek();
+  const busy = find.waiting && Date.now() - find.waiting < 60000;
+  if (state.page === "search" && page && !document.hidden && !busy) seek(true);
 }, 2000);
 
 // The words of a search that stand for part of a name.
@@ -115,24 +119,46 @@ function marked(name) {
 }
 
 function gotHits(result, again) {
-  if (!again && result.id !== find.id) return;
-  find.result = result;
-  if (state.page !== "search" || !page) return;
+  if (!again) {
+    if (result.id !== find.id) return;
+    find.waiting = 0;
+    if (result.same) return;
+  }
   if (result.hint) {
-    page.status.textContent = result.hint;
+    if (state.page === "search" && page) page.status.textContent = result.hint;
     return;
   }
+  find.result = result;
+  if (state.page !== "search" || !page) return;
   const { hits, total, bytes, bases, missed } = result;
   const known = JSON.stringify([hits, find.asked]);
   if (known !== find.shown) {
-    const same = find.shown.endsWith(JSON.stringify(find.asked) + "]");
+    const same = page.asked === find.asked;
     const held = page.rows.contains(document.activeElement);
-    const top = page.rows.parentNode.scrollTop;
+    const pane = page.rows.parentNode;
+    const top = pane.scrollTop;
     find.shown = known;
+    page.asked = find.asked;
     if (!same) find.picked = 0;
-    page.rows.replaceChildren(...hits.map(hitRow));
-    page.rows.parentNode.scrollTop = same ? top : 0;
-    pickHit(Math.min(find.picked, hits.length - 1), held);
+    // Rows that stay the same are kept, which is quicker than new ones.
+    const words = plain().join("\n");
+    const old = new Map([...page.rows.children].map((row) => [row.key, row]));
+    const change = () => {
+      page.rows.replaceChildren(...hits.map((hit, i) => {
+        const key = JSON.stringify([hit, words]);
+        const row = old.get(key) ?? hitRow(hit);
+        Object.assign(row, { key, index: i, name: String(hit.at) });
+        return row;
+      }));
+      pane.scrollTop = same ? top : 0;
+    };
+    if (same) {
+      // Something on the drive changed just now, so show what.
+      for (const row of glide(page.rows, pane, (row) => row.name, change)) {
+        move(row, [{ background: "color-mix(in srgb, var(--press) 45%, transparent)" }, { background: "transparent" }], 1400, { easing: "ease-out" });
+      }
+    } else change();
+    pickHit(Math.max(0, Math.min(find.picked, hits.length - 1)), held);
   }
   if (find.reading && !bases.length) return;
   page.status.textContent = !bases.length ? "No drive has been read yet."
@@ -142,22 +168,23 @@ function gotHits(result, again) {
       + (missed ? " A lot has changed since, so scan again to be sure." : "");
 }
 
-function hitRow(hit, i) {
-  return el("div.hit", {
+function hitRow(hit) {
+  const row = el("div.hit", {
     role: "option", tabindex: -1, "aria-selected": "false",
-    onclick: () => pickHit(i, true),
-    ondblclick: () => openHit(i),
+    onclick: () => pickHit(row.index, true),
+    ondblclick: () => openHit(row.index),
   },
     el("span.name", { title: hit.name }, icon(hit.folder ? "folder" : "doc"), el("span", null, marked(hit.name))),
     el("span.soft", { title: hit.place }, hit.place),
     el("span", null, size(hit.size)),
     el("span.soft", null, day(hit.time)));
+  return row;
 }
 
 function pickHit(i, focus) {
   const { rows, buttons } = page;
   const hit = find.result?.hits?.[i];
-  rows.children[find.picked]?.setAttribute("aria-selected", "false");
+  rows.querySelector("[aria-selected=true]")?.setAttribute("aria-selected", "false");
   buttons.replaceChildren();
   if (!hit) return;
   find.picked = i;
@@ -263,6 +290,7 @@ function drawChanges() {
       const more = c.now - c.was;
       const bar = el("i");
       bar.style.width = `${Math.max(1, (Math.abs(more) / most) * 100)}%`;
+      if (i < 24) move(bar, [{ transform: "scaleX(0)" }, { transform: "none" }], 620, { delay: 60 + i * 22, fill: "backwards" });
       const row = el(`button.change.${more > 0 ? "yours" : "safe"}`, {
         title: c.now ? "Show in File Explorer" : null, disabled: !c.now,
         onclick: () => ask("open_change", { change: i }),
@@ -283,7 +311,8 @@ Object.assign(hear, {
     find.reading = base;
     if (state.page === "search" && page) { page.status.textContent = `Reading the names on ${base}.`; seek(); }
   },
-  indexed() { find.reading = ""; if (state.page === "search" && page) seek(); },
+  // Stopped to let something else go first, so it still has to be done.
+  indexed({ stopped }) { find.reading = ""; find.tried = !stopped; if (state.page === "search" && page) seek(); },
   comparing() { if (state.working === "copies") state.comparing = true; },
   dupes(r) {
     if (!r.stopped) state.same = r;

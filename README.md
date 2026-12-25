@@ -9,10 +9,10 @@ part is, whether you can delete it and what happens if you do.
 
 ## What it does
 
-- **Explains.** Scans a drive or a folder and sorts what it finds into *safe to
+- **Explains.** Scans a drive or a folder in seconds and sorts what it finds into *safe to
   delete*, *your call*, *leave alone* and *not explained yet*.
 - **Shows everything.** Settings has a second view: a folder tree with a map of
-  every large file, coloured by type.
+  every large file, coloured by type. Double-click a folder in the map to zoom in.
 - **Finds files instantly.** Every name on every drive is searched as you type,
   and results keep up as files change. See [searching](#searching).
 - **Shows what grew.** Scan a drive again another day to see which folders got
@@ -56,12 +56,11 @@ File Explorer. "Save this list" writes everything found to a CSV file.
 ## Running as administrator
 
 Optional, from the start page or Settings. Stowaway then reads an NTFS drive's
-own table of files, as WizTree does, instead of opening every folder. That is often
-faster, includes folders Windows keeps private and counts a file with several
-names only once. Settings can make it
-always start this way; Windows still asks each time. While running like this it
-shows files in File Explorer but won't open them, because whatever it opened
-would run as administrator too.
+own table of files, as WizTree does, instead of opening every folder. That
+includes the folders Windows keeps private. Settings can make it always start
+this way; Windows still asks each time. While running like this it shows files in
+File Explorer but won't open them, because whatever it opened would run as
+administrator too.
 
 ## Installing
 
@@ -71,6 +70,9 @@ Windows may warn you about it.
 
 ## What to know
 
+- A file with several names counts once.
+- Animations follow the setting in Windows, or can be turned off in Stowaway's own
+  settings.
 - Scanning only reads names and sizes. Stowaway has no network code of its own.
 - It remembers the names and sizes of folders over 10 MB from up to 12 scans per
   drive, to show what grew. That and the settings are in `%LOCALAPPDATA%\Stowaway`

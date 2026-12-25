@@ -91,6 +91,7 @@ enum Ask {
 struct Settings {
     look: Look,
     colour: Colour,
+    motion: Motion,
     /// Always open as administrator.
     admin: bool,
 }
@@ -110,6 +111,16 @@ enum Colour {
     Windows,
     Light,
     Dark,
+}
+
+/// Whether things on the page move.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Motion {
+    #[default]
+    Windows,
+    On,
+    Off,
 }
 
 enum Tell {
@@ -826,6 +837,7 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
+        "/motion.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/motion.js")),
         "/icons.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/icons.js")),
         _ => {
             return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap();
@@ -969,7 +981,7 @@ fn main() {
             }
             Event::UserEvent(Tell::Look(dark)) => {
                 paint_title_bar(handle, dark);
-                window.set_visible(true);
+                window.set_visible(!closing);
             }
             Event::UserEvent(Tell::Show) => window.set_visible(!closing),
             Event::UserEvent(Tell::Quit)

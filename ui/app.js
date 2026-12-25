@@ -26,13 +26,15 @@ const state = {
   target: null, // compression: { paths, problem, outcome, done }
   mover: null, // moving: { from, files, bytes, to, link, problem, moved }
   working: "", // which job on "Free up space" is running
+  flow: 0, // how many bytes of it are done
+  fresh: false, // its result has just come in
   tree: null,
   stack: null,
 };
 
 // What the program passes along at the start: settings, admin and version.
 const known = window.known || { settings: {}, admin: false, version: "" };
-const settings = { look: "explained", colour: "windows", admin: false, ...known.settings };
+const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -62,6 +64,9 @@ function size(bytes) {
 const count = (n, one, many = one + "s") => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
 function say(text) {
+  if (text && messageBox.textContent !== text) {
+    move(messageBox, [{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }], 260);
+  }
   messageBox.textContent = text || "";
   messageBox.hidden = !text;
 }
@@ -77,6 +82,7 @@ function draw() {
     const here = button.dataset.page === state.page;
     here ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
   }
+  markMenu();
   main.className = "";
   main.scrollTop = 0;
   if (state.page === "settings") return drawSettings();
@@ -91,33 +97,6 @@ function draw() {
   else drawCut();
 }
 
-// A drive as a clear block, filled with slate as far as it is full.
-function block(width, height, full, slabs, seed = 0) {
-  const canvas = el("canvas", { "aria-hidden": "true" });
-  canvas.paint = (now = full) => {
-    const g = sharpen(canvas, width, height);
-    const a = width * 0.4;
-    const b = a * FLAT;
-    const room = height - b * 2 - 14;
-    const floor = height - b - 8;
-    const x = width / 2;
-    shadow(g, x, floor, a);
-    let y = floor;
-    // Plain slate: nothing is known about what is inside yet.
-    const rock = colourFor("unknown");
-    const height1 = (room * now) / slabs;
-    if (now > 0) {
-      for (let i = 0; i < slabs; i++) {
-        y -= height1;
-        slab(g, { x: x + ((i * 5) % 4) - 2, y, a: a - 2 - ((i * 3) % 5), thick: height1, colour: shadeHex(rock, 0.82 + ((i * 7) % 5) * 0.06), seed: seed + i });
-      }
-    }
-    if (now < 1) ghost(g, x, floor - room, a, room * (1 - now), "rgba(140,165,185,.5)");
-  };
-  canvas.paint();
-  return canvas;
-}
-
 function drawStart() {
   const drives = state.drives;
   main.replaceChildren(el("div.start", null,
@@ -125,7 +104,7 @@ function drawStart() {
     el("p.soft", null, "Scanning only reads names and sizes. Nothing is changed or sent anywhere."),
     el("div.drives", null, (drives || []).map((d, i) =>
       el("button.drive.panel", { onclick: () => ask("scan", { drive: d.letter }) },
-        block(210, 165, 1 - d.free / d.total, 6, i * 11),
+        pour(210, 165, 6, { seed: i * 11, full: 1 - d.free / d.total }),
         el("b", null, d.label ? `${d.label} (${d.letter})` : `Drive ${d.letter}`),
         el("span.soft", null, `${size(d.free)} free of ${size(d.total)}`)))),
     drives && !drives.length && el("p", null, "No drives were found."),
@@ -135,26 +114,27 @@ function drawStart() {
       el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder")),
     !known.admin && el("div.wide.panel.gap", null,
       el("div", null, el("h2", null, "Scan as administrator"),
-        el("p.soft", null, "Includes the folders Windows keeps private, and is often faster.")),
+        el("p.soft", null, "Includes the folders Windows keeps private.")),
       el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
 }
 
 function drawScan() {
   const s = state.scan;
-  const line = el("p.soft", { role: "status" });
-  const picture = block(300, 300, 0, 14);
+  const line = el("p.soft");
+  const picture = pour(300, 300, 20, { goal: 0 });
   main.replaceChildren(el("div.busy", null, picture,
     el("h1", null, `Looking through ${s.base}`), line,
     el("div.row-of-buttons", null, el("button.button", { onclick: () => ask("stop") }, "Stop"))));
-  s.update = () => {
-    line.textContent = `${count(s.files, "file")} so far, taking up ${size(s.bytes)}.`;
+  let bytes = 0;
+  follow(line, () => s.bytes, (now) => { bytes = now; });
+  follow(line, () => s.files, (files) => {
+    line.textContent = `${count(Math.round(files), "file")} so far, taking up ${size(bytes)}.`;
     // A folder's size isn't known yet, so its block fills ever more slowly.
-    const full = s.whole && s.drive
-      ? s.bytes / Math.max(1, s.drive.total - s.drive.free)
-      : 1 - 1 / (1 + s.files / 20000);
-    picture.paint(Math.min(1, full));
-  };
-  s.update();
+    picture.goal = Math.min(1, s.whole && s.drive
+      ? bytes / Math.max(1, s.drive.total - s.drive.free)
+      : 1 - 1 / (1 + files / 20000));
+    picture.wake();
+  });
 }
 
 // What was scanned, its size, and for a folder where it is.
@@ -185,21 +165,30 @@ function drawCut() {
       "aria-pressed": String(state.filter === v),
       onclick: () => { state.filter = state.filter === v ? "all" : v; state.open = -1; fill(); },
     }, el("span.figure", null, size(totals[v])), VERDICTS[v])));
+  if (state.settle) {
+    Object.keys(totals).filter((v) => totals[v]).forEach((v, i) => {
+      const figure = filters.children[i].firstChild;
+      requestAnimationFrame(() => tween(figure, 900, (t) => { figure.textContent = size(totals[v] * t); }));
+    });
+  }
 
   const list = el("div.list.panel");
   const fill = () => {
     for (const button of filters.children) {
       button.setAttribute("aria-pressed", String(button.classList.contains(state.filter)));
     }
-    list.replaceChildren(...f.items.flatMap((item, i) =>
-      state.filter === "all" || item.verdict === state.filter ? [row(item, i)] : []));
-    if (state.filter === "all") {
+    const fresh = glide(list, list, itemOf, () => {
+      list.replaceChildren(...f.items.flatMap((item, i) =>
+        state.filter === "all" || item.verdict === state.filter ? [row(item, i)] : []));
+      if (state.filter !== "all") return;
       const unseen = f.whole && f.drive ? Math.max(0, used - f.counted) : 0;
       list.append(el("p.soft.end", null,
         `Smaller things add up to ${size(f.small)}.`,
         // Rounding and disk blocks always leave a little; only mention a lot.
         unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.${known.admin ? "" : " Scan as administrator to see those."}`));
-    }
+    });
+    for (const item of fresh) move(item, [{ opacity: 0 }, { opacity: 1 }], 260);
+    state.stack?.filter(state.filter === "all" ? null : state.filter);
     state.stack?.pick(state.open < 0 ? null : state.open);
   };
   state.fill = fill;
@@ -241,17 +230,28 @@ function row(item, i) {
   return box;
 }
 
+const itemOf = (node) => node.dataset.item ?? "end";
+
 function toggle(i, scroll) {
   const last = state.open;
   state.open = last === i && !scroll ? -1 : i;
-  for (const at of new Set([last, i])) {
-    const old = main.querySelector(`.item[data-item="${at}"]`);
-    if (!old) continue;
-    const had = old.contains(document.activeElement);
-    const now = row(state.found.items[at], at);
-    old.replaceWith(now);
-    if (had) now.firstChild.focus();
-    if (scroll && at === i) now.scrollIntoView({ block: "nearest" });
+  const list = main.querySelector(".list");
+  glide(list, list, itemOf, () => {
+    for (const at of new Set([last, i])) {
+      const old = main.querySelector(`.item[data-item="${at}"]`);
+      if (!old) continue;
+      const had = old.contains(document.activeElement);
+      const now = row(state.found.items[at], at);
+      old.replaceWith(now);
+      if (had) now.firstChild.focus();
+      if (at === state.open) now.scrollIntoView({ block: "nearest" });
+    }
+  });
+  const box = list.querySelector(".item.open");
+  if (box && last !== i) {
+    // Uncovered at the pace at which the rows below make room.
+    const high = box.lastChild.offsetHeight;
+    move(box, [{ clipPath: `inset(0 0 ${high}px round 8px)` }, { clipPath: "inset(0 0 0px round 8px)" }], 340, { easing: SETTLE });
   }
   state.stack?.pick(state.open < 0 ? null : state.open);
 }
@@ -312,10 +312,11 @@ function copy(text, button) {
 
 function drawTree() {
   const f = state.found;
-  const rows = el("div", { role: "tree", "aria-label": "Folders" });
+  const rows = el("div", { role: "tree", "aria-label": "Folders", onkeydown: treeKeys });
   const holder = el("div.map.panel");
-  const where = el("span.soft", null, "Click a block or a row. Double-click a row to open a folder.");
+  const where = el("span.soft", null, "Double-click a block in the map to zoom in, or a row to open a folder.");
   const buttons = el("div.row-of-buttons");
+  const out = el("button.button", { hidden: true, title: "Or press Esc", onclick: zoomOut }, "Zoom out");
   const head = (cells) => el("div.line.head", null, cells.map((c) => el("span", null, c)));
 
   const [title, place] = heading(f);
@@ -331,12 +332,16 @@ function drawTree() {
           el("span", null, size(t.size)), el("span", null, t.files.toLocaleString("en-GB")));
       }))),
     holder,
-    el("div.under", null, where, buttons)));
+    el("div.under", null, where, el("div.row-of-buttons", null, out, buttons))));
 
   const tree = state.tree = {
-    rows, where, buttons, picked: null, waiting: null, hint: where.textContent,
-    map: new TreeMap(holder, (node) => reveal(node), (box) => {
-      where.textContent = box ? `${pathOf(box.node)}  ${size(box.size)}` : tree.hint;
+    rows, where, buttons, out, picked: null, waiting: null, hint: where.textContent,
+    back: [], // where the map was before each zoom
+    at: new Map(), // each row by its place in the tree
+    map: new TreeMap(holder, {
+      onPick: reveal,
+      onOpen: zoom,
+      onHover(box) { where.textContent = box ? `${pathOf(box.node)}  ${size(box.size)}` : tree.hint; },
     }),
     names: new Map([["", { name: f.base }]]),
   };
@@ -353,14 +358,40 @@ function startTree() {
 
 function pathOf(node) {
   // The map can show folders the list hasn't opened, so look in both.
-  const names = [state.found.base];
-  let block = state.tree.map.map;
-  for (let i = 0; i < node.length; i++) {
-    const known = state.tree.names.get(node.slice(0, i + 1).join());
-    block = block?.[4].find((b) => b[0] === node[i]);
-    names.push(known ? known.name : block ? block[1] : "…");
+  const { names, map } = state.tree;
+  const name = (_, i) => {
+    const key = node.slice(0, i + 1).join();
+    return (names.get(key) ?? map.spots.get(key))?.name ?? "…";
+  };
+  return [state.found.base, ...node.map(name)].join("\\");
+}
+
+function zoom(node) {
+  const { map } = state.tree;
+  if (node.join() === map.root.join()) return;
+  state.tree.from = map.root;
+  ask("map", { node });
+}
+
+function zoomOut() {
+  const node = state.tree?.back.pop();
+  if (node) ask("map", { node });
+}
+
+function gotMap({ node, map }) {
+  const tree = state.tree;
+  if (!tree) return;
+  // Kept only when it gets there, so a second press doesn't count twice.
+  if (tree.from) tree.back.push(tree.from);
+  tree.from = null;
+  // Once zoomed in, the names of the folders around are no longer in the map.
+  for (let i = 1; i <= node.length; i++) {
+    const key = node.slice(0, i).join();
+    const spot = tree.map.spots.get(key);
+    if (spot && !tree.names.has(key)) tree.names.set(key, spot);
   }
-  return names.join("\\");
+  tree.map.show(map, node);
+  tree.out.hidden = !tree.back.length;
 }
 
 function line(node, kid, around) {
@@ -383,6 +414,7 @@ function line(node, kid, around) {
   row.style.setProperty("--deep", node.length);
   row.node = node;
   row.kid = kid;
+  state.tree?.at.set(node.join(), row);
   return row;
 }
 
@@ -411,17 +443,32 @@ function expand(row, only) {
     if (only) return;
     row.setAttribute("aria-expanded", "false");
     const deep = row.node.length;
+    let many = 0;
     while (row.nextSibling && Number(row.nextSibling.ariaLevel) > deep + 1) {
       const gone = row.nextSibling;
       if (gone === state.tree.picked) choose(row);
+      if (gone.node) state.tree.at.delete(gone.node.join());
       gone.remove();
+      many++;
     }
+    slideRows(row.nextSibling, many * ROW);
     return;
   }
   ask("kids", { node: row.node });
 }
 
-const rowAt = (node) => [...state.tree.rows.children].find((r) => r.node?.join() === node.join());
+const rowAt = (node) => state.tree.at.get(node.join());
+
+// Lets the rows from here on travel to their new place. They are all equally
+// high, so only the ones in view need looking at.
+const ROW = 27;
+function slideRows(row, by) {
+  const pane = state.tree.rows.parentNode;
+  const far = Math.sign(by) * Math.min(Math.abs(by), pane.clientHeight);
+  for (let left = Math.ceil(pane.clientHeight / ROW); row && left > 0; left--, row = row.nextSibling) {
+    move(row, [{ transform: `translateY(${far}px)` }, { transform: "none" }], 240);
+  }
+}
 
 // Opens folders one after another until the wanted row is there.
 function reveal(node) {
@@ -449,10 +496,16 @@ function gotKids({ node, kids }) {
   if (kids.rest > 0) {
     const rest = line([...node, -1], { name: "Smaller files", size: kids.rest, files: kids.rest_files }, row.kid.size);
     rest.node = null;
+    state.tree.at.delete([...node, -1].join());
     rest.classList.add("soft");
     lines.push(rest);
   }
+  const next = row.nextSibling;
   row.after(...lines);
+  if (lines.length * ROW < state.tree.rows.parentNode.clientHeight) slideRows(next, -lines.length * ROW);
+  for (const fresh of lines.slice(0, 40)) {
+    move(fresh, [{ opacity: 0, transform: "translateY(-9px)" }, { opacity: 1, transform: "none" }], 240);
+  }
   if (state.tree.waiting) reveal(state.tree.waiting);
 }
 
@@ -497,7 +550,7 @@ function shift(name, data) {
 function act(label, name, data, working, primary) {
   return el(primary ? "button.button.main" : "button.button", {
     disabled: !!state.working || !!state.scan,
-    onclick: () => { say(); state.working = working; ask(name, data); drawSpace(); },
+    onclick: () => { say(); state.working = working; state.flow = 0; ask(name, data); drawSpace(); },
   }, label);
 }
 
@@ -541,20 +594,53 @@ function drawSpace() {
       t.page === "automatic" && t.page_limit > 0 && act(`Limit it to ${t.page_limit} GB`, "page_file", { limit: true }, "page"),
       t.page === "limited" && act("Let Windows choose", "page_file", { limit: false }, "page")));
   }
+  const top = main.scrollTop;
   main.replaceChildren(el("div.page", null,
     el("h1", null, "Free up space"),
     el("p.soft", null, "Nothing here happens until you press a button."),
     el("div.jobs", null, jobs),
     t && el("p.soft", null, "The hibernation and page files belong to Windows, so it asks for permission before changing them.")));
+  main.scrollTop = top;
+  for (const picture of main.querySelectorAll(".compare")) picture.play?.();
+  state.fresh = false;
 }
 
+const HIGH = 62;
+
+// Two piles beside each other. The second one gets to its height from the
+// first when the result is new.
 function compare(before, after, names) {
-  const HIGH = 62;
   const one = (name, bytes, kind) => {
     const thick = Math.max(4, before ? (bytes / before) * HIGH : HIGH);
-    return el("div", null, pile(136, 122, [[kind, thick]], 58), el("span.figure", null, size(bytes)), el("p.soft", null, name));
+    return el("div", null, pile(136, 122, [[kind, thick, 7]], 58), el("span.figure", null, size(bytes)), el("p.soft", null, name));
   };
-  return el("div.compare", null, one(names[0], before, "unknown"), one(names[1], after, "safe"));
+  const second = one(names[1], after, "safe");
+  const box = el("div.compare", null, one(names[0], before, "unknown"), second);
+  if (state.fresh) box.play = () => {
+    const [canvas, figure] = second.children;
+    const thick = canvas.slabs[0][1];
+    tween(canvas, 800, (t) => {
+      canvas.slabs = [["safe", HIGH + (thick - HIGH) * t, 7]];
+      canvas.paint();
+      figure.textContent = size(before + (after - before) * t);
+    });
+  };
+  return box;
+}
+
+// Two piles while a job runs: what is done goes from the first to the second.
+function flowing(total, thick, thin, kind, names = []) {
+  const [left, right] = [pile(136, 122, [], 58), pile(136, 122, [], 58)];
+  const base = names.length ? [["unknown", 8, 3]] : [];
+  const side = (canvas, name) => el("div", null, canvas, name && el("span.figure", null, name));
+  const box = el("div.compare", null, side(left, names[0]), side(right, names[1]));
+  box.play = () => follow(left, () => Math.min(1, state.flow / Math.max(total, 1)), (done) => {
+    left.slabs = [...base, [kind, thick * (1 - done), 7]];
+    right.slabs = [...base, ["safe", thin * done, 7]];
+    left.paint();
+    right.paint();
+  });
+  return box;
 }
 
 function drawShrink() {
@@ -573,7 +659,12 @@ function drawShrink() {
     return box();
   }
   if (working === "shrink" || working === "undo") {
-    state.line = el("p", { role: "status" }, working === "shrink" ? "Shrinking." : "Putting files back.");
+    state.line = el("p", null, working === "shrink" ? "Shrinking." : "Putting files back.");
+    const [from, to] = t?.outcome ? [t.outcome.before, t.outcome.after] : [1, 1];
+    const most = Math.max(from, to, 1);
+    // When undoing, the last result is the wrong way round.
+    const sides = working === "shrink" ? [from, to] : [Math.min(from, to), most];
+    picture = flowing(sides[0], (sides[0] / most) * HIGH, (sides[1] / most) * HIGH, "unknown");
     body.push(state.line, el("div.row-of-buttons", null, el("button.button", { onclick: () => ask("stop") }, "Stop")));
     return box();
   }
@@ -611,13 +702,13 @@ function drawMove() {
   const working = state.working;
   const body = [el("h2", null, "Move a folder to another drive"), el("p.soft", null,
     "The folder is copied and every file compared before the original is removed. A link can stay behind, so games and programs still find it where it was.")];
-  const thick = m?.bytes ? Math.min(58, 8 + (m.bytes / 2 ** 30) * 1.200) : 34;
+  const thick = m?.bytes ? Math.min(58, 8 + (m.bytes / 2 ** 30) * 1.2) : 34;
   const side = (kind, name) => el("div", null, pile(136, 122, kind ? [["unknown", 8], [kind, thick]] : [["unknown", 8]], 58),
     name && el("span.figure", null, name));
   const drive = (path) => path?.slice(0, 2).toUpperCase();
   const there = !!m?.moved;
-  const box = () => el("section.job.shrink.panel", null, el("div", null, body),
-    el("div.compare", null, side(there ? null : "yours", drive(m?.from)), side(there || !m ? "safe" : null, drive(m?.moved?.to || m?.to))));
+  const box = (picture) => el("section.job.shrink.panel", null, el("div", null, body),
+    picture ?? el("div.compare", null, side(there ? null : "yours", drive(m?.from)), side(there || !m ? "safe" : null, drive(m?.moved?.to || m?.to))));
 
   if (m) body.push(el("p.targets", null, m.from));
   if (working === "measure") {
@@ -625,9 +716,9 @@ function drawMove() {
     return box();
   }
   if (working === "move") {
-    state.line = el("p", { role: "status" }, "Copying.");
+    state.line = el("p", null, "Copying.");
     body.push(state.line, el("div.row-of-buttons", null, el("button.button", { onclick: () => ask("stop") }, "Stop")));
-    return box();
+    return box(flowing(m?.bytes, thick, thick, "yours", [drive(m?.from), drive(m?.to)]));
   }
   if (there) {
     const { files, bytes, to, link, leftover } = m.moved;
@@ -654,6 +745,7 @@ function drawMove() {
         const leave = !!link?.checked;
         say();
         state.working = "move";
+        state.flow = 0;
         ask("move", { link: leave });
         drawSpace();
       },
@@ -683,11 +775,12 @@ function drawSettings() {
     onchange: () => {
       settings[key] = value;
       ask("save", settings);
-      paint();
+      paint(true);
     },
   });
   const look = (value, name, note, picture) => el("label.choice.panel", null, pick("look", value),
     el("div.picture", null, picture), el("b", null, name), el("span.soft", null, note));
+  const moving = (value, name) => el("label.choice.swatch.panel", null, pick("motion", value), name);
   const colour = (value, name, swatch) => el("label.choice.swatch.panel", null, pick("colour", value), el(`i.${swatch}`), name);
   main.replaceChildren(el("div.page", null, el("h1", null, "Settings"),
     el("fieldset", null, el("legend", null, "How to show a scan"), el("div.looks", null,
@@ -696,9 +789,11 @@ function drawSettings() {
       look("tree", "Folder tree and map", "Every folder with its size, and a block map underneath. Good if you know your way around.", smallMap()))),
     el("fieldset", null, el("legend", null, "Colours"), el("div.colours", null,
       colour("windows", "Same as Windows", "windows"), colour("light", "Light", "light"), colour("dark", "Dark", "dark-one"))),
+    el("fieldset", null, el("legend", null, "Animations"), el("div.colours", null,
+      moving("windows", "Same as Windows"), moving("on", "On"), moving("off", "Off"))),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
-        el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private, and is often faster."),
+        el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private."),
         el("label.tick", null, el("input", {
           type: "checkbox", checked: settings.admin,
           onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
@@ -708,15 +803,22 @@ function drawSettings() {
 }
 
 const prefersDark = matchMedia("(prefers-color-scheme: dark)");
-function paint() {
+function paint(slowly) {
+  const page = document.documentElement;
   const dark = settings.colour === "dark" || (settings.colour === "windows" && prefersDark.matches);
-  document.documentElement.classList.toggle("dark", dark);
+  page.classList.toggle("still", calm());
+  const change = () => {
+    page.classList.toggle("dark", dark);
+    state.tree?.map.draw();
+    state.stack?.repaint();
+    for (const canvas of main.querySelectorAll("canvas")) canvas.paint?.();
+  };
+  const turned = page.classList.contains("dark") !== dark;
+  if (slowly && turned && document.startViewTransition && !calm()) document.startViewTransition(change);
+  else change();
   ask("look", { dark });
-  state.tree?.map.draw();
-  state.stack?.wake();
-  for (const canvas of main.querySelectorAll("canvas")) canvas.paint?.();
 }
-prefersDark.onchange = paint;
+prefersDark.onchange = reduced.onchange = () => paint(true);
 
 // ---- What the program says ------------------------------------------------
 
@@ -727,27 +829,29 @@ const hear = {
     state.scan = { ...s, bytes: 0, files: 0 };
     state.page = "storage";
     draw();
+    arrive(0);
   },
   progress({ bytes, files }) {
     if (state.scan) {
       Object.assign(state.scan, { bytes, files });
-      if (state.page === "storage") state.scan.update?.();
     } else if (["shrink", "undo", "move"].includes(state.working) && state.line) {
+      state.flow = bytes;
       state.line.textContent = `${count(files, "file")} done, ${size(bytes)} in all.`;
     } else if (state.working === "copies" && state.line) {
       state.line.textContent = state.comparing ? `Comparing files, ${size(bytes)} read so far.` : `Reading names, ${count(files, "file")} so far.`;
     }
   },
-  stopped() { state.scan = null; ask("drives"); draw(); },
+  stopped() { state.scan = null; ask("drives"); if (state.page === "storage") draw(); },
   found(f) {
     Object.assign(state, { scan: null, found: f, ready: false, filter: "all", open: -1, target: null });
+    if (!["storage", "changes"].includes(state.page)) return;
     state.settle = true;
     draw();
     state.settle = false;
   },
   ready() { state.ready = true; startTree(); },
   kids: gotKids,
-  map({ map }) { state.tree?.map.show(map); },
+  map: gotMap,
   tools({ status, problem }) {
     state.tools = status;
     if (problem) say(problem);
@@ -786,6 +890,7 @@ const hear = {
 };
 
 function finish(result) {
+  state.fresh = true;
   state.target = { paths: state.target?.paths || [], ...result };
   state.working = "";
   if (state.page === "space") drawSpace();
@@ -794,15 +899,22 @@ function finish(result) {
 window.receive = (message) => hear[message.tell]?.(message);
 
 function go(page) {
+  const place = (name) => [...document.querySelectorAll("nav button")].findIndex((b) => b.dataset.page === name);
+  const way = Math.sign(place(page) - place(state.page));
   state.page = page;
   if (page === "space") ask("tools");
   say();
   draw();
+  arrive(way);
 }
 
 for (const button of document.querySelectorAll("nav button")) {
   button.prepend(icon(button.dataset.icon));
   button.onclick = () => go(button.dataset.page);
 }
+addEventListener("resize", markMenu);
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.tree?.back.length && !e.defaultPrevented) zoomOut();
+});
 // The usual browser menu has nothing useful in it here.
 addEventListener("contextmenu", (e) => e.preventDefault());
