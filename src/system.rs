@@ -2,7 +2,7 @@
 //!
 //! The last two need an administrator. For those, Windows' own powercfg.exe
 //! and reg.exe are started through the usual Windows prompt, by full path and
-//! with fixed arguments. Stowaway itself never runs as administrator.
+//! with fixed arguments.
 
 use crate::scan::{drive, wide};
 use serde::Serialize;

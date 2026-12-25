@@ -23,6 +23,7 @@ use explain::{Item, Places};
 use index::Index;
 use scan::{Node, Progress};
 use query::{Order, Query};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -73,7 +74,8 @@ enum Ask {
     Move { link: bool },
     Look { dark: bool },
     IndexAll,
-    Search { id: u64, text: String, order: Order, back: bool },
+    /// `again` is the same search repeated, in case something has changed.
+    Search { id: u64, text: String, order: Order, back: bool, again: bool },
     /// A search result: the number of its index, and its number in there.
     OpenHit { at: (u32, u32), show: bool },
     Export { text: String, order: Order, back: bool },
@@ -131,6 +133,10 @@ struct App {
     window: isize,
     /// One scan or one change at a time.
     busy: AtomicBool,
+    /// What is running only reads names for the search, so it makes way.
+    gives_way: AtomicBool,
+    /// Jobs waiting for that.
+    waiting: AtomicU64,
     progress: Mutex<Arc<Progress>>,
     found: Mutex<Option<Found>>,
     /// The folders the compression page is about, already checked.
@@ -143,6 +149,10 @@ struct App {
     indexes: Mutex<Vec<(u32, Index)>>,
     /// The newest search. Older ones that are still waiting give up.
     search: AtomicU64,
+    /// Goes up when an index changes.
+    version: AtomicU64,
+    /// The search that was answered last, and the version it was for.
+    answered: Mutex<Option<(String, Order, bool, u64)>>,
     same: Mutex<Vec<dupes::Same>>,
     changes: Mutex<Vec<history::Change>>,
     admin: bool,
@@ -155,6 +165,7 @@ struct Busy(Arc<App>);
 
 impl Drop for Busy {
     fn drop(&mut self) {
+        self.0.gives_way.store(false, SeqCst);
         self.0.busy.store(false, SeqCst);
         if std::thread::panicking() {
             self.0.tell("failed", json!({}));
@@ -187,10 +198,31 @@ impl App {
 
     /// Runs work away from the window, unless something is already running.
     fn work(self: &Arc<Self>, job: impl FnOnce(&Arc<App>, Arc<Progress>) + Send + 'static) {
-        if self.busy.swap(true, SeqCst) {
-            let text = "Stowaway is still working on something else. Wait for it or stop it first.";
-            return self.tell("message", json!({ "text": text }));
+        if !self.busy.swap(true, SeqCst) {
+            return self.start(job);
         }
+        let app = self.clone();
+        let refuse = |app: &App| {
+            let text = "Stowaway is still working on something else. Wait for it or stop it first.";
+            app.tell("message", json!({ "text": text }));
+        };
+        if !self.gives_way.load(SeqCst) {
+            return refuse(&app);
+        }
+        app.waiting.fetch_add(1, SeqCst);
+        app.progress.lock().unwrap().stop.store(true, Relaxed);
+        std::thread::spawn(move || {
+            let free = (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(15));
+                !app.busy.swap(true, SeqCst)
+            });
+            if free { app.start(job) } else { refuse(&app) }
+            app.waiting.fetch_sub(1, SeqCst);
+        });
+    }
+
+    /// `busy` has to be set already.
+    fn start(self: &Arc<Self>, job: impl FnOnce(&Arc<App>, Arc<Progress>) + Send + 'static) {
         let progress = Arc::new(Progress::default());
         *self.progress.lock().unwrap() = progress.clone();
         let app = self.clone();
@@ -198,9 +230,19 @@ impl App {
         let _ = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
             let busy = Busy(app.clone());
             job(&app, progress);
+            // The page would take this for the end of the job that is waiting.
+            let last = app.waiting.load(SeqCst) == 0;
             drop(busy);
-            app.tell("idle", json!({}));
+            if last {
+                app.tell("idle", json!({}));
+            }
         });
+    }
+
+    /// For answers that may have to wait for a disk: the window must not.
+    fn aside(self: &Arc<Self>, job: impl FnOnce(&App) + Send + 'static) {
+        let app = self.clone();
+        std::thread::spawn(move || job(&app));
     }
 
     /// Sends the running totals to the page until `job` is finished.
@@ -229,12 +271,15 @@ impl App {
 
     fn handle(self: &Arc<Self>, ask: Ask) {
         match ask {
-            Ask::Drives => self.tell("drives", json!({ "drives": scan::drives() })),
-            Ask::Scan { drive } => {
+            Ask::Drives => self.aside(|app| app.tell("drives", json!({ "drives": scan::drives() }))),
+            Ask::Scan { drive } => self.work(move |app, p| {
                 if scan::drives().iter().any(|d| d.letter == drive) {
-                    self.work(move |app, p| app.scan(&drive, &p));
+                    app.scan(&drive, &p);
+                } else {
+                    app.tell("message", json!({ "text": format!("{drive} isn't there any more.") }));
+                    app.tell("drives", json!({ "drives": scan::drives() }));
                 }
-            }
+            }),
             Ask::ScanFolder => self.work(|app, p| {
                 let Some(folder) = app.pick("Choose a folder to look through") else { return };
                 let folder = folder.to_string_lossy().into_owned();
@@ -272,10 +317,7 @@ impl App {
                 }
             }
             // Asks Windows about the bin and page file, which can be slow.
-            Ask::Tools => {
-                let app = self.clone();
-                std::thread::spawn(move || app.tools(None));
-            }
+            Ask::Tools => self.aside(|app| app.tools(None)),
             Ask::EmptyBin => self.work(|app, _| app.tools(system::empty_bin(app.window).err())),
             Ask::Hibernation { to } => {
                 let to = match to.as_str() {
@@ -382,23 +424,26 @@ impl App {
                     Err(text) => app.tell("move_to", json!({ "problem": text })),
                 }
             }),
-            Ask::IndexAll => self.work(|app, p| app.index_all(&p)),
-            Ask::Search { id, text, order, back } => {
+            Ask::IndexAll => self.work(|app, p| {
+                app.gives_way.store(true, SeqCst);
+                app.index_all(&p);
+            }),
+            Ask::Search { id, text, order, back, again } => {
                 self.search.store(id, SeqCst);
                 let app = self.clone();
                 let _ = std::thread::Builder::new()
                     .stack_size(64 << 20)
-                    .spawn(move || app.search(id, &text, order, back));
+                    .spawn(move || app.search(id, &text, order, back, again));
             }
-            Ask::OpenHit { at, show } => {
-                let Some(path) = self.hit(at) else { return };
+            Ask::OpenHit { at, show } => self.aside(move |app| {
+                let Some(path) = app.hit(at) else { return };
                 // Opened from here it would run as administrator too.
-                if show || self.admin {
+                if show || app.admin {
                     show_in_explorer(&path);
                 } else {
                     system::open(&path);
                 }
-            }
+            }),
             Ask::Export { text, order, back } => {
                 self.work(move |app, _| app.export(&text, order, back));
             }
@@ -442,14 +487,18 @@ impl App {
         let whole = base.len() == 2;
         let drive = scan::drive(&base[..2]);
         self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
-        let root = self.watched(p, || self.read(&base, p));
-        if p.stop.load(Relaxed) {
+        let read = self.watched(p, || self.read(&base, p, |index| (index.tree(), index.types())));
+        let Some((root, types)) = read else {
             return self.tell("stopped", json!({}));
-        }
+        };
         let compared = match &self.data {
             Some(data) if whole => {
                 // One made as administrator sees more, so those are kept apart.
-                let what = format!("{}{}", &base[..1], if self.admin { " admin" } else { "" });
+                let mut what = format!("{}{}", &base[..1], if self.admin { " admin" } else { "" });
+                // The next drive to be plugged in gets the same letter.
+                if drive.as_ref().is_some_and(|d| !d.fixed) {
+                    what += &format!(" {:08X}", scan::volume(&base[..2]).2);
+                }
                 history::compare(&data.join("Sizes"), &what, &base, &root, query::now())
             }
             _ => None,
@@ -457,12 +506,10 @@ impl App {
         let (since, changes) = compared.map_or((None, vec![]), |(time, list)| (Some(time), list));
         let report = explain::sort(&root, &base, &Places::of_this_pc(&base[..2]), &explain::load());
 
-        let mut types: Vec<_> = p.types.lock().unwrap().drain().collect();
-        types.sort_by_key(|t| std::cmp::Reverse(t.1));
-        types.truncate(60);
         let types: Vec<Value> = types
             .into_iter()
-            .map(|(name, (size, files))| json!({ "name": name, "size": size, "files": files }))
+            .take(60)
+            .map(|(name, size, files)| json!({ "name": name, "size": size, "files": files }))
             .collect();
 
         self.tell(
@@ -483,28 +530,29 @@ impl App {
             }),
         );
         *self.changes.lock().unwrap() = changes;
-        *self.found.lock().unwrap() = Some(Found { base, root, items: report.items });
+        let new = Some(Found { base, root, items: report.items });
+        let old = std::mem::replace(&mut *self.found.lock().unwrap(), new);
         self.tell("ready", json!({}));
+        // Clearing away a large tree takes a moment, so nobody waits for it.
+        drop(old);
     }
 
-    /// Reads a drive or folder, and keeps its names for searching.
-    fn read(&self, base: &str, p: &Progress) -> Node {
+    /// Reads a drive or folder, shows it to `look` and keeps its names for
+    /// searching. Gives nothing if it was stopped.
+    fn read<T>(&self, base: &str, p: &Progress, look: impl FnOnce(&Index) -> T) -> Option<T> {
         // Listens from before the start, so nothing falls in between.
         let watch = watch::Watch::start(base);
-        let quick = if self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS" {
-            mft::scan(base, p).ok()
-        } else {
-            None
-        };
-        let root = quick.unwrap_or_else(|| {
+        let table = self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS";
+        if !table || mft::scan(base, p).is_err() {
             p.bytes.store(0, Relaxed);
             p.files.store(0, Relaxed);
-            scan::scan(base, p)
-        });
+            scan::scan(base, p);
+        }
         if p.stop.load(Relaxed) {
-            return root;
+            return None;
         }
         let mut index = std::mem::take(&mut *p.index.lock().unwrap());
+        let seen = look(&index);
         index.watch = watch;
         let mut indexes = self.indexes.lock().unwrap();
         let within = |inner: &str, outer: &str| {
@@ -518,7 +566,8 @@ impl App {
             indexes.push((NEXT.fetch_add(1, Relaxed) as u32, index));
             indexes.sort_by(|a, b| a.1.base.cmp(&b.1.base));
         }
-        root
+        self.version.fetch_add(1, SeqCst);
+        Some(seen)
     }
 
     /// Reads the names on every drive that hasn't been scanned yet.
@@ -529,10 +578,9 @@ impl App {
                 continue;
             }
             self.tell("indexing", json!({ "base": drive.letter }));
-            self.watched(p, || self.read(&drive.letter, p));
-            *p.types.lock().unwrap() = Default::default();
+            self.watched(p, || self.read(&drive.letter, p, |_| ()));
         }
-        self.tell("indexed", json!({}));
+        self.tell("indexed", json!({ "stopped": p.stop.load(Relaxed) }));
     }
 
     /// Runs a search over all drives. Gives what was found, in order, up to
@@ -549,18 +597,22 @@ impl App {
             hits.extend(query.find(index).into_iter().map(|i| (n as u8, i)));
         }
         let at = |h: &(u8, u32)| (indexes[h.0 as usize], h.1 as usize);
-        let bytes = hits.iter().map(at).filter(|(x, i)| !x.folder(*i)).map(|(x, i)| x.size(i)).sum();
+        let counted = |(x, i): &(&Index, usize)| !x.folder(*i) && x.counts(*i);
+        let bytes = hits.par_iter().map(at).filter(counted).map(|(x, i)| x.size(i)).sum();
         let total = hits.len();
         query::first(indexes, &mut hits, order, back, most);
         (hits, total, bytes)
     }
 
-    fn search(&self, id: u64, text: &str, order: Order, back: bool) {
+    fn search(&self, id: u64, text: &str, order: Order, back: bool, again: bool) {
         const SHOWN: usize = 400;
         let mut held = self.indexes.lock().unwrap();
         // Something else was typed while this one waited its turn.
-        if self.search.load(SeqCst) != id || text.len() > 1000 {
+        if self.search.load(SeqCst) != id {
             return;
+        }
+        if text.len() > 4000 {
+            return self.tell("hits", json!({ "id": id, "hint": "That is too long to search for." }));
         }
         let query = match Query::read(text, query::now()) {
             Ok(query) => query,
@@ -568,8 +620,17 @@ impl App {
         };
         let mut missed = false;
         for (_, index) in held.iter_mut() {
-            missed |= !index.catch_up();
+            let (changed, lost) = index.catch_up();
+            self.version.fetch_add(changed as u64, SeqCst);
+            missed |= lost;
         }
+        let this = Some((text.to_string(), order, back, self.version.load(SeqCst)));
+        let mut answered = self.answered.lock().unwrap();
+        if again && *answered == this {
+            return self.tell("hits", json!({ "id": id, "same": true }));
+        }
+        *answered = this;
+        drop(answered);
         let indexes: Vec<&Index> = held.iter().map(|(_, i)| i).collect();
         let (hits, total, bytes) = Self::matching(&indexes, &query, order, back, SHOWN);
         let shown: Vec<Value> = hits
@@ -630,6 +691,7 @@ impl App {
         let mut paths = vec![];
         for (_, index) in self.indexes.lock().unwrap().iter_mut() {
             index.catch_up();
+            self.version.fetch_add(1, SeqCst);
             for i in 1..index.len() {
                 if index.gone(i) || index.folder(i) || index.size(i) < dupes::SMALLEST {
                     continue;
@@ -840,6 +902,8 @@ fn main() {
         proxy: Mutex::new(events.create_proxy()),
         window: handle,
         busy: AtomicBool::new(false),
+        gives_way: AtomicBool::new(false),
+        waiting: AtomicU64::new(0),
         progress: Mutex::default(),
         found: Mutex::default(),
         targets: Mutex::default(),
@@ -847,6 +911,8 @@ fn main() {
         plan: Mutex::default(),
         indexes: Mutex::default(),
         search: AtomicU64::new(0),
+        version: AtomicU64::new(0),
+        answered: Mutex::default(),
         same: Mutex::default(),
         changes: Mutex::default(),
         admin,

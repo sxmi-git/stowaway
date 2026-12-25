@@ -6,7 +6,8 @@
 //! been checked.
 
 use crate::compress::allowed;
-use crate::scan::{Progress, drive, long};
+use crate::scan::{Progress, drive, long, readers};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -233,25 +234,30 @@ pub fn run(plan: &Plan, link: bool, p: &Progress) -> Result<Moved, String> {
 
 fn copy(from: &Path, part: &Path, files: &BTreeMap<PathBuf, Entry>, p: &Progress) -> Result<(), String> {
     fs::create_dir(part).map_err(|_| "Can't write to that folder. Choose another.".to_string())?;
+    let failed = |path: &Path, e: io::Error| format!("Couldn't copy {}, so nothing was moved. {e}", path.display());
     // In order of path, so a folder always comes before what is in it.
-    for (path, entry) in files {
-        stopped(p)?;
-        let (source, target) = (from.join(path), part.join(path));
-        let failed = |e: io::Error| format!("Couldn't copy {}, so nothing was moved. {e}", path.display());
-        if entry.folder {
-            fs::create_dir(&target).map_err(failed)?;
-            continue;
-        }
-        // Keeps dates and attributes as well as contents.
-        fs::copy(&source, &target).map_err(failed)?;
-        if !same(&source, &target, p).map_err(failed)? {
-            stopped(p)?;
-            return Err(format!("The copy of {} didn't match, so nothing was moved.", path.display()));
-        }
-        p.files.fetch_add(1, Relaxed);
-        p.bytes.fetch_add(entry.length, Relaxed);
+    for (path, _) in files.iter().filter(|(_, e)| e.folder) {
+        fs::create_dir(part.join(path)).map_err(|e| failed(path, e))?;
     }
-    Ok(())
+    // Several at once, which makes most difference with many small files.
+    let threads = readers(&from.to_string_lossy()).min(readers(&part.to_string_lossy()));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
+    let files: Vec<_> = files.iter().filter(|(_, e)| !e.folder).collect();
+    pool.install(|| {
+        files.into_par_iter().try_for_each(|(path, entry)| {
+            stopped(p)?;
+            let (source, target) = (from.join(path), part.join(path));
+            // Keeps dates and attributes as well as contents.
+            fs::copy(&source, &target).map_err(|e| failed(path, e))?;
+            if !same(&source, &target, p).map_err(|e| failed(path, e))? {
+                stopped(p)?;
+                return Err(format!("The copy of {} didn't match, so nothing was moved.", path.display()));
+            }
+            p.files.fetch_add(1, Relaxed);
+            p.bytes.fetch_add(entry.length, Relaxed);
+            Ok(())
+        })
+    })
 }
 
 fn same(a: &Path, b: &Path, p: &Progress) -> io::Result<bool> {

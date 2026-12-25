@@ -4,8 +4,9 @@
 //! spaces mean "and", | means "or", ! means "not", * and ? stand for letters.
 
 use crate::index::Index;
+use memchr::memmem::Finder;
 use rayon::prelude::*;
-use std::cmp::Reverse;
+use std::cmp::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u64 = 86_400;
@@ -16,8 +17,8 @@ enum Test {
     Name(String),
     /// The whole name, with * and ?.
     Pattern(Vec<char>),
-    /// Part of the full path.
-    Path(String),
+    /// Part of the full path: the number of it in `paths`.
+    Path(usize),
     Endings(Vec<String>),
     Size(u64, u64),
     Time(u32, u32),
@@ -34,6 +35,7 @@ struct Term {
 #[derive(Debug, Default)]
 pub struct Query {
     groups: Vec<Vec<Term>>,
+    paths: Vec<String>,
     /// Folders are left out unless the search is for a name or for folders.
     folders: bool,
 }
@@ -88,7 +90,7 @@ impl Query {
                 None => (false, word.as_str()),
             };
             // Nothing to go on yet, as in "size:" before the number.
-            let Some(test) = Self::test(word, now)? else { continue };
+            let Some(test) = query.test(word, now)? else { continue };
             match test {
                 Test::Folder(yes) if yes != not => only = Some(true),
                 Test::Folder(_) => only = Some(false),
@@ -106,7 +108,7 @@ impl Query {
         Ok(query)
     }
 
-    fn test(word: &str, now: u64) -> Result<Option<Test>, String> {
+    fn test(&mut self, word: &str, now: u64) -> Result<Option<Test>, String> {
         let clean = |s: &str| s.replace('"', "").to_lowercase();
         if !word.starts_with('"')
             && let Some((key, value)) = word.split_once(':')
@@ -125,7 +127,7 @@ impl Query {
                     let endings = value.split([';', ',']).map(|e| e.trim_start_matches('.').to_string());
                     return Ok(Some(Test::Endings(endings.collect())));
                 }
-                "path" => return Ok(Some(Test::Path(value))),
+                "path" => return Ok(Some(self.path(value))),
                 "size" => {
                     return range(&value, size)
                         .map(|r| r.map(|(a, b)| Test::Size(a, b)))
@@ -172,7 +174,7 @@ impl Query {
         Ok(if text.is_empty() {
             None
         } else if text.contains('\\') {
-            Some(Test::Path(text))
+            Some(self.path(text))
         } else if text.contains(['*', '?']) {
             Some(Test::Pattern(text.chars().collect()))
         } else {
@@ -180,7 +182,12 @@ impl Query {
         })
     }
 
-    fn matches(&self, index: &Index, i: usize) -> bool {
+    fn path(&mut self, part: String) -> Test {
+        self.paths.push(part);
+        Test::Path(self.paths.len() - 1)
+    }
+
+    fn matches(&self, index: &Index, around: &[Vec<u8>], i: usize) -> bool {
         if index.gone(i) || (index.folder(i) && !self.folders) {
             return false;
         }
@@ -190,7 +197,7 @@ impl Query {
                     != match &term.test {
                         Test::Name(part) => index.lower(i).contains(part.as_str()),
                         Test::Pattern(pattern) => like(pattern, index.lower(i)),
-                        Test::Path(part) => index.lower_path(i).contains(part.as_str()),
+                        Test::Path(n) => in_path(index, &self.paths[*n], &around[*n], i),
                         Test::Endings(endings) => index
                             .lower(i)
                             .rsplit_once('.')
@@ -203,10 +210,72 @@ impl Query {
         })
     }
 
-    /// The numbers of everything that matches.
+    /// The numbers of everything that matches, in order.
     pub fn find(&self, index: &Index) -> Vec<u32> {
-        (1..index.len() as u32).into_par_iter().filter(|i| self.matches(index, *i as usize)).collect()
+        const STEP: usize = 16 << 10;
+        let around: Vec<Vec<u8>> = self.paths.iter().map(|part| folders_with(index, part)).collect();
+        // A word that has to be in the name leaves little else to look at.
+        let word = self
+            .groups
+            .iter()
+            .filter_map(|group| match &group[..] {
+                [Term { not: false, test: Test::Name(part) }] => Some(part),
+                _ => None,
+            })
+            .max_by_key(|part| part.len())
+            .map(|part| Finder::new(part.as_str()));
+        let found: Vec<Vec<u32>> = (0..index.len().div_ceil(STEP))
+            .into_par_iter()
+            .map(|n| {
+                let range = (n * STEP).max(1)..((n + 1) * STEP).min(index.len());
+                let mut found = vec![];
+                let mut look = |i: usize| {
+                    if self.matches(index, &around, i) {
+                        found.push(i as u32);
+                    }
+                };
+                match &word {
+                    Some(word) => index.containing(word, range, look),
+                    None => range.for_each(&mut look),
+                }
+                found
+            })
+            .collect();
+        found.concat()
     }
+}
+
+/// The full path of the folder has the text in it.
+const HOLDS: u8 = 1;
+/// It ends in what comes before the last \ of the text.
+const LEADS: u8 = 2;
+
+/// Looks at the paths of folders only. What is in them follows from that.
+fn folders_with(index: &Index, part: &str) -> Vec<u8> {
+    let before = part.rsplit_once('\\').map(|(before, _)| before);
+    (0..index.len())
+        .into_par_iter()
+        .map(|i| {
+            if !index.folder(i) || index.gone(i) {
+                return 0;
+            }
+            let path = index.lower_path(i);
+            let holds = if path.contains(part) { HOLDS } else { 0 };
+            holds | if before.is_some_and(|b| path.ends_with(b)) { LEADS } else { 0 }
+        })
+        .collect()
+}
+
+fn in_path(index: &Index, part: &str, folders: &[u8], i: usize) -> bool {
+    if index.folder(i) {
+        return folders[i] & HOLDS != 0;
+    }
+    let around = folders[index.parent(i)];
+    around & HOLDS != 0
+        || match part.rsplit_once('\\') {
+            Some((_, start)) => around & LEADS != 0 && index.lower(i).starts_with(start),
+            None => index.lower(i).contains(part),
+        }
 }
 
 /// `>5`, `>=5`, `<5`, `5..9` or just `5`. `read` gives the first and last
@@ -290,15 +359,23 @@ pub fn written(time: u32) -> String {
     format!("{year}-{month:02}-{day:02} {:02}:{:02}", rest / 3600, rest / 60 % 60)
 }
 
+/// `*` stands for any letters and `?` for one.
 fn like(pattern: &[char], name: &str) -> bool {
+    if name.is_ascii() {
+        return fits(pattern, name.len(), |i| name.as_bytes()[i] as char);
+    }
     let name: Vec<char> = name.chars().collect();
+    fits(pattern, name.len(), |i| name[i])
+}
+
+fn fits(pattern: &[char], length: usize, name: impl Fn(usize) -> char) -> bool {
     let (mut p, mut n) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
+    while n < length {
         if p < pattern.len() && pattern[p] == '*' {
             star = Some((p, n));
             p += 1;
-        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name(n)) {
             p += 1;
             n += 1;
         } else if let Some((at, from)) = star {
@@ -323,65 +400,54 @@ pub enum Order {
 /// Puts the first `most` in order at the front and drops the rest.
 /// Each hit is the number of its index and its number in there.
 pub fn first(indexes: &[&Index], hits: &mut Vec<(u8, u32)>, order: Order, back: bool, most: usize) {
-    fn cut<K: Ord>(hits: &mut Vec<(u8, u32)>, most: usize, key: impl Fn(&(u8, u32)) -> K) {
-        if hits.len() > most && most > 0 {
-            hits.select_nth_unstable_by(most - 1, |a, b| key(a).cmp(&key(b)).then(a.cmp(b)));
-            hits.truncate(most);
-        }
-        hits.sort_unstable_by(|a, b| key(a).cmp(&key(b)).then(a.cmp(b)));
-    }
     let at = |h: &(u8, u32)| (indexes[h.0 as usize], h.1 as usize);
-    let number = |h: &(u8, u32)| {
-        let (index, i) = at(h);
-        if order == Order::Size { index.size(i) } else { index.time(i) as u64 }
+    let by = |a: &(u8, u32), b: &(u8, u32)| {
+        let ((x, i), (y, j)) = (at(a), at(b));
+        let way = match order {
+            Order::Name => x.lower(i).cmp(y.lower(j)),
+            Order::Size => x.size(i).cmp(&y.size(j)),
+            Order::Date => x.time(i).cmp(&y.time(j)),
+        };
+        // The same size or day goes by name, whichever way round.
+        let names = || if order == Order::Name { Ordering::Equal } else { x.lower(i).cmp(y.lower(j)) };
+        if back { way.reverse() } else { way }.then_with(names).then_with(|| a.cmp(b))
     };
-    match (order, back) {
-        (Order::Name, false) => {
-            // Borrowed names can't be returned as keys, so this one is spelled out.
-            let by = |a: &(u8, u32), b: &(u8, u32)| {
-                let ((x, i), (y, j)) = (at(a), at(b));
-                x.lower(i).cmp(y.lower(j)).then(a.cmp(b))
-            };
-            shorten(hits, most, by);
-        }
-        (Order::Name, true) => {
-            let by = |a: &(u8, u32), b: &(u8, u32)| {
-                let ((x, i), (y, j)) = (at(a), at(b));
-                y.lower(j).cmp(x.lower(i)).then(a.cmp(b))
-            };
-            shorten(hits, most, by);
-        }
-        (_, false) => cut(hits, most, number),
-        (_, true) => cut(hits, most, |h| Reverse(number(h))),
+    // What is among the first of all is among the first of its part, too.
+    const PART: usize = 32 << 10;
+    if most > 0 && most < PART && hits.len() > PART {
+        *hits = hits
+            .par_chunks_mut(PART)
+            .flat_map_iter(|part| {
+                if part.len() > most {
+                    part.select_nth_unstable_by(most - 1, by);
+                }
+                part[..most.min(part.len())].iter().copied()
+            })
+            .collect();
     }
-}
-
-fn shorten(hits: &mut Vec<(u8, u32)>, most: usize, by: impl Fn(&(u8, u32), &(u8, u32)) -> std::cmp::Ordering) {
-    if hits.len() > most && most > 0 {
-        hits.select_nth_unstable_by(most - 1, &by);
+    hits.par_sort_unstable_by(by);
+    if most > 0 {
         hits.truncate(most);
     }
-    hits.sort_unstable_by(&by);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::New;
+    use crate::index::made_up;
 
     const NOW: u64 = 1_800_000_000;
 
     fn index() -> Index {
-        let mut index = Index::new("C:");
-        let new = |name, size, days: u64, folder| New { name, size, time: (NOW - days * DAY) as u32, folder };
-        let a = index.add(0, &[new("Holiday Videos", 0, 3, true), new("notes.txt", 10, 400, false)]);
-        index.add(a, &[
-            new("Beach.MP4", 3 << 30, 2, false),
-            new("Beach 2.mkv", 5 << 20, 800, false),
-            new("été.jpg", 2 << 20, 10, false),
-        ]);
-        index.add_up(1);
-        index
+        let when = |days: u64| (NOW - days * DAY) as u32;
+        made_up("C:", &[
+            (0, "Holiday Videos", 0, when(3), true),
+            (0, "notes.txt", 10, when(400), false),
+            (1, "Beach.MP4", 3 << 30, when(2), false),
+            (1, "Beach 2.mkv", 5 << 20, when(800), false),
+            (1, "été.jpg", 2 << 20, when(10), false),
+            (1, "More", 0, when(3), true),
+        ])
     }
 
     fn find(text: &str) -> String {
@@ -410,8 +476,14 @@ mod tests {
             ("size:1mb..6mb", "Beach 2.mkv, été.jpg"),
             ("dm:week", "Beach.MP4"),
             ("old:1y", "Beach 2.mkv, notes.txt"),
-            ("folder:", "Holiday Videos"),
-            ("!file:", "Holiday Videos"),
+            ("folder:", "Holiday Videos, More"),
+            ("!file:", "Holiday Videos, More"),
+            ("path:videos folder:", "Holiday Videos, More"),
+            ("videos\\m", "More"),
+            ("videos\\", "Beach 2.mkv, Beach.MP4, More, été.jpg"),
+            ("c:\\holiday videos\\beach", "Beach 2.mkv, Beach.MP4"),
+            ("path:c:\\n", "notes.txt"),
+            ("path:o", "Beach 2.mkv, Beach.MP4, Holiday Videos, More, notes.txt, été.jpg"),
             ("path:holiday beach", "Beach 2.mkv, Beach.MP4"),
             ("videos\\été", "été.jpg"),
             ("size:", "Beach 2.mkv, Beach.MP4, notes.txt, été.jpg"),

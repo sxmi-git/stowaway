@@ -86,6 +86,8 @@ pub fn allowed(folder: &str) -> Result<PathBuf, String> {
         && ["users", "program files", "program files (x86)", "programdata"].contains(top))
         || ["USERPROFILE", "LOCALAPPDATA", "APPDATA"].iter().any(|p| is(p))
         || (parts.last() == Some(&"appdata"))
+        // Everything somebody else on this PC has.
+        || (parts.len() == 2 && parts[0] == "users")
     {
         return Err("That is too much at once. Choose a folder inside it.".into());
     }
@@ -133,9 +135,11 @@ fn list(folders: &[PathBuf], p: &Progress) -> Vec<File> {
             let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
             let pointless = length <= TOO_SMALL
                 || extension.is_some_and(|e| POINTLESS.contains(&e.as_str()));
-            files.push(File { disk: disk(&path, length), path, length, pointless });
+            files.push(File { disk: length, path, length, pointless });
         }
     }
+    // Windows has to open each file for this, so not one after another.
+    files.par_iter_mut().filter(|_| !p.stop.load(Relaxed)).for_each(|f| f.disk = disk(&f.path, f.length));
     files
 }
 

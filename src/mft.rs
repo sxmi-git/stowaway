@@ -5,10 +5,9 @@
 //! Whatever is on the disk is treated as possibly damaged: every read of a
 //! record is checked, and anything that makes no sense is left out.
 
-use crate::index::{Index, New, seconds};
-use crate::scan::{DEEPEST, KEEP_FILE, Node, Progress};
+use crate::index::{Entry, Index, List, seconds};
+use crate::scan::{DEEPEST, Progress};
 use rayon::prelude::*;
-use std::collections::HashMap;
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::Ordering::Relaxed;
@@ -78,11 +77,11 @@ fn mend(record: &mut [u8]) -> Option<()> {
         return None;
     }
     let mark = u16_at(record, from)?;
+    if (1..count).any(|sector| u16_at(record, sector * 512 - 2) != Some(mark)) {
+        return None;
+    }
     for sector in 1..count {
         let end = sector * 512 - 2;
-        if u16_at(record, end)? != mark {
-            return None;
-        }
         let real = u16_at(record, from + sector * 2)?.to_le_bytes();
         record.get_mut(end..end + 2)?.copy_from_slice(&real);
     }
@@ -239,8 +238,9 @@ struct Record {
 
 type Parts = Result<Vec<Part>, &'static str>;
 
-/// Fails if the drive can't be read this way. Scan it the usual way then.
-pub fn scan(letter: &str, p: &Progress) -> Result<Node, &'static str> {
+/// Fills `p.index`. Fails if the drive can't be read this way: scan it the
+/// usual way then.
+pub fn scan(letter: &str, p: &Progress) -> Result<(), &'static str> {
     let open = || File::open(format!(r"\\.\{letter}")).map_err(|_| "it can't be opened");
     let volume = open()?;
     let shape = shape(&volume).ok_or("it is laid out in an unusual way")?;
@@ -248,13 +248,17 @@ pub fn scan(letter: &str, p: &Progress) -> Result<Node, &'static str> {
     let parts = ask_for_records(open, count, shape.record, p)?;
     let tree = Tree::new(count as usize, parts).ok_or("it is empty")?;
     if p.stop.load(Relaxed) {
-        return Ok(Node::default());
+        return Ok(());
     }
-    let root = tree.build(letter, p);
+    let index = tree.build(letter, p);
     // If this doesn't fit what Windows says is in use, don't trust it.
-    let used = crate::scan::drive(letter).map_or(0, |d| d.total - d.free);
-    let sound = root.size <= used + used / 4 && root.size >= used / 2;
-    if sound || used < 1 << 30 { Ok(root) } else { Err("the sizes don't add up") }
+    let (size, used) = (index.size(0), crate::scan::drive(letter).map_or(0, |d| d.total - d.free));
+    if used >= 1 << 30 && !(used / 2..=used + used / 4).contains(&size) {
+        return Err("the sizes don't add up");
+    }
+    p.bytes.store(size, Relaxed);
+    *p.index.lock().unwrap() = index;
+    Ok(())
 }
 
 /// Asks Windows for each record. Asked for one that isn't in
@@ -303,14 +307,13 @@ fn ask_for_records(
                 if found < first || found > wanted {
                     break;
                 }
-                let bytes: Vec<u8> = answer.iter().flat_map(|n| n.to_le_bytes()).collect();
-                let mut record = bytes[HEAD..HEAD + size as usize].to_vec();
-                // Windows has usually mended these already.
-                if mend(&mut record).is_none() {
-                    record.copy_from_slice(&bytes[HEAD..HEAD + size as usize]);
-                }
+                // Numbers seen as the bytes they are made of, which always works.
+                let (_, bytes, _) = unsafe { answer.align_to_mut::<u8>() };
+                let record = &mut bytes[HEAD..HEAD + size as usize];
+                // Windows has usually done this already.
+                let _ = mend(record);
                 if record.starts_with(b"FILE") {
-                    read_record(found, &record, &mut part);
+                    read_record(found, record, &mut part);
                 }
                 next = found.checked_sub(1);
             }
@@ -376,46 +379,22 @@ impl Tree {
         (count > ROOT as usize).then_some(Tree { parts, records, starts, inside, links })
     }
 
-    fn build(&self, letter: &str, p: &Progress) -> Node {
-        let mut index = Index::new(letter);
-        let mut types: HashMap<String, (u64, u64)> = HashMap::new();
-        let mut counted = vec![false; self.records.len()];
-        let mut store = None;
-        let mut root = Node::default();
-        // The store Windows keeps its parts in goes last: most of it is the
-        // same files as elsewhere under a second name, and those count there.
-        self.fill(&mut root, ROOT, 0, 0, &mut Building {
-            index: &mut index, types: &mut types, counted: &mut counted, store: &mut store,
-        });
-        if let Some((record, number)) = store {
-            let mut found = Node { name: "WinSxS".into(), ..Default::default() };
-            self.fill(&mut found, record, number, 2, &mut Building {
-                index: &mut index, types: &mut types, counted: &mut counted, store: &mut None,
-            });
-            root.size += found.size;
-            root.files += found.files;
-            if let Some(windows) = root.kids.iter_mut().find(|k| k.name.eq_ignore_ascii_case("Windows")) {
-                windows.size += found.size;
-                windows.files += found.files;
-                windows.kids.push(found);
-                windows.kids.sort_by_key(|k| std::cmp::Reverse(k.size));
-            }
-            root.kids.sort_by_key(|k| std::cmp::Reverse(k.size));
-        }
-        index.add_up(1);
-        p.bytes.store(root.size, Relaxed);
-        p.files.store(root.files, Relaxed);
-        *p.types.lock().unwrap() = types;
-        *p.index.lock().unwrap() = index;
-        root
+    fn build(&self, letter: &str, p: &Progress) -> Index {
+        let mut index = Index::new(letter, true);
+        let mut seen = vec![false; self.records.len()];
+        seen[ROOT as usize] = true;
+        self.fill(&mut index, &mut seen, ROOT, 0, 0);
+        index.settle(1, &p.stop);
+        index
     }
 
-    fn fill(&self, node: &mut Node, record: u32, number: u32, depth: usize, b: &mut Building) {
+    /// Adds what is in a folder. `number` is the folder in the index.
+    fn fill(&self, index: &mut Index, seen: &mut [bool], record: u32, number: u32, depth: usize) {
         if depth >= DEEPEST {
             return;
         }
         let range = self.starts[record as usize] as usize..self.starts[record as usize + 1] as usize;
-        let mut news = Vec::with_capacity(range.len());
+        let mut list = List::default();
         let mut folders = vec![];
         for (part, name) in &self.inside[range] {
             let part = &self.parts[*part as usize];
@@ -423,54 +402,27 @@ impl Tree {
             let name = &part.text[n.start as usize..(n.start + n.length) as usize];
             let r = &self.records[n.record as usize];
             let folder = r.flags & FOLDER != 0;
-            let mut size = 0;
             if folder {
                 // Only a damaged drive has a folder in two places.
-                if std::mem::replace(&mut b.counted[n.record as usize], true) {
+                if std::mem::replace(&mut seen[n.record as usize], true) {
                     continue;
                 }
-                folders.push((n.record, name, news.len() as u32));
-            } else {
-                // One file with several names takes up space once.
-                if !std::mem::replace(&mut b.counted[n.record as usize], true)
-                    || self.links[n.record as usize] == 1
-                {
-                    size = if r.shrunk != NONE { r.shrunk } else if r.size != NONE { r.size } else { 0 };
-                }
-                let ending = name.rfind('.').filter(|i| *i > 0).map_or("", |i| &name[i + 1..]);
-                let lower = ending.to_lowercase();
-                let total = b.types.entry(lower).or_default();
-                total.0 += size;
-                total.1 += 1;
-                node.size += size;
-                node.files += 1;
-                if size >= KEEP_FILE {
-                    node.kids.push(Node { name: name.into(), size, files: 1, is_file: true, kids: vec![] });
-                }
+                folders.push((n.record, list.len() as u32));
             }
-            news.push(New { name, size, time: r.time, folder });
+            let size = if folder { 0 } else if r.shrunk != NONE { r.shrunk } else if r.size != NONE { r.size } else { 0 };
+            // One file with several names takes up space once.
+            let id = if self.links[n.record as usize] > 1 { n.record as u64 } else { 0 };
+            list.push(name.chars(), Entry { size, time: r.time, folder, unsure: false, id });
         }
-        let first = b.index.add(number, &news);
-        for (record, name, i) in folders {
-            if depth == 1 && node.name.eq_ignore_ascii_case("Windows") && name.eq_ignore_ascii_case("WinSxS") {
-                *b.store = Some((record, first + i));
-                continue;
-            }
-            let mut kid = Node { name: name.into(), ..Default::default() };
-            self.fill(&mut kid, record, first + i, depth + 1, b);
-            node.size += kid.size;
-            node.files += kid.files;
-            node.kids.push(kid);
+        if list.len() == 0 {
+            return;
         }
-        node.kids.sort_by_key(|k| std::cmp::Reverse(k.size));
+        let first = index.add(number, &list);
+        drop(list);
+        for (record, i) in folders {
+            self.fill(index, seen, record, first + i, depth + 1);
+        }
     }
-}
-
-struct Building<'a> {
-    index: &'a mut Index,
-    types: &'a mut HashMap<String, (u64, u64)>,
-    counted: &'a mut Vec<bool>,
-    store: &'a mut Option<(u32, u32)>,
 }
 
 #[cfg(test)]
@@ -526,7 +478,7 @@ mod tests {
         println!("{} facts, {} names", part.facts.len(), part.names.len());
         assert!(part.facts.len() > 40_000 && !part.names.is_empty());
         let p = Progress::default();
-        let root = Tree::new(60_000, vec![part]).unwrap().build("X:", &p);
+        let root = Tree::new(60_000, vec![part]).unwrap().build("X:", &p).tree();
         println!("{} files in the tree", root.files);
     }
 
@@ -631,15 +583,15 @@ mod tests {
             read_record(i as u32, r, &mut part);
         }
         let p = Progress::default();
-        let root = Tree::new(records.len(), vec![part]).unwrap().build("C:", &p);
+        let index = Tree::new(records.len(), vec![part]).unwrap().build("C:", &p);
+        let root = index.tree();
 
-        let index = p.index.lock().unwrap();
         let mut all: Vec<_> = (1..index.len()).map(|i| (index.path(i), index.size(i))).collect();
         all.sort();
         let long = format!("C:\\{}", long.repeat(2));
         let mut expected = vec![
             (r"C:\Windows", 0), (r"C:\Windows\System32", 0), (r"C:\Windows\System32\part.dll", 3 * MB),
-            (r"C:\Windows\WinSxS", 0), (r"C:\Windows\WinSxS\part.dll", 0),
+            (r"C:\Windows\WinSxS", 0), (r"C:\Windows\WinSxS\part.dll", 3 * MB),
             (r"C:\game.exe", 30 * MB), (r"C:\sparse.vhd", 2 * MB), (r"C:\tiny.txt", 5), (&long, 5 * MB),
         ];
         expected.sort();
@@ -663,7 +615,7 @@ mod tests {
             let (fast, slow) = (Progress::default(), Progress::default());
             let start = std::time::Instant::now();
             let a = match scan(&drive.letter, &fast) {
-                Ok(node) => node,
+                Ok(()) => fast.index.lock().unwrap().tree(),
                 Err(why) => {
                     println!("{} can't be read this way: {why}", drive.letter);
                     continue;
@@ -671,7 +623,8 @@ mod tests {
             };
             let took = start.elapsed();
             let start = std::time::Instant::now();
-            let b = crate::scan::scan(&drive.letter, &slow);
+            crate::scan::scan(&drive.letter, &slow);
+            let b = slow.index.lock().unwrap().tree();
             println!(
                 "{} {} files {} MB in {:?}; ordinary {} files {} MB in {:?}, {} refused; used {} MB",
                 drive.letter, a.files, a.size >> 20, took, b.files, b.size >> 20, start.elapsed(),

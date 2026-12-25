@@ -3,22 +3,83 @@
 //! Names sit one after another in two long strings, as they are and in lower
 //! case. A folder always comes before what is in it.
 
-use crate::scan::{self, Progress};
+use crate::scan::{self, KEEP_FILE, Node, Progress};
 use crate::watch::Watch;
+use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::os::windows::fs::MetadataExt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
-pub const FOLDER: u8 = 1;
+const FOLDER: u8 = 1;
 const GONE: u8 = 2;
+/// Another name for a file that is counted elsewhere.
+const AGAIN: u8 = 4;
+/// Takes up less than its length. How much less has to be looked up.
+const UNSURE: u8 = 8;
 
-pub struct New<'a> {
-    pub name: &'a str,
+/// Everything about something new except its name.
+#[derive(Default, Clone, Copy)]
+pub struct Entry {
     pub size: u64,
     /// Seconds since 1970.
     pub time: u32,
     pub folder: bool,
+    pub unsure: bool,
+    /// The same for every name of one file, or 0.
+    pub id: u64,
+}
+
+#[derive(Default)]
+pub struct List {
+    names: String,
+    lower: String,
+    /// Where each name ends in the two strings.
+    name_ends: Vec<usize>,
+    lower_ends: Vec<usize>,
+    size: Vec<u64>,
+    time: Vec<u32>,
+    kind: Vec<u8>,
+    id: Vec<u64>,
+}
+
+impl List {
+    pub fn len(&self) -> usize {
+        self.kind.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.lower.clear();
+        self.name_ends.clear();
+        self.lower_ends.clear();
+        self.size.clear();
+        self.time.clear();
+        self.kind.clear();
+        self.id.clear();
+    }
+
+    pub fn push(&mut self, name: impl Iterator<Item = char>, e: Entry) {
+        let start = self.names.len();
+        self.names.extend(name);
+        let name = &self.names[start..];
+        if name.is_ascii() {
+            let start = self.lower.len();
+            self.lower.push_str(name);
+            self.lower[start..].make_ascii_lowercase();
+        } else {
+            self.lower.push_str(&name.to_lowercase());
+        }
+        self.name_ends.push(self.names.len());
+        self.lower_ends.push(self.lower.len());
+        self.size.push(e.size);
+        self.time.push(e.time);
+        self.kind.push(if e.folder { FOLDER } else { 0 } | if e.unsure { UNSURE } else { 0 });
+        self.id.push(e.id);
+    }
 }
 
 #[derive(Default)]
@@ -26,15 +87,10 @@ pub struct Index {
     /// `C:` or a folder. The first entry stands for it.
     pub base: String,
     pub watch: Option<Arc<Watch>>,
-    names: String,
-    lower: String,
-    /// Where each name ends in the two strings.
-    name_ends: Vec<usize>,
-    lower_ends: Vec<usize>,
+    list: List,
     parent: Vec<u32>,
-    size: Vec<u64>,
-    time: Vec<u32>,
-    kind: Vec<u8>,
+    /// Whether the numbers of files mean anything on this drive.
+    numbered: bool,
 }
 
 /// Windows counts tenths of a microsecond from 1601.
@@ -43,9 +99,11 @@ pub fn seconds(filetime: u64) -> u32 {
 }
 
 impl Index {
-    pub fn new(base: &str) -> Index {
-        let mut index = Index { base: base.to_string(), ..Default::default() };
-        index.add(0, &[New { name: base, size: 0, time: 0, folder: true }]);
+    pub fn new(base: &str, numbered: bool) -> Index {
+        let mut index = Index { base: base.to_string(), numbered, ..Default::default() };
+        let mut list = List::default();
+        list.push(base.chars(), Entry { folder: true, ..Default::default() });
+        index.add(0, &list);
         index
     }
 
@@ -54,54 +112,214 @@ impl Index {
     }
 
     /// Adds what is in one folder and returns the number of the first entry.
-    pub fn add(&mut self, parent: u32, entries: &[New]) -> u32 {
-        let first = self.len() as u32;
-        for e in entries {
-            self.names.push_str(e.name);
-            self.name_ends.push(self.names.len());
-            if e.name.is_ascii() {
-                self.lower.push_str(e.name);
-                let start = self.lower.len() - e.name.len();
-                self.lower[start..].make_ascii_lowercase();
-            } else {
-                self.lower.push_str(&e.name.to_lowercase());
-            }
-            self.lower_ends.push(self.lower.len());
-            self.parent.push(parent);
-            self.size.push(e.size);
-            self.time.push(e.time);
-            self.kind.push(if e.folder { FOLDER } else { 0 });
+    pub fn add(&mut self, parent: u32, new: &List) -> u32 {
+        let first = self.len();
+        let (names, lower) = (self.list.names.len(), self.list.lower.len());
+        self.list.names.push_str(&new.names);
+        self.list.lower.push_str(&new.lower);
+        self.list.name_ends.extend(new.name_ends.iter().map(|end| end + names));
+        self.list.lower_ends.extend(new.lower_ends.iter().map(|end| end + lower));
+        self.list.size.extend_from_slice(&new.size);
+        self.list.time.extend_from_slice(&new.time);
+        self.list.kind.extend_from_slice(&new.kind);
+        if self.numbered {
+            self.list.id.extend_from_slice(&new.id);
         }
-        first
+        self.parent.resize(first + new.len(), parent);
+        first as u32
     }
 
-    /// Adds sizes to the folders around them, from this entry on.
-    pub fn add_up(&mut self, from: usize) {
-        for i in (from.max(1)..self.len()).rev() {
-            self.size[self.parent[i] as usize] += self.size[i];
+    /// Works out sizes once everything has been listed, from this entry on:
+    /// files with several names count once, those that were shrunk are looked
+    /// up, and folders get the sum of what is in them.
+    pub fn settle(&mut self, from: usize, stop: &AtomicBool) {
+        let same = if self.numbered { self.same_files(from) } else { vec![] };
+        // Only needed for that.
+        self.list.id = vec![];
+        self.numbered = false;
+
+        let unsure: Vec<u32> = (from as u32..self.len() as u32)
+            .filter(|i| self.list.kind[*i as usize] & (UNSURE | AGAIN) == UNSURE)
+            .collect();
+        let sizes: Vec<u64> = unsure
+            .par_iter()
+            .map(|i| {
+                let size = self.size(*i as usize);
+                if stop.load(Relaxed) {
+                    return size;
+                }
+                scan::shrunk_size(&scan::long(&self.path(*i as usize))).map_or(size, |s| s.min(size))
+            })
+            .collect();
+        for (i, size) in unsure.into_iter().zip(sizes) {
+            self.list.size[i as usize] = size;
         }
+        for (i, counted) in same {
+            self.list.size[i as usize] = self.list.size[counted as usize];
+        }
+        for i in (from.max(1)..self.len()).rev() {
+            if self.list.kind[i] & AGAIN == 0 {
+                self.list.size[self.parent[i] as usize] += self.list.size[i];
+            }
+        }
+        if from > 1 {
+            return;
+        }
+        // A whole drive: give back what was set aside for more.
+        let List { names, lower, name_ends, lower_ends, size, time, kind, .. } = &mut self.list;
+        names.shrink_to_fit();
+        lower.shrink_to_fit();
+        name_ends.shrink_to_fit();
+        lower_ends.shrink_to_fit();
+        size.shrink_to_fit();
+        time.shrink_to_fit();
+        kind.shrink_to_fit();
+        self.parent.shrink_to_fit();
+    }
+
+    /// Marks all but one of the names of each file, and gives those with the
+    /// entry that does count.
+    fn same_files(&mut self, from: usize) -> Vec<(u32, u32)> {
+        let mut all: Vec<(u64, u32)> = (from..self.len())
+            .filter(|i| self.list.id[*i] != 0 && !self.folder(*i))
+            .map(|i| (self.list.id[i], i as u32))
+            .collect();
+        all.par_sort_unstable();
+        let groups: Vec<&[(u64, u32)]> = all.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1).collect();
+        let same: Vec<(u32, u32)> = groups
+            .into_par_iter()
+            .flat_map_iter(|group| {
+                // Most of what Windows keeps in WinSxS is in use elsewhere and
+                // counts there. Otherwise always the same one, so that two
+                // scans can be compared.
+                let counted = group.iter().map(|g| g.1).min_by_key(|i| {
+                    let path = self.lower_path(*i as usize);
+                    (path.contains(r":\windows\winsxs\"), path)
+                });
+                let counted = counted.unwrap_or_default();
+                group.iter().map(|g| g.1).filter(move |i| *i != counted).map(move |i| (i, counted))
+            })
+            .collect();
+        for (i, _) in &same {
+            self.list.kind[*i as usize] |= AGAIN;
+        }
+        same
+    }
+
+    /// The folders, and the files worth naming, largest first.
+    pub fn tree(&self) -> Node {
+        let n = self.len();
+        let mut files = vec![0u32; n];
+        let mut starts = vec![0u32; n + 1];
+        let named = |i: usize| self.folder(i) || (self.size(i) >= KEEP_FILE && self.counts(i));
+        for i in (1..n).rev() {
+            let around = self.parent[i] as usize;
+            files[around] += if self.folder(i) { files[i] } else { 1 };
+            starts[around + 1] += named(i) as u32;
+        }
+        for i in 0..n {
+            starts[i + 1] += starts[i];
+        }
+        let mut next = starts.clone();
+        let mut inside = vec![0u32; starts[n] as usize];
+        for i in (1..n).filter(|i| named(*i)) {
+            let slot = &mut next[self.parent[i] as usize];
+            inside[*slot as usize] = i as u32;
+            *slot += 1;
+        }
+        self.node(0, &files, &starts, &inside)
+    }
+
+    fn node(&self, i: usize, files: &[u32], starts: &[u32], inside: &[u32]) -> Node {
+        let folder = self.folder(i);
+        let mut kids: Vec<Node> = inside[starts[i] as usize..starts[i + 1] as usize]
+            .iter()
+            .map(|kid| self.node(*kid as usize, files, starts, inside))
+            .collect();
+        kids.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+        Node {
+            name: if i == 0 { String::new() } else { self.name(i).to_string() },
+            size: self.size(i),
+            files: if folder { files[i] as u64 } else { 1 },
+            is_file: !folder,
+            kids,
+        }
+    }
+
+    /// The size and number of files of each type, largest first.
+    pub fn types(&self) -> Vec<(String, u64, u64)> {
+        let add = |mut all: HashMap<_, (u64, u64)>, (ending, size, files)| {
+            let total = all.entry(ending).or_default();
+            total.0 += size;
+            total.1 += files;
+            all
+        };
+        let all = (1..self.len())
+            .into_par_iter()
+            .filter(|i| !self.folder(*i))
+            .fold(HashMap::new, |all, i| {
+                let name = self.lower(i);
+                let ending = name.rfind('.').filter(|at| *at > 0).map_or("", |at| &name[at + 1..]);
+                add(all, (ending, if self.counts(i) { self.size(i) } else { 0 }, 1))
+            })
+            .reduce(HashMap::new, |a, b| b.into_iter().fold(a, |a, (e, (size, files))| add(a, (e, size, files))));
+        let mut all: Vec<_> = all.into_iter().map(|(e, (size, files))| (e.to_string(), size, files)).collect();
+        all.sort_unstable_by(|a, b| (Reverse(a.1), Reverse(a.2), &a.0).cmp(&(Reverse(b.1), Reverse(b.2), &b.0)));
+        all
     }
 
     fn part<'a>(text: &'a str, ends: &[usize], i: usize) -> &'a str {
         &text[if i == 0 { 0 } else { ends[i - 1] }..ends[i]]
     }
     pub fn name(&self, i: usize) -> &str {
-        Self::part(&self.names, &self.name_ends, i)
+        Self::part(&self.list.names, &self.list.name_ends, i)
     }
     pub fn lower(&self, i: usize) -> &str {
-        Self::part(&self.lower, &self.lower_ends, i)
+        Self::part(&self.list.lower, &self.list.lower_ends, i)
     }
     pub fn size(&self, i: usize) -> u64 {
-        self.size[i]
+        self.list.size[i]
     }
     pub fn time(&self, i: usize) -> u32 {
-        self.time[i]
+        self.list.time[i]
     }
     pub fn folder(&self, i: usize) -> bool {
-        self.kind[i] & FOLDER != 0
+        self.list.kind[i] & FOLDER != 0
     }
     pub fn gone(&self, i: usize) -> bool {
-        self.kind[i] & GONE != 0
+        self.list.kind[i] & GONE != 0
+    }
+    /// False for all but one of the names of a file.
+    pub fn counts(&self, i: usize) -> bool {
+        self.list.kind[i] & AGAIN == 0
+    }
+    pub fn parent(&self, i: usize) -> usize {
+        self.parent[i] as usize
+    }
+
+    /// Gives every entry in the range with this in its lower-case name, going
+    /// through the names as one long text. That is far quicker than one by one.
+    pub fn containing(&self, part: &memchr::memmem::Finder, range: Range<usize>, mut each: impl FnMut(usize)) {
+        let ends = &self.list.lower_ends;
+        let mut i = range.start;
+        let mut at = if i == 0 { 0 } else { ends[i - 1] };
+        while i < range.end {
+            let text = &self.list.lower.as_bytes()[at..ends[range.end - 1]];
+            let Some(found) = part.find(text) else { return };
+            at += found;
+            i += ends[i..range.end].partition_point(|end| *end <= at);
+            if i >= range.end {
+                return;
+            }
+            if at + part.needle().len() <= ends[i] {
+                each(i);
+                at = ends[i];
+                i += 1;
+            } else {
+                // It runs from one name into the next.
+                at += 1;
+            }
+        }
     }
 
     fn joined<'a>(&'a self, i: usize, name: impl Fn(usize) -> &'a str) -> String {
@@ -127,11 +345,14 @@ impl Index {
     }
 
     fn resize(&mut self, i: usize, size: u64) {
-        let old = std::mem::replace(&mut self.size[i], size);
+        let old = std::mem::replace(&mut self.list.size[i], size);
+        if !self.counts(i) {
+            return;
+        }
         let mut at = i;
         while at != 0 {
             at = self.parent[at] as usize;
-            self.size[at] = (self.size[at] + size).saturating_sub(old);
+            self.list.size[at] = (self.list.size[at] + size).saturating_sub(old);
         }
     }
 
@@ -143,17 +364,20 @@ impl Index {
             steps.extend(path.match_indices('\\').map(|(at, _)| &path[..at]));
         }
         let base = self.lower(0).to_string();
-        let mut open: HashMap<u32, String> = HashMap::from([(0, base.clone())]);
+        // Asked for every entry, so this has to be quicker than the map.
+        let mut open = vec![false; self.len()];
+        open[0] = true;
+        let mut paths: HashMap<u32, String> = HashMap::from([(0, base.clone())]);
         let mut found = HashMap::from([(base, 0)]);
         for i in 1..self.len() {
-            if self.gone(i) {
+            if !open[self.parent[i] as usize] || self.gone(i) {
                 continue;
             }
-            let Some(around) = open.get(&self.parent[i]) else { continue };
-            let path = format!("{around}\\{}", self.lower(i));
+            let path = format!("{}\\{}", paths[&self.parent[i]], self.lower(i));
             if steps.contains(path.as_str()) {
                 if self.folder(i) {
-                    open.insert(i as u32, path.clone());
+                    open[i] = true;
+                    paths.insert(i as u32, path.clone());
                 }
                 found.insert(path, i);
             }
@@ -162,23 +386,25 @@ impl Index {
     }
 
     /// Brings the index up to date with what Windows said has changed since.
-    /// Returns false if it missed some of that.
-    pub fn catch_up(&mut self) -> bool {
-        let Some(watch) = self.watch.clone() else { return true };
+    /// Returns whether there was anything, and whether some of it was missed.
+    pub fn catch_up(&mut self) -> (bool, bool) {
+        let Some(watch) = self.watch.clone() else { return (false, false) };
         let mut paths: Vec<String> = watch.take().into_iter().collect();
         if !paths.is_empty() {
             paths.sort_unstable();
             self.refresh(&paths);
         }
-        !watch.missed()
+        (!paths.is_empty(), watch.missed())
     }
 
     /// Looks at these paths again. They must be sorted.
     fn refresh(&mut self, paths: &[String]) {
         let mut known = self.numbers(&paths.iter().map(|p| p.to_lowercase()).collect());
+        // The disk is asked about all of them at the same time.
+        let metas: Vec<_> = paths.par_iter().map(|path| fs::symlink_metadata(scan::long(path))).collect();
         let mut fresh: Option<String> = None;
         let mut lost = false;
-        for path in paths {
+        for (path, meta) in paths.iter().zip(metas) {
             let lower = path.to_lowercase();
             // Already read along with the new folder it is in.
             if fresh.as_ref().is_some_and(|f| lower.starts_with(f.as_str())) {
@@ -186,7 +412,7 @@ impl Index {
             }
             let mut number = known.get(&lower).copied().filter(|i| !self.gone(*i));
             let real = scan::long(path);
-            let meta = match fs::symlink_metadata(&real) {
+            let meta = match meta {
                 Ok(meta) if !meta.file_type().is_symlink() => Some(meta),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
                 _ => None,
@@ -196,7 +422,7 @@ impl Index {
                 && meta.as_ref().is_none_or(|m| m.is_dir() != self.folder(i))
             {
                 self.resize(i, 0);
-                self.kind[i] |= GONE;
+                self.list.kind[i] |= GONE;
                 lost |= self.folder(i);
                 let within = format!("{lower}\\");
                 known.retain(|path, _| *path != lower && !path.starts_with(&within));
@@ -210,7 +436,7 @@ impl Index {
                 scan::on_disk(&real, meta.file_size(), meta.file_attributes())
             };
             if let Some(i) = number {
-                self.time[i] = time;
+                self.list.time[i] = time;
                 if !meta.is_dir() {
                     self.resize(i, size);
                 }
@@ -219,16 +445,17 @@ impl Index {
             let Some((around, _)) = lower.rsplit_once('\\') else { continue };
             let Some(parent) = known.get(around).copied() else { continue };
             let name = path.rsplit('\\').next().unwrap_or_default();
-            let i = self.add(parent as u32, &[New { name, size: 0, time, folder: meta.is_dir() }]);
-            let i = i as usize;
+            let mut new = List::default();
+            new.push(name.chars(), Entry { time, folder: meta.is_dir(), ..Default::default() });
+            let i = self.add(parent as u32, &new) as usize;
             known.insert(lower.clone(), i);
             let size = if meta.is_dir() {
                 let p = Progress { index: Mutex::new(std::mem::take(self)), ..Default::default() };
                 scan::walk_into(&real, i as u32, &p);
                 *self = p.index.into_inner().unwrap();
-                self.add_up(i + 1);
+                self.settle(i + 1, &p.stop);
                 fresh = Some(lower + "\\");
-                std::mem::take(&mut self.size[i])
+                std::mem::take(&mut self.list.size[i])
             } else {
                 size
             };
@@ -237,11 +464,25 @@ impl Index {
         if lost {
             for i in 1..self.len() {
                 if self.gone(self.parent[i] as usize) {
-                    self.kind[i] |= GONE;
+                    self.list.kind[i] |= GONE;
                 }
             }
         }
     }
+}
+
+/// A made-up index: the folder each thing is in, its name, size, time and
+/// whether it is a folder.
+#[cfg(test)]
+pub fn made_up(base: &str, things: &[(u32, &str, u64, u32, bool)]) -> Index {
+    let mut index = Index::new(base, false);
+    for (parent, name, size, time, folder) in things {
+        let mut list = List::default();
+        list.push(name.chars(), Entry { size: *size, time: *time, folder: *folder, ..Default::default() });
+        index.add(*parent, &list);
+    }
+    index.settle(1, &AtomicBool::new(false));
+    index
 }
 
 #[cfg(test)]
@@ -288,5 +529,21 @@ mod tests {
         assert_eq!(names(&index), ["New 3", "New/in 3", "New/in/b.txt 3", "É.txt 4"]);
         assert_eq!(index.size(0), 7);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_names_as_one_text() {
+        let index = made_up("c:", &[(0, "Abba", 1, 0, false), (0, "bab", 1, 0, false), (0, "x", 1, 0, false), (0, "ÉÉ", 1, 0, false), (0, "ab", 1, 0, false)]);
+        for part in ["a", "b", "ab", "ba", "bab", "x", "é", "c:", "xé", "abba", "éa", "zz"] {
+            let finder = memchr::memmem::Finder::new(part);
+            for from in 0..index.len() {
+                for to in from..=index.len() {
+                    let mut found = vec![];
+                    index.containing(&finder, from..to, |i| found.push(i));
+                    let expected: Vec<_> = (from..to).filter(|i| index.lower(*i).contains(part)).collect();
+                    assert_eq!(found, expected, "{part} in {from}..{to}");
+                }
+            }
+        }
     }
 }
