@@ -2,7 +2,7 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
-  window.known = { settings: {}, admin: false, version: "0.1.0" };
+  window.known = { settings: {}, admin: false, version: "0.2.0" };
   const GB = 2 ** 30, MB = 2 ** 20;
   let moving;
   const item = (name, verdict, gb, path, what, if_deleted, how = "", more = {}) =>
@@ -106,6 +106,17 @@
       }, 800);
     },
     forget() { doomed = null; },
+    // Add ?new to the address to see what a newer version looks like.
+    check({ now }) {
+      const out = location.search === "?new";
+      if (out || now) tell("update", { version: out ? "2.0.0" : null, notes: out ? "## New\n- Scans network drives\n- Fixes the map on two screens" : "", size: 3 * 1048576, asked: now }, now ? 500 : 50);
+    },
+    update() {
+      tell("updating", { size: 3 * 1048576 }, 300);
+      for (let i = 1; i < 8; i++) tell("progress", { bytes: i * 3 * 1048576 / 8, files: 0 }, 300 + i * 120);
+      tell("updating", { ready: true }, 1300);
+      tell("updated", { problem: "The update wasn't installed. Stowaway carries on as it was." }, 3000);
+    },
     room() { tell("room", { bytes: 41 * 1048576 }); },
     save({ remember }) { if (!remember) tell("room", { bytes: 0 }); },
     index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },

@@ -1,6 +1,6 @@
 [package]
 name = "stowaway"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Shows what is taking up space on a Windows PC and explains each part in plain English."
@@ -20,7 +20,9 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_Compression",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

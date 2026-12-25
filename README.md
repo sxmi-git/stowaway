@@ -99,12 +99,19 @@ Needs 64-bit Windows 10 (1809) or 11. The setup asks for an administrator, so
 that nothing else can swap the program's files later. It isn't signed, so
 Windows may warn you about it.
 
+Once a day Stowaway asks GitHub whether there is a newer release, and Settings has
+a button to ask right away. All GitHub gets to see is that a copy of Stowaway
+asked. If there is one, Update downloads it from this project's releases, checks
+it against GitHub's checksum and starts the setup, for which Windows asks as
+usual. The daily question can be turned off.
+
 ## What to know
 
 - A file with several names counts once.
 - Animations follow the setting in Windows, or can be turned off in Stowaway's own
   settings.
-- Scanning only reads names and sizes. Stowaway has no network code of its own.
+- Scanning only reads names and sizes. Looking for updates is the only thing
+  Stowaway uses the internet for.
 - To show what grew, it also remembers the names and sizes of folders over 10 MB
   from up to 12 scans per drive. That, the drives and the settings are in `%LOCALAPPDATA%\Stowaway`
   and go when you uninstall.
@@ -133,6 +140,7 @@ what = "Pictures and pages from the Steam store and community."
 if_deleted = "They load again when you visit them."
 how = "Quit Steam first."   # optional
 icon = "web"                # a name from ui/icons.js
+delete = true               # optional: for *yours*, offer to delete all of it
 ```
 
 Say `safe` only if the thing comes back by itself or is never missed. The tests
@@ -155,6 +163,9 @@ The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```
 .\setup\build.ps1 -Bin target\release -Out target\setup
 ```
+
+Installed copies find an update once it is a release on GitHub with a tag such as
+`v0.3.0` and the setup attached.
 
 To work on the look without scanning anything, run `dev\serve.ps1` and open
 <http://localhost:4178>. It shows the same pages with a made-up PC.

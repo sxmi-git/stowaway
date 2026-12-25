@@ -19,6 +19,7 @@ mod moving;
 mod query;
 mod scan;
 mod system;
+mod update;
 mod watch;
 
 use delete::{Target, Weight};
@@ -97,6 +98,9 @@ enum Ask {
     Save(Settings),
     /// How much room the remembered drives take.
     Room,
+    /// Is there a newer version? `now` is somebody pressing the button.
+    Check { now: bool },
+    Update,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
@@ -109,11 +113,13 @@ struct Settings {
     admin: bool,
     /// Keep what was on each drive, so that the next scan is quicker.
     remember: bool,
+    /// Look for a new version once a day.
+    updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { look: Look::default(), colour: Colour::default(), motion: Motion::default(), admin: false, remember: true }
+        Settings { look: Look::default(), colour: Colour::default(), motion: Motion::default(), admin: false, remember: true, updates: true }
     }
 }
 
@@ -553,6 +559,8 @@ impl App {
                 Err(text) => app.tell("message", json!({ "text": text })),
             }),
             Ask::Room => self.aside(App::room),
+            Ask::Check { now } => self.aside(move |app| app.check(now)),
+            Ask::Update => self.work(|app, p| app.update(&p)),
             Ask::Save(settings) => {
                 let was = self.remember.swap(settings.remember, SeqCst);
                 if was && !settings.remember {
@@ -613,6 +621,55 @@ impl App {
         self.tell("ready", json!({}));
         // Clearing away a large tree takes a moment, so nobody waits for it.
         drop(old);
+    }
+
+    /// Looks for a newer version. Unless somebody asked, once a day will do and
+    /// nobody has to hear that it didn't work.
+    fn check(&self, now: bool) {
+        let Some(data) = &self.data else { return };
+        let file = data.join("updates.json");
+        if !now {
+            let asked = update::Asked::load(&file);
+            if let Some(version) = asked.newer() {
+                self.tell("update", json!({ "version": update::written(version) }));
+            }
+            if !asked.long_ago() {
+                return;
+            }
+        }
+        match update::newest() {
+            Ok(release) => {
+                let _ = std::fs::create_dir_all(data);
+                update::Asked::save(&file, release.version);
+                let newer = release.version > update::mine();
+                let version = newer.then(|| update::written(release.version));
+                self.tell("update", json!({ "version": version, "notes": release.notes, "size": release.size, "asked": now }));
+            }
+            Err(problem) if now => self.tell("update", json!({ "problem": problem, "asked": now })),
+            Err(_) => {}
+        }
+    }
+
+    /// Downloads and installs the newest version.
+    fn update(&self, p: &Progress) {
+        let Some(data) = &self.data else { return };
+        let all = || {
+            let release = update::newest()?;
+            if release.version <= update::mine() {
+                return Err("This is the newest version already.".to_string());
+            }
+            self.tell("updating", json!({ "size": release.size }));
+            let setup = self.watched(p, || update::download(&release, &data.join("Update"), p))?;
+            self.tell("updating", json!({ "ready": true }));
+            if setup.run(&p.stop)? {
+                return Ok(update::written(release.version));
+            }
+            Err("The update wasn't installed. Stowaway carries on as it was.".to_string())
+        };
+        self.tell("updated", match all() {
+            Ok(version) => json!({ "version": version }),
+            Err(problem) => json!({ "problem": problem }),
+        });
     }
 
     /// Where the drives are remembered.
@@ -1108,6 +1165,7 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
         "/search.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/search.js")),
         "/delete.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/delete.js")),
+        "/update.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/update.js")),
         "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
@@ -1172,6 +1230,10 @@ fn main() {
     }
 
     let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
+
+    if let Some(data) = &data {
+        update::tidy(&data.join("Update"));
+    }
 
     let events = EventLoopBuilder::<Tell>::with_user_event().build();
     let window = WindowBuilder::new()

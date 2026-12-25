@@ -9,6 +9,7 @@ $files = @{
     '/stack.js' = 'ui\stack.js', 'text/javascript'; '/icons.js' = 'ui\icons.js', 'text/javascript'
     '/motion.js' = 'ui\motion.js', 'text/javascript'
     '/delete.js' = 'ui\delete.js', 'text/javascript'
+    '/update.js' = 'ui\update.js', 'text/javascript'
     '/search.js' = 'ui\search.js', 'text/javascript'; '/start.js' = 'ui\start.js', 'text/javascript'
     '/demo.js' = 'dev\demo.js', 'text/javascript'
 }

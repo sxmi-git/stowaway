@@ -66,9 +66,17 @@ Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "Library licen
 [Run]
 ; Opened by the person signed in, not as administrator.
 Filename: "{app}\stowaway.exe"; Description: "Open {#App}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Started by Stowaway itself to update: opens the new one.
+Filename: "{app}\stowaway.exe"; Flags: nowait runasoriginaluser; Check: Updating
 
 #ifndef Try
 [UninstallDelete]
 ; Settings, folder sizes from earlier scans and the window's cache.
 Type: filesandordirs; Name: "{localappdata}\Stowaway"
 #endif
+
+[Code]
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|no}') = 'yes';
+end;

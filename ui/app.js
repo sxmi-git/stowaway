@@ -34,7 +34,7 @@ const state = {
 
 // What the program passes along at the start: settings, admin and version.
 const known = window.known || { settings: {}, admin: false, version: "" };
-const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, remember: true, ...known.settings };
+const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -108,6 +108,7 @@ function drawStart() {
         el("b", null, d.label ? `${d.label} (${d.letter})` : `Drive ${d.letter}`),
         el("span.soft", null, `${size(d.free)} free of ${size(d.total)}`)))),
     drives && !drives.length && el("p", null, "No drives were found."),
+    newsPanel(false),
     el("div.wide.panel", null,
       el("div", null, el("h2", null, "Just one folder"),
         el("p.soft", null, "See what is taking up space inside any folder.")),
@@ -902,6 +903,7 @@ function drawSettings() {
           type: "checkbox", checked: settings.remember,
           onchange: (e) => { settings.remember = e.target.checked; ask("save", settings); },
         }), "Remember my drives"), room))),
+    el("fieldset", null, el("legend", null, "Updates"), newsPanel(true)),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
         el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private too, and makes a first scan quicker."),
@@ -910,7 +912,7 @@ function drawSettings() {
           onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
         }), "Always open as administrator (Windows asks each time)")),
       !known.admin && el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))),
-    el("p.soft.end", null, `Stowaway ${known.version}. It works offline and has no ads or tracking. It remembers folder sizes from earlier scans on this PC only.`)));
+    el("p.soft.end", null, "No ads and no tracking. Looking for updates is the only thing Stowaway uses the internet for.")));
 }
 
 const prefersDark = matchMedia("(prefers-color-scheme: dark)");

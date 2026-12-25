@@ -1,0 +1,399 @@
+//! Looks for a newer version among the project's releases on GitHub and
+//! installs it if asked to. The only part of Stowaway that uses the internet.
+//!
+//! Windows' own WinHTTP does the talking. Nothing about the PC is sent. The
+//! file has to come from this project's releases, over HTTPS, and be exactly
+//! what GitHub says was put there. Then the normal setup takes over, so
+//! Windows still asks for permission.
+
+use crate::scan::{Progress, wide};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::Security::Cryptography::*;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+const NEWEST: &str = "https://api.github.com/repos/sxmi-git/stowaway/releases/latest";
+const FILES: &str = "https://github.com/sxmi-git/stowaway/releases/download/";
+/// Only set to build a copy that updating can be tried with, never for a
+/// release: then both of the above are on this PC.
+const TRY: Option<&str> = option_env!("STOWAWAY_TRY_UPDATES_FROM");
+
+/// The setup is about 3 MB.
+const LARGEST: u64 = 200 << 20;
+const DAY: u64 = 86400;
+const SETUP: &str = "Stowaway Setup.exe";
+
+pub type Version = [u32; 3];
+
+/// Reads `1.2.3` or `v1.2.3`.
+pub fn version(text: &str) -> Option<Version> {
+    let mut parts = text.trim().trim_start_matches('v').split('.').map(|n| n.parse().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+pub fn written(v: Version) -> String {
+    format!("{}.{}.{}", v[0], v[1], v[2])
+}
+
+pub fn mine() -> Version {
+    version(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Release {
+    pub version: Version,
+    /// What its page says is new. Plain text as far as we are concerned.
+    pub notes: String,
+    pub size: u64,
+    url: String,
+    sum: [u8; 32],
+}
+
+/// Asks what the newest version is.
+pub fn newest() -> Result<Release, String> {
+    let (page, files) = match TRY {
+        Some(site) => (format!("{site}newest.json"), site.to_string()),
+        None => (NEWEST.to_string(), FILES.to_string()),
+    };
+    let mut answer = vec![];
+    let status = get(&page, 2 << 20, &AtomicBool::new(false), &mut |part| {
+        answer.extend_from_slice(part);
+        Ok(())
+    })?;
+    match status {
+        200 => read(&answer, &files).ok_or_else(|| "The newest version has no setup file yet. Try again later.".into()),
+        404 => Err("No other version has been published yet.".into()),
+        403 | 429 => Err("GitHub has had too many questions from your connection. Try again in an hour.".into()),
+        _ => Err(format!("GitHub can't answer right now ({status}). Try again later.")),
+    }
+}
+
+/// Picks the setup out of what GitHub says about a release.
+fn read(answer: &[u8], files: &str) -> Option<Release> {
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        size: u64,
+        digest: Option<String>,
+        browser_download_url: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        tag_name: String,
+        body: Option<String>,
+        assets: Vec<Asset>,
+    }
+    let answer: Answer = serde_json::from_slice(answer).ok()?;
+    let setup = answer.assets.into_iter().find(|a| {
+        let name = a.name.to_lowercase();
+        name.starts_with("stowaway") && name.contains("setup") && name.ends_with(".exe")
+    })?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-%:".contains(c);
+    let rest = setup.browser_download_url.strip_prefix(files)?;
+    if !rest.chars().all(plain) || rest.contains("..") || !(1..=LARGEST).contains(&setup.size) {
+        return None;
+    }
+    let hex = setup.digest?.strip_prefix("sha256:")?.to_string();
+    let mut sum = [0; 32];
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (i, byte) in sum.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(Release {
+        version: version(&answer.tag_name)?,
+        notes: answer.body.unwrap_or_default().chars().take(2000).collect(),
+        size: setup.size,
+        url: setup.browser_download_url,
+        sum,
+    })
+}
+
+/// A setup that was downloaded and is what it should be. While this exists
+/// nobody can change, move or replace the file.
+pub struct Setup {
+    path: PathBuf,
+    _held: File,
+}
+
+/// Counts what arrives in `p.bytes`. `folder` is only used for this.
+pub fn download(release: &Release, folder: &Path, p: &Progress) -> Result<Setup, String> {
+    let disk = |e: std::io::Error| format!("The update couldn't be saved. {e}");
+    tidy(folder);
+    fs::create_dir_all(folder).map_err(disk)?;
+    let path = folder.join(SETUP);
+    let mut file = File::create(&path).map_err(disk)?;
+    let status = get(&release.url, release.size, &p.stop, &mut |part| {
+        p.bytes.fetch_add(part.len() as u64, Relaxed);
+        file.write_all(part)
+    })?;
+    drop(file);
+    if p.stop.load(Relaxed) {
+        tidy(folder);
+        return Err(String::new());
+    }
+    let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).map_err(disk)?;
+    if status != 200 || sum(&held).map_err(disk)? != release.sum {
+        drop(held);
+        tidy(folder);
+        return Err("What arrived isn't what GitHub says it should be, so it was thrown away. Try again.".into());
+    }
+    Ok(Setup { path, _held: held })
+}
+
+impl Setup {
+    /// Installs it. That closes Stowaway and opens the new one, so this only
+    /// comes back if it is stopped or didn't work out.
+    pub fn run(self, stop: &AtomicBool) -> Result<bool, String> {
+        let mut setup = std::process::Command::new(&self.path)
+            .args(["/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/UPDATE=yes"])
+            .spawn()
+            .map_err(|e| format!("The setup couldn't be started. {e}"))?;
+        while !stop.load(Relaxed) {
+            if let Some(status) = setup.try_wait().map_err(|e| e.to_string())? {
+                return Ok(status.success());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(true)
+    }
+}
+
+/// Takes away what an earlier update left behind.
+pub fn tidy(folder: &Path) {
+    let _ = fs::remove_file(folder.join(SETUP));
+    let _ = fs::remove_dir(folder);
+}
+
+/// When GitHub was last asked, and what it said.
+#[derive(Serialize, Deserialize, Default)]
+pub struct Asked {
+    time: u64,
+    version: Version,
+}
+
+impl Asked {
+    pub fn load(file: &Path) -> Asked {
+        fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(file: &Path, version: Version) {
+        let asked = Asked { time: crate::query::now(), version };
+        let _ = fs::write(file, serde_json::to_string(&asked).unwrap_or_default());
+    }
+
+    pub fn long_ago(&self) -> bool {
+        crate::query::now().abs_diff(self.time) >= DAY
+    }
+
+    pub fn newer(&self) -> Option<Version> {
+        Some(self.version).filter(|v| *v > mine())
+    }
+}
+
+fn sum(mut file: &File) -> std::io::Result<[u8; 32]> {
+    let refused = |status: i32| if status < 0 { Err(std::io::Error::other("Windows can't work out its checksum.")) } else { Ok(()) };
+    let mut result = [0; 32];
+    let mut hash = null_mut();
+    refused(unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, null_mut(), 0, null(), 0, 0) })?;
+    let mut all = || {
+        let mut buffer = vec![0; 256 << 10];
+        file.rewind()?;
+        loop {
+            let got = file.read(&mut buffer)?;
+            if got == 0 {
+                return refused(unsafe { BCryptFinishHash(hash, result.as_mut_ptr(), 32, 0) });
+            }
+            refused(unsafe { BCryptHashData(hash, buffer.as_ptr(), got as u32, 0) })?;
+        }
+    };
+    let done = all();
+    unsafe { BCryptDestroyHash(hash) };
+    done.map(|()| result)
+}
+
+struct Handle(*mut core::ffi::c_void);
+
+impl Handle {
+    fn new(handle: *mut core::ffi::c_void) -> Option<Handle> {
+        (!handle.is_null()).then_some(Handle(handle))
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+/// Gets a page or file, and gives how it was answered: 200 is as it should be.
+/// Fails if there is more than `most`.
+fn get(url: &str, most: u64, stop: &AtomicBool, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<u32, String> {
+    let lost = || "GitHub can't be reached. Check your connection and try again.".to_string();
+    let (secure, rest) = match url.split_once("://").ok_or_else(lost)? {
+        ("https", rest) => (true, rest),
+        ("http", rest) if TRY.is_some() => (false, rest),
+        _ => return Err(lost()),
+    };
+    let (host, path) = rest.split_once('/').ok_or_else(lost)?;
+    let (host, port) = match host.split_once(':') {
+        Some((host, port)) => (host, port.parse().map_err(|_| lost())?),
+        None => (host, if secure { 443 } else { 80 }),
+    };
+    let (agent, host, path, verb) = (wide("Stowaway"), wide(host), wide(&format!("/{path}")), wide("GET"));
+    unsafe {
+        let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0)).ok_or_else(lost)?;
+        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 20_000);
+        let server = Handle::new(WinHttpConnect(session.0, host.as_ptr(), port, 0)).ok_or_else(lost)?;
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let request = Handle::new(WinHttpOpenRequest(server.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), flags)).ok_or_else(lost)?;
+        // Never signs in anywhere with the name somebody uses for Windows.
+        for (option, value) in [
+            (WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION),
+            (WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH),
+        ] {
+            if WinHttpSetOption(request.0, option, &value as *const u32 as _, 4) == 0 {
+                return Err(lost());
+            }
+        }
+        if WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(request.0, null_mut()) == 0 {
+            return Err(lost());
+        }
+        let (mut status, mut length) = (0u32, 4u32);
+        let about = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
+        if WinHttpQueryHeaders(request.0, about, null(), &mut status as *mut u32 as _, &mut length, null_mut()) == 0 {
+            return Err(lost());
+        }
+        if status != 200 {
+            return Ok(status);
+        }
+        let mut buffer = vec![0u8; 64 << 10];
+        let mut all = 0;
+        while !stop.load(Relaxed) {
+            let mut got = 0;
+            if WinHttpReadData(request.0, buffer.as_mut_ptr() as _, buffer.len() as u32, &mut got) == 0 {
+                return Err(lost());
+            }
+            if got == 0 {
+                break;
+            }
+            all += got as u64;
+            if all > most {
+                return Err("GitHub sent more than it said it would, so that was thrown away.".into());
+            }
+            each(&buffer[..got as usize]).map_err(|e| format!("The update couldn't be saved. {e}"))?;
+        }
+        Ok(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUM: &str = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn answer(tag: &str, name: &str, size: u64, digest: &str, url: &str) -> Vec<u8> {
+        serde_json::json!({ "tag_name": tag, "body": "New things", "draft": false, "assets": [
+            { "name": "notes.txt", "size": 1, "digest": null, "browser_download_url": "https://example.com" },
+            { "name": name, "size": size, "digest": digest, "browser_download_url": url },
+        ] })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert_eq!(version("v1.2.3"), Some([1, 2, 3]));
+        assert!(version("1.10.0") > version("1.9.9"));
+        for bad in ["", "1", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta", "-1.2.3", "1.2.99999999999"] {
+            assert_eq!(version(bad), None, "{bad}");
+        }
+        assert!(mine() > [1, 0, 0]);
+        assert_eq!(written(mine()), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn only_our_own_files_are_taken() {
+        let name = "Stowaway.Setup.1.2.0.exe";
+        let url = format!("{FILES}v1.2.0/{name}");
+        let good = read(&answer("v1.2.0", name, 3 << 20, SUM, &url), FILES).unwrap();
+        assert_eq!((good.version, good.notes.as_str(), good.size, good.sum[0], good.sum[31]), ([1, 2, 0], "New things", 3 << 20, 0xba, 0xad));
+        for bad in [
+            answer("v1.2.0", name, 3 << 20, SUM, "https://github.com/someone/else/releases/download/v1.2.0/a.exe"),
+            answer("v1.2.0", name, 3 << 20, SUM, &format!("{FILES}../../../../else/a.exe")),
+            answer("v1.2.0", name, 3 << 20, SUM, &format!("{url} /x")),
+            answer("v1.2.0", name, 3 << 20, SUM, &url.replace("https", "http")),
+            answer("v1.2.0", name, 0, SUM, &url),
+            answer("v1.2.0", name, LARGEST + 1, SUM, &url),
+            answer("v1.2.0", name, 3 << 20, "", &url),
+            answer("v1.2.0", name, 3 << 20, "md5:1234", &url),
+            answer("v1.2.0", name, 3 << 20, &SUM[..70], &url),
+            answer("v1.2.0", name, 3 << 20, &SUM.replace("ba", "+1"), &url),
+            answer("newest", name, 3 << 20, SUM, &url),
+            answer("v1.2.0", "other.exe", 3 << 20, SUM, &url),
+            b"<html>".to_vec(),
+            b"{}".to_vec(),
+        ] {
+            assert_eq!(read(&bad, FILES), None, "{}", String::from_utf8_lossy(&bad));
+        }
+    }
+
+    #[test]
+    fn checksums_are_right() {
+        let path = std::env::temp_dir().join("stowaway-checksum-test");
+        fs::write(&path, "abc").unwrap();
+        let sum = sum(&File::open(&path).unwrap()).unwrap();
+        assert_eq!(format!("sha256:{}", sum.map(|b| format!("{b:02x}")).concat()), SUM);
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// Uses the internet: a well-known project's release, which is answered
+    /// in the same way. cargo test real_release -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn a_real_release_arrives_whole() {
+        let mut page = vec![];
+        let never = AtomicBool::new(false);
+        let project = "github.com/BurntSushi/ripgrep/releases";
+        let status = get("https://api.github.com/repos/BurntSushi/ripgrep/releases/latest", 2 << 20, &never, &mut |b| {
+            page.extend_from_slice(b);
+            Ok(())
+        });
+        assert_eq!(status, Ok(200));
+        let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
+        let file = page["assets"].as_array().unwrap().iter().filter(|a| a["digest"].is_string()).min_by_key(|a| a["size"].as_u64()).unwrap();
+        let text = |key: &str| file[key].as_str().unwrap();
+        let known = answer("v1.2.0", "stowaway setup.exe", file["size"].as_u64().unwrap(), text("digest"), text("browser_download_url"));
+        let mut release = read(&known, &format!("https://{project}/download/")).unwrap();
+        let folder = std::env::temp_dir().join("stowaway-update-test");
+        let p = Progress::default();
+        let setup = download(&release, &folder, &p).unwrap();
+        println!("{} bytes of {}", p.bytes.load(Relaxed), release.size);
+        assert_eq!(p.bytes.load(Relaxed), release.size);
+        // Held, so nobody can swap it now.
+        assert!(fs::write(&setup.path, "x").is_err());
+        assert!(fs::rename(&setup.path, folder.join("y")).is_err());
+        assert!(fs::remove_file(&setup.path).is_err());
+        drop(setup);
+        release.sum[5] ^= 1;
+        assert!(download(&release, &folder, &Progress::default()).is_err());
+        assert!(!folder.exists());
+        release.sum[5] ^= 1;
+        release.size -= 1;
+        assert!(download(&release, &folder, &Progress::default()).is_err());
+        tidy(&folder);
+        assert_eq!(get(&format!("https://{project}/download/nothing"), 9, &never, &mut |_| Ok(())), Ok(404));
+        assert!(get("http://example.com/", 1 << 20, &never, &mut |_| Ok(())).is_err());
+        assert!(get("https://stowaway.invalid/", 1 << 20, &never, &mut |_| Ok(())).is_err());
+        println!("ours: {:?}", newest());
+    }
+}
