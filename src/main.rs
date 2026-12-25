@@ -489,7 +489,7 @@ impl App {
         // Listens from before the start, so nothing falls in between.
         let watch = watch::Watch::start(base);
         let quick = if self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS" {
-            mft::scan(base, p)
+            mft::scan(base, p).ok()
         } else {
             None
         };

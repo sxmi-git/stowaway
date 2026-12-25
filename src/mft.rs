@@ -1,5 +1,6 @@
-//! Reads a drive's own table of files (NTFS calls it the MFT) in one go,
-//! instead of opening every folder. Needs an administrator. Read only.
+//! Reads a drive's own table of files (NTFS calls it the MFT) instead of
+//! opening every folder. Windows hands it over record by record, to
+//! administrators only. Read only.
 //!
 //! Whatever is on the disk is treated as possibly damaged: every read of a
 //! record is checked, and anything that makes no sense is left out.
@@ -9,7 +10,6 @@ use crate::scan::{DEEPEST, KEEP_FILE, Node, Progress};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
-use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -32,11 +32,9 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?))
 }
 
+/// The size of a record and of the whole table, in bytes.
 struct Shape {
-    cluster: u64,
     record: u64,
-    /// Where the table starts, in clusters, and its length in bytes.
-    start: u64,
     length: u64,
 }
 
@@ -61,17 +59,10 @@ fn shape(volume: &File) -> Option<Shape> {
     }
     let bytes: Vec<u8> = data.iter().flat_map(|n| n.to_le_bytes()).collect();
     let shape = Shape {
-        cluster: u32_at(&bytes, 44)? as u64,
         record: u32_at(&bytes, 48)? as u64,
         length: u64_at(&bytes, 56)?,
-        start: u64_at(&bytes, 64)?,
     };
-    // A record that spans clusters could be in two places. No normal drive
-    // does that, so it isn't worth supporting.
-    let sound = matches!(shape.record, 1024 | 4096)
-        && shape.cluster >= shape.record
-        && shape.cluster <= 2 << 20
-        && shape.cluster.is_multiple_of(shape.record);
+    let sound = matches!(shape.record, 1024 | 4096);
     sound.then_some(shape)
 }
 
@@ -129,86 +120,6 @@ fn attributes(record: &[u8]) -> impl Iterator<Item = Attribute<'_>> {
     })
 }
 
-/// The pieces a file lies in: (first cluster, how many).
-fn pieces(attribute: &[u8]) -> Option<Vec<(u64, u64)>> {
-    let mut at = u16_at(attribute, 32)? as usize;
-    let (mut found, mut place) = (vec![], 0i64);
-    loop {
-        let sizes = *attribute.get(at)?;
-        if sizes == 0 {
-            return Some(found);
-        }
-        let (n, m) = ((sizes & 15) as usize, (sizes >> 4) as usize);
-        if n == 0 || n > 8 || m == 0 || m > 8 {
-            return None;
-        }
-        let mut number = |length: usize, signed: bool| {
-            let bytes = attribute.get(at + 1..at + 1 + length)?;
-            at += length;
-            let fill = if signed && bytes[length - 1] & 0x80 != 0 { 0xFF } else { 0 };
-            let mut whole = [fill; 8];
-            whole[..length].copy_from_slice(bytes);
-            Some(i64::from_le_bytes(whole))
-        };
-        let count = number(n, false)?;
-        place = place.checked_add(number(m, true)?)?;
-        at += 1;
-        if count <= 0 || place < 0 {
-            return None;
-        }
-        found.push((place as u64, count as u64));
-    }
-}
-
-/// Where the table itself lies. A very scattered one describes the rest of
-/// itself in further records, listed in the first.
-fn whole_table(volume: &File, shape: &Shape) -> Option<Vec<(u64, u64)>> {
-    const LIST: u32 = 0x20;
-    const DATA: u32 = 0x80;
-    let read = |place: u64| {
-        let mut cluster = vec![0u8; shape.cluster as usize];
-        volume.seek_read(&mut cluster, place * shape.cluster).ok()?;
-        Some(cluster)
-    };
-    let data = |record: &mut [u8]| {
-        mend(record)?;
-        let found = attributes(record).find(|a| a.kind == DATA && a.name.is_empty())?;
-        pieces(found.all)
-    };
-    let mut first = read(shape.start)?;
-    let first = &mut first[..shape.record as usize];
-    let mut found = data(first)?;
-    let list = match attributes(first).find(|a| a.kind == LIST) {
-        // Kept outside the record: rare enough to scan the usual way.
-        Some(list) => list.value?,
-        None => &[],
-    };
-    let mut at = 0;
-    while at + 26 <= list.len() {
-        let length = u16_at(list, at + 4)? as usize;
-        let record = u64_at(list, at + 16)? & 0xFFFF_FFFF_FFFF;
-        if u32_at(list, at)? == DATA && record != 0 {
-            let mut cluster_number = record * shape.record / shape.cluster;
-            let place = found.iter().find_map(|(place, count)| {
-                if cluster_number < *count {
-                    return Some(place + cluster_number);
-                }
-                cluster_number -= count;
-                None
-            })?;
-            let mut cluster = read(place)?;
-            let from = (record * shape.record % shape.cluster) as usize;
-            found.extend(data(&mut cluster[from..from + shape.record as usize])?);
-        }
-        if length < 26 {
-            return None;
-        }
-        at += length;
-    }
-    let total: u64 = found.iter().map(|(_, count)| count * shape.cluster).sum();
-    (total >= shape.length).then_some(found)
-}
-
 struct Name {
     record: u32,
     parent: u32,
@@ -225,6 +136,16 @@ struct Part {
     facts: Vec<Fact>,
 }
 
+impl Part {
+    /// Adds this to the running totals on the page. Close enough for that.
+    fn count(&self, p: &Progress) {
+        let size: u64 = self.facts.iter().map(|f| f.size.min(f.shrunk)).filter(|s| *s != NONE).sum();
+        let files = self.facts.iter().filter(|f| f.flags & (IN_USE | FOLDER) == IN_USE).count();
+        p.bytes.fetch_add(size, Relaxed);
+        p.files.fetch_add(files as u64, Relaxed);
+    }
+}
+
 /// What one record says. A file with a lot to say has several.
 struct Fact {
     record: u32,
@@ -236,8 +157,8 @@ struct Fact {
     shrunk: u64,
 }
 
-fn read_record(number: u32, bytes: &mut [u8], out: &mut Part) -> Option<()> {
-    mend(bytes)?;
+/// Takes a record that has been mended.
+fn read_record(number: u32, bytes: &[u8], out: &mut Part) -> Option<()> {
     let flags = u16_at(bytes, 22)?;
     if flags & IN_USE == 0 {
         return None;
@@ -316,60 +237,87 @@ struct Record {
     age: u16,
 }
 
-/// Fails if the drive can't be read this way. Scan it the usual way then.
-pub fn scan(letter: &str, p: &Progress) -> Option<Node> {
-    let volume = File::open(format!(r"\\.\{letter}")).ok()?;
-    let shape = shape(&volume)?;
-    let table = whole_table(&volume, &shape)?;
+type Parts = Result<Vec<Part>, &'static str>;
 
-    const STEP: u64 = 4 << 20;
-    let mut jobs = vec![];
-    let mut done = 0;
-    for (place, count) in table {
-        let bytes = (count * shape.cluster).min(shape.length.saturating_sub(done));
-        let mut at = 0;
-        while at < bytes {
-            let length = STEP.min(bytes - at);
-            jobs.push((place * shape.cluster + at, (done + at) / shape.record, length));
-            at += length;
-        }
-        done += bytes;
-    }
-    let records = u32::try_from(done / shape.record).ok()? as usize;
-    let parts: Option<Vec<Part>> = jobs
-        .into_par_iter()
-        .map(|(from, first, length)| {
-            let mut part = Part::default();
-            if p.stop.load(Relaxed) {
-                return Some(part);
-            }
-            let mut bytes = vec![0u8; length.next_multiple_of(shape.cluster) as usize];
-            let mut got = 0;
-            while got < bytes.len() {
-                match volume.seek_read(&mut bytes[got..], from + got as u64).ok()? {
-                    0 => return None,
-                    n => got += n,
-                }
-            }
-            let whole = length - length % shape.record;
-            for (i, record) in bytes[..whole as usize].chunks_exact_mut(shape.record as usize).enumerate() {
-                read_record((first + i as u64) as u32, record, &mut part);
-            }
-            let size: u64 = part.facts.iter().map(|f| f.size.min(f.shrunk)).filter(|s| *s != NONE).sum();
-            p.bytes.fetch_add(size, Relaxed);
-            p.files.fetch_add(part.facts.iter().filter(|f| f.flags & (IN_USE | FOLDER) == IN_USE).count() as u64, Relaxed);
-            Some(part)
-        })
-        .collect();
-    let tree = Tree::new(records, parts?)?;
+/// Fails if the drive can't be read this way. Scan it the usual way then.
+pub fn scan(letter: &str, p: &Progress) -> Result<Node, &'static str> {
+    let open = || File::open(format!(r"\\.\{letter}")).map_err(|_| "it can't be opened");
+    let volume = open()?;
+    let shape = shape(&volume).ok_or("it is laid out in an unusual way")?;
+    let count = u32::try_from(shape.length / shape.record).map_err(|_| "it has too many files")?;
+    let parts = ask_for_records(open, count, shape.record, p)?;
+    let tree = Tree::new(count as usize, parts).ok_or("it is empty")?;
     if p.stop.load(Relaxed) {
-        return Some(Node::default());
+        return Ok(Node::default());
     }
     let root = tree.build(letter, p);
     // If this doesn't fit what Windows says is in use, don't trust it.
-    let used = crate::scan::drive(letter).map(|d| d.total - d.free)?;
+    let used = crate::scan::drive(letter).map_or(0, |d| d.total - d.free);
     let sound = root.size <= used + used / 4 && root.size >= used / 2;
-    (sound || used < 1 << 30).then_some(root)
+    if sound || used < 1 << 30 { Ok(root) } else { Err("the sizes don't add up") }
+}
+
+/// Asks Windows for each record. Asked for one that isn't in
+/// use, Windows gives the nearest one before it, so this goes backwards.
+fn ask_for_records(
+    open: impl Fn() -> Result<File, &'static str> + Sync,
+    count: u32,
+    size: u64,
+    p: &Progress,
+) -> Parts {
+    const FSCTL_GET_NTFS_FILE_RECORD: u32 = 0x0009_0068;
+    const STEP: usize = 16 << 10;
+    /// Before the record come its number and its length.
+    const HEAD: usize = 12;
+    (0..count)
+        .into_par_iter()
+        .step_by(STEP)
+        .map(|first| {
+            let mut part = Part::default();
+            // Windows does one thing at a time for each opening of a drive.
+            let volume = open()?;
+            let mut answer = vec![0u64; (HEAD + size as usize).div_ceil(8) + 1];
+            let mut next = Some((first + STEP as u32 - 1).min(count - 1));
+            while let Some(wanted) = next.filter(|n| *n >= first) {
+                if p.stop.load(Relaxed) {
+                    break;
+                }
+                let number = wanted as u64;
+                let mut got = 0u32;
+                let ok = unsafe {
+                    DeviceIoControl(
+                        volume.as_raw_handle() as _,
+                        FSCTL_GET_NTFS_FILE_RECORD,
+                        &number as *const u64 as _,
+                        8,
+                        answer.as_mut_ptr() as _,
+                        (answer.len() * 8) as u32,
+                        &mut got,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return Err("Windows won't hand over its table");
+                }
+                let found = (answer[0] & 0xFFFF_FFFF_FFFF) as u32;
+                if found < first || found > wanted {
+                    break;
+                }
+                let bytes: Vec<u8> = answer.iter().flat_map(|n| n.to_le_bytes()).collect();
+                let mut record = bytes[HEAD..HEAD + size as usize].to_vec();
+                // Windows has usually mended these already.
+                if mend(&mut record).is_none() {
+                    record.copy_from_slice(&bytes[HEAD..HEAD + size as usize]);
+                }
+                if record.starts_with(b"FILE") {
+                    read_record(found, &record, &mut part);
+                }
+                next = found.checked_sub(1);
+            }
+            part.count(p);
+            Ok(part)
+        })
+        .collect()
 }
 
 struct Tree {
@@ -571,10 +519,9 @@ mod tests {
                 let mark = [record[48], record[49]];
                 record[end..end + 2].copy_from_slice(&mark);
             }
-            for a in attributes(&record.clone()) {
-                let _ = pieces(a.all);
+            if mend(&mut record).is_some() {
+                read_record(round, &record, &mut part);
             }
-            read_record(round, &mut record, &mut part);
         }
         println!("{} facts, {} names", part.facts.len(), part.names.len());
         assert!(part.facts.len() > 40_000 && !part.names.is_empty());
@@ -680,6 +627,7 @@ mod tests {
         ]);
         let mut part = Part::default();
         for (i, r) in records.iter_mut().enumerate() {
+            mend(r).unwrap();
             read_record(i as u32, r, &mut part);
         }
         let p = Progress::default();
@@ -706,16 +654,6 @@ mod tests {
         assert_eq!(index.size(0), 40 * MB + 5, "folders add up");
     }
 
-    #[test]
-    fn pieces_are_followed_backwards_too() {
-        let mut a = vec![0u8; 34];
-        a[32] = 34;
-        a.extend([0x21, 0x10, 0x00, 0x01, 0x11, 0x04, 0xF0, 0x00]);
-        assert_eq!(pieces(&a), Some(vec![(256, 16), (240, 4)]));
-        a.truncate(38);
-        assert_eq!(pieces(&a), None);
-    }
-
     /// Compares this with the ordinary scan. Needs an administrator:
     /// `cargo test -- --ignored agrees` in an administrator's terminal.
     #[test]
@@ -724,9 +662,12 @@ mod tests {
         for drive in crate::scan::drives() {
             let (fast, slow) = (Progress::default(), Progress::default());
             let start = std::time::Instant::now();
-            let Some(a) = scan(&drive.letter, &fast) else {
-                println!("{} can't be read this way", drive.letter);
-                continue;
+            let a = match scan(&drive.letter, &fast) {
+                Ok(node) => node,
+                Err(why) => {
+                    println!("{} can't be read this way: {why}", drive.letter);
+                    continue;
+                }
             };
             let took = start.elapsed();
             let start = std::time::Instant::now();

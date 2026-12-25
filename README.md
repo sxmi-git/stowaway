@@ -56,8 +56,9 @@ File Explorer. "Save this list" writes everything found to a CSV file.
 ## Running as administrator
 
 Optional, from the start page or Settings. Stowaway then reads an NTFS drive's
-own table of files in one go, as WizTree does, instead of opening every folder.
-That is faster and includes folders Windows keeps private. Settings can make it
+own table of files, as WizTree does, instead of opening every folder. That is often
+faster, includes folders Windows keeps private and counts a file with several
+names only once. Settings can make it
 always start this way; Windows still asks each time. While running like this it
 shows files in File Explorer but won't open them, because whatever it opened
 would run as administrator too.
