@@ -1,0 +1,10 @@
+name = "Updates kept to share with other PCs"
+verdict = "safe"
+paths = [
+    "{windows}/SoftwareDistribution/DeliveryOptimization",
+    "{windows}/ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization",
+]
+what = "Copies of updates and Store apps that Windows can pass to other PCs, so each one downloads less."
+if_deleted = "Nothing you would notice."
+how = "Settings > System > Storage > Temporary files, then tick \"Delivery Optimisation Files\"."
+icon = "system"

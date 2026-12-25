@@ -1,0 +1,6 @@
+name = "Saved games"
+verdict = "yours"
+paths = ["{home}/Saved Games"]
+what = "Progress in games that keep their saves here."
+if_deleted = "You may lose your progress. This is often the only copy."
+icon = "game"

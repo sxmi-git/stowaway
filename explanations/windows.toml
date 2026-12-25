@@ -1,0 +1,6 @@
+name = "Windows"
+verdict = "keep"
+paths = ["{windows}"]
+what = "Windows itself. Parts with their own explanation, such as downloaded updates, are listed separately."
+if_deleted = "The PC stops working."
+icon = "system"

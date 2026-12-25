@@ -1,0 +1,6 @@
+name = "Playwright browsers"
+verdict = "safe"
+paths = ["{local}/ms-playwright"]
+what = "Extra browsers used for testing websites. They are not the ones you browse with."
+if_deleted = "Tests fail until you run: npx playwright install"
+icon = "web"

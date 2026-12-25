@@ -1,0 +1,6 @@
+name = "Music"
+verdict = "yours"
+paths = ["{home}/Music"]
+what = "Your music files."
+if_deleted = "This may be the only copy."
+icon = "music"

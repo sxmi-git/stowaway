@@ -1,0 +1,7 @@
+name = "Restore points"
+verdict = "keep"
+paths = ["{drive}/System Volume Information"]
+what = "Snapshots that System Restore uses to undo a bad driver or update."
+if_deleted = "You can't undo recent system changes."
+how = "Search the Start menu for \"Create a restore point\", then Configure, to limit how much space they use."
+icon = "system"

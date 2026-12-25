@@ -1,0 +1,6 @@
+name = "Documents"
+verdict = "yours"
+paths = ["{home}/Documents"]
+what = "Your documents. Many games also keep their saves here."
+if_deleted = "This may be the only copy."
+icon = "doc"

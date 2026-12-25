@@ -1,0 +1,11 @@
+name = "Edge's saved web pages"
+verdict = "safe"
+paths = [
+    "{local}/Microsoft/Edge/User Data/*/Cache",
+    "{local}/Microsoft/Edge/User Data/*/Code Cache",
+    "{local}/Microsoft/Edge/User Data/*/GPUCache",
+]
+what = "Copies of pictures and pages, kept so websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "In Edge press Ctrl+Shift+Delete and tick only \"Cached images and files\"."
+icon = "web"

@@ -1,0 +1,9 @@
+name = "Files shared between programs"
+verdict = "keep"
+paths = [
+    "{programs}/Common Files",
+    "{programs86}/Common Files",
+]
+what = "Parts that several installed programs use."
+if_deleted = "Some programs stop working."
+icon = "system"

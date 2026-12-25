@@ -1,0 +1,11 @@
+name = "Unfinished Steam downloads"
+verdict = "yours"
+paths = [
+    "{programs86}/Steam/steamapps/downloading",
+    "**/steamapps/downloading",
+]
+what = "Games and updates that are part way through downloading."
+if_deleted = "Those downloads start again from the beginning."
+how = "Cancel them on Steam's Downloads page."
+no_compress = true
+icon = "down"

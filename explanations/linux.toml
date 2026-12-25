@@ -1,0 +1,12 @@
+name = "Linux on Windows (WSL)"
+verdict = "yours"
+paths = [
+    "{local}/wsl",
+    "{local}/Packages/CanonicalGroupLimited*",
+    "{local}/Packages/TheDebianProject*",
+]
+what = "A whole Linux system, with everything you have saved inside it."
+if_deleted = "Everything in it is lost."
+how = "Run \"wsl --export\" to keep a copy, then \"wsl --unregister\" with its name to remove it."
+no_compress = true
+icon = "code"

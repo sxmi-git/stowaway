@@ -1,0 +1,15 @@
+name = "AMD shader cache"
+verdict = "safe"
+paths = [
+    "{local}/AMD/DxCache",
+    "{local}/AMD/DxcCache",
+    "{local}/AMD/Dx9Cache",
+    "{local}/AMD/VkCache",
+    "{local}/AMD/GLCache",
+    "{home}/AppData/LocalLow/AMD/DxCache",
+    "{home}/AppData/LocalLow/AMD/DxcCache",
+]
+what = "Graphics code the AMD driver prepares once for each game."
+if_deleted = "It is made again. Games may stutter the first time you play."
+how = "In AMD Software, open Settings > Graphics and choose \"Reset Shader Cache\"."
+icon = "game"

@@ -1,0 +1,11 @@
+name = "Chrome's saved web pages"
+verdict = "safe"
+paths = [
+    "{local}/Google/Chrome/User Data/*/Cache",
+    "{local}/Google/Chrome/User Data/*/Code Cache",
+    "{local}/Google/Chrome/User Data/*/GPUCache",
+]
+what = "Copies of pictures and pages, kept so websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "In Chrome press Ctrl+Shift+Delete and tick only \"Cached images and files\"."
+icon = "web"

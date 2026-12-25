@@ -1,0 +1,11 @@
+name = "OneDrive"
+verdict = "yours"
+paths = [
+    "{home}/OneDrive",
+    "{home}/OneDrive - *",
+]
+what = "Files kept on this PC and in OneDrive. Files that are only online take up no space and are not counted."
+if_deleted = "They are deleted from OneDrive as well, on all your devices."
+how = "Right-click a folder and choose \"Free up space\". The files stay online and download when you open them."
+no_compress = true
+icon = "cloud"

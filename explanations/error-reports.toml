@@ -1,0 +1,10 @@
+name = "Windows error reports"
+verdict = "safe"
+paths = [
+    "{programdata}/Microsoft/Windows/WER",
+    "{local}/Microsoft/Windows/WER",
+]
+what = "Problem reports that Windows prepares for Microsoft."
+if_deleted = "Nothing you would notice."
+how = "Settings > System > Storage > Temporary files, then tick \"Windows error reports\"."
+icon = "temp"

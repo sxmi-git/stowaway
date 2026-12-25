@@ -1,0 +1,84 @@
+"use strict";
+// Stands in for the program so the page can be worked on in a browser, with a
+// made-up PC. Not part of the app. See README.md.
+(() => {
+  const GB = 2 ** 30, MB = 2 ** 20;
+  let moving;
+  const item = (name, verdict, gb, path, what, if_deleted, how = "", more = {}) =>
+    ({ name, verdict, size: gb * GB, files: Math.round(gb * 900), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", ...more });
+  const items = [
+    item("Baldur's Gate 3", "yours", 146, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Baldurs Gate 3", "A game installed through Steam.", "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder.", "In Steam, right-click the game, then Manage > Uninstall."),
+    item("Videos", "yours", 61.2, "C:\\Users\\sam\\Videos", "Your videos. Screen and game recordings usually land here.", "This may be the only copy.", "Old recordings are often the largest. Moving them to another drive frees the same space."),
+    item("iPhone and iPad backups", "yours", 38.4, "C:\\Users\\sam\\Apple\\MobileSync\\Backup", "Full backups of an iPhone or iPad made on this PC.", "You can't restore a device from them. This may be the only copy of older photos and messages."),
+    item("Windows", "keep", 24.1, "C:\\Windows", "Windows itself. Parts with their own explanation, such as downloaded updates, are listed separately.", "The PC stops working."),
+    item("Capture", "unknown", 17.8, "C:\\Users\\sam\\Capture", "", "", "", { pattern: "{home}/Capture", compress: true }),
+    item("Page file", "keep", 14, "C:\\pagefile.sys", "Disk space Windows uses when memory runs short. It can't be compressed, but it can be given a smaller limit.", "Windows won't let you while it is running. Without it, demanding programs can crash.", "", { tool: "page-file" }),
+    item("Hibernation file", "yours", 12.7, "C:\\hiberfil.sys", "Holds what is in memory while the PC hibernates. Fast start-up uses it too.", "You lose hibernation and fast start-up.", "", { tool: "hibernation", compress: false }),
+    item("NVIDIA shader cache", "safe", 11.3, "C:\\Users\\sam\\AppData\\Local\\NVIDIA\\DXCache", "Graphics code the NVIDIA driver prepares once for each game.", "It is made again. Games may stutter the first time you play."),
+    item("Downloads", "yours", 9.6, "C:\\Users\\sam\\Downloads", "Everything you have downloaded from the web.", "Whatever you delete is gone unless you can download it again.", "Sort the folder by size and start with old installers and ZIP files."),
+    item("Temporary files", "safe", 8.2, "C:\\Users\\sam\\AppData\\Local\\Temp", "Scratch files programs leave behind. They are meant to be thrown away.", "Nothing, as long as your programs are closed. Windows refuses to delete the ones in use."),
+    item("Windows Installer files", "keep", 7.4, "C:\\Windows\\Installer", "Setup files Windows keeps so that installed programs can be updated, repaired and removed.", "Some programs can no longer be updated or uninstalled."),
+    item("Downloaded Windows updates", "safe", 4.9, "C:\\Windows\\SoftwareDistribution\\Download", "Update files that Windows has downloaded. Most have already been installed.", "Windows downloads again anything it still needs."),
+    item("Recycle Bin", "yours", 3.1, "C:\\$Recycle.Bin", "Files you have deleted but can still get back.", "They are gone for good.", "", { tool: "recycle-bin", compress: false }),
+    item("Discord's saved pictures", "safe", 0.9, "C:\\Users\\sam\\AppData\\Roaming\\discord\\Cache", "Pictures and videos you have scrolled past in Discord.", "Discord loads them again when you see them."),
+  ];
+  const icons = { "Baldur's Gate 3": "game", "Capture": "folder", "Discord's saved pictures": "chat", "Downloaded Windows updates": "system", "Downloads": "down", "Hibernation file": "memory", "NVIDIA shader cache": "game", "Page file": "memory", "Recycle Bin": "bin", "Temporary files": "temp", "Videos": "film", "Windows": "system", "Windows Installer files": "system", "iPhone and iPad backups": "phone" };
+  for (const i of items) i.icon = icons[i.name];
+  const file = (name, gb) => ({ name, size: gb * GB, files: 1, file: true, kids: [] });
+  const dir = (name, ...kids) => {
+    kids.sort((a, b) => b.size - a.size);
+    return { name, size: kids.reduce((s, k) => s + k.size, 0) + 40 * MB, files: kids.reduce((s, k) => s + k.files, 0) + 310, file: false, kids };
+  };
+  const many = (n, start, type) => Array.from({ length: n }, (_, i) => file(`${start} ${i + 1}.${type}`, 9 / (i + 1.5)));
+  const root = dir("",
+    dir("Program Files (x86)", dir("Steam", dir("steamapps", dir("common", dir("Baldurs Gate 3", dir("Data", ...many(24, "Textures", "pak")), dir("bin", file("bg3.exe", 0.3), file("engine.dll", 0.2))))))),
+    dir("Users", dir("sam", dir("Videos", ...many(14, "Recording", "mp4")), dir("Apple", dir("MobileSync", ...many(8, "Backup", "zip"))), dir("Capture", ...many(6, "Take", "wav")), dir("Downloads", ...many(4, "setup", "exe")), dir("Pictures", ...many(9, "IMG", "jpg")))),
+    dir("Windows", dir("System32", ...many(5, "driver", "dll")), dir("WinSxS", ...many(4, "part", "cab"))),
+    file("pagefile.sys", 14), file("hiberfil.sys", 12.7));
+  const at = (node) => node.reduce((n, i) => n.kids[i], root);
+  const map = (n, i) => [i, n.name, n.size, n.file, n.kids.map(map)];
+  const drives = [
+    { letter: "C:", label: "Windows", total: 476 * GB, free: 88 * GB },
+    { letter: "D:", label: "Games", total: 931 * GB, free: 402 * GB },
+  ];
+  const status = { drive: "C:", bin_size: 3.1 * GB, bin_items: 214, hibernation: "full", hibernation_size: 12.7 * GB, page: "automatic", page_size: 14 * GB, page_limit: 6, memory: 32 * GB };
+  const tell = (what, data = {}, wait = 30) => setTimeout(() => window.receive(JSON.parse(JSON.stringify({ tell: what, ...data }))), wait);
+  const answers = {
+    drives: () => tell("drives", { drives }),
+    scan() {
+      tell("scanning", { base: "C:", drive: drives[0], whole: true });
+      for (let i = 1; i < 6; i++) tell("progress", { bytes: i * 70 * GB, files: i * 61234 }, i * 120);
+      const counted = items.reduce((s, i) => s + i.size, 0) + 14 * GB;
+      const types = [["pak", 146, 812], ["mp4", 61, 96], ["dll", 21, 30211], ["sys", 27, 940], ["exe", 12, 2210], ["", 3, 40122]]
+        .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
+      tell("found", { base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted, files: 402118, denied: 3, types }, 800);
+      tell("ready", {}, 850);
+    },
+    kids: ({ node }) => {
+      const n = at(node);
+      tell("kids", { node, kids: { shown: n.kids.map((k) => ({ ...k, kids: undefined, open: k.kids.length > 0 })), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 } });
+    },
+    map: () => tell("map", { node: [], map: map(root, 0) }),
+    tools: () => tell("tools", { status, problem: null }),
+    compress_item({ item: i }) {
+      tell("target", { paths: items[i].paths });
+      tell("estimate", { outcome: { before: items[i].size, after: items[i].size * 0.63, changed: 900, skipped: 40, refused: 0, already: 0 } }, 700);
+    },
+    move_item({ item: i }) {
+      moving = items[i];
+      tell("move_from", { from: items[i].paths[0] });
+      tell("move_from", { from: items[i].paths[0], files: items[i].files, bytes: items[i].size }, 500);
+    },
+    move_to() { tell("move_to", { to: "D:\\" + (moving ?? items[0]).paths[0].split("\\").pop(), link: true }); tell("idle", {}, 40); },
+    move({ link }) {
+      tell("progress", { files: 4120, bytes: 61 * GB }, 200);
+      tell("moved", { moved: { files: (moving ?? items[0]).files, bytes: (moving ?? items[0]).size, to: "D:\\" + (moving ?? items[0]).paths[0].split("\\").pop(), link, leftover: null } }, 1200);
+    },
+    shrink() {
+      tell("progress", { files: 321, bytes: 40 * GB }, 200);
+      tell("shrunk", { stopped: false, outcome: { before: 146 * GB, after: 92 * GB, changed: 901, skipped: 40, refused: 2, already: 0 } }, 900);
+    },
+    undo: () => tell("undone", { stopped: false, outcome: { before: 92 * GB, after: 146 * GB, changed: 901, skipped: 40, refused: 0, already: 0 } }, 500),
+  };
+  window.ipc = { postMessage: (text) => { const m = JSON.parse(text); answers[m.ask]?.(m); } };
+})();

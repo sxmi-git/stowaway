@@ -1,0 +1,10 @@
+name = "Brave's saved web pages"
+verdict = "safe"
+paths = [
+    "{local}/BraveSoftware/Brave-Browser/User Data/*/Cache",
+    "{local}/BraveSoftware/Brave-Browser/User Data/*/Code Cache",
+]
+what = "Copies of pictures and pages, kept so websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "In Brave press Ctrl+Shift+Delete and tick only \"Cached images and files\"."
+icon = "web"

@@ -1,0 +1,271 @@
+//! The Recycle Bin, the hibernation file and the page file.
+//!
+//! The last two need an administrator. For those, Windows' own powercfg.exe
+//! and reg.exe are started through the usual Windows prompt, by full path and
+//! with fixed arguments. Stowaway itself never runs as administrator.
+
+use crate::scan::{drive, wide};
+use serde::Serialize;
+use std::fs;
+use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+use windows_sys::Win32::System::ProcessStatus::*;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::SystemInformation::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+const MEMORY_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
+const AUTOMATIC: &str = r"?:\pagefile.sys";
+const GB: u64 = 1 << 30;
+
+#[derive(Serialize, Debug)]
+pub struct Status {
+    /// The drive Windows is on. The other two files are there.
+    pub drive: String,
+    pub bin_size: u64,
+    pub bin_items: u64,
+    pub hibernation: Hibernation,
+    pub hibernation_size: u64,
+    pub page: Page,
+    pub page_size: u64,
+    /// The limit Stowaway would set, in GB. 0 when there is nothing to gain.
+    pub page_limit: u64,
+    pub memory: u64,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Hibernation {
+    Off,
+    Reduced,
+    Full,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Page {
+    /// Windows picks the size.
+    Automatic,
+    /// One limit on the Windows drive, which is what Stowaway sets.
+    Limited,
+    /// Set up by hand in some other way, so left alone.
+    Custom,
+}
+
+/// Asked from Windows itself, because environment variables can be changed.
+pub fn windows_folder() -> String {
+    let mut buffer = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), 260) } as usize;
+    String::from_utf16_lossy(&buffer[..n.min(260)])
+}
+
+pub fn status() -> Status {
+    let letter = windows_folder()[..2].to_string();
+    let size = |name: &str| file_size(&letter, name);
+
+    let mut bin = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
+    unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut bin) };
+
+    let hibernation_size = size("hiberfil.sys");
+    let hibernation = match (number(POWER_KEY, "HibernateEnabled"), number(POWER_KEY, "HiberFileType")) {
+        (Some(0), _) => Hibernation::Off,
+        _ if hibernation_size == 0 => Hibernation::Off,
+        (_, Some(1)) => Hibernation::Reduced,
+        _ => Hibernation::Full,
+    };
+
+    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    let bytes = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    let ok = unsafe { GetPerformanceInfo(&mut info, bytes) } != 0;
+    let memory = (info.PhysicalTotal * info.PageSize) as u64;
+    let peak = (info.CommitPeak * info.PageSize) as u64;
+    let page_size = size("pagefile.sys");
+    Status {
+        page: page_kind(&page_setting(), &letter),
+        page_limit: if ok { page_limit(memory, peak, page_size) } else { 0 },
+        bin_size: bin.i64Size.max(0) as u64,
+        bin_items: bin.i64NumItems.max(0) as u64,
+        drive: letter,
+        hibernation,
+        hibernation_size,
+        page_size,
+        memory,
+    }
+}
+
+/// Takes the most this PC has used since it started, counts only half of its
+/// memory towards that, adds half again and never goes under 4 GB, so that a limit doesn't make programs run out of memory.
+fn page_limit(memory: u64, peak: u64, now: u64) -> u64 {
+    let needed = peak.saturating_sub(memory / 2) * 3 / 2;
+    let limit = needed.div_ceil(GB).max(4);
+    if (limit + 1) * GB <= now { limit } else { 0 }
+}
+
+fn page_kind(setting: &[String], letter: &str) -> Page {
+    match setting {
+        [one] if one.trim() == AUTOMATIC => Page::Automatic,
+        [one] => {
+            let parts: Vec<&str> = one.split_whitespace().collect();
+            let ours = format!("{letter}\\pagefile.sys");
+            match parts[..] {
+                [file, "1024", max] if file.eq_ignore_ascii_case(&ours) && max != "0" => Page::Limited,
+                _ => Page::Custom,
+            }
+        }
+        _ => Page::Custom,
+    }
+}
+
+fn file_size(letter: &str, name: &str) -> u64 {
+    // These files are always open, so their size comes from the folder listing.
+    fs::read_dir(format!("{letter}\\"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().eq_ignore_ascii_case(name))
+        .and_then(|e| e.metadata().ok())
+        .map_or(0, |m| m.len())
+}
+
+fn number(key: &str, name: &str) -> Option<u32> {
+    let (mut value, mut size) = (0u32, 4u32);
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut value as *mut u32 as _,
+            &mut size,
+        )
+    };
+    (result == 0).then_some(value)
+}
+
+fn page_setting() -> Vec<String> {
+    let mut buffer = [0u16; 2048];
+    let mut size = size_of_val(&buffer) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(MEMORY_KEY).as_ptr(),
+            wide("PagingFiles").as_ptr(),
+            RRF_RT_REG_MULTI_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr() as _,
+            &mut size,
+        )
+    };
+    if result != 0 {
+        return vec![];
+    }
+    String::from_utf16_lossy(&buffer[..size as usize / 2])
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Windows shows its own "are you sure" box first.
+pub fn empty_bin(window: isize) -> Result<(), String> {
+    let result = unsafe { SHEmptyRecycleBinW(window as HWND, std::ptr::null(), 0) };
+    // Windows also reports an error for "No" and for a bin that is empty.
+    if result == 0 { Ok(()) } else { Err("The Recycle Bin was not emptied.".into()) }
+}
+
+pub fn set_hibernation(to: Hibernation) -> Result<(), String> {
+    let arguments = match (to, status().hibernation) {
+        (Hibernation::Off, _) => "/hibernate off",
+        (Hibernation::Reduced, _) => "/hibernate /type reduced",
+        (Hibernation::Full, Hibernation::Off) => "/hibernate on",
+        (Hibernation::Full, _) => "/hibernate /type full",
+    };
+    as_administrator("powercfg.exe", arguments)?;
+    if status().hibernation == to || to == Hibernation::Full {
+        Ok(())
+    } else {
+        Err("Windows kept the hibernation file as it was.".into())
+    }
+}
+
+/// Takes effect after a restart. `limit` puts a ceiling on it, else automatic.
+pub fn set_page_file(limit: bool) -> Result<(), String> {
+    let now = status();
+    if now.page == Page::Custom {
+        return Err("The page file was set up by hand, so Stowaway leaves it alone.".into());
+    }
+    let value = match (limit, now.page_limit) {
+        (false, _) => AUTOMATIC.to_string(),
+        (true, 0) => return Err("The page file is already about as small as it should be.".into()),
+        (true, gb) => format!("{}\\pagefile.sys 1024 {}", now.drive, gb * 1024),
+    };
+    as_administrator(
+        "reg.exe",
+        &format!(r#"add "HKLM\{MEMORY_KEY}" /v PagingFiles /t REG_MULTI_SZ /d "{value}" /f"#),
+    )?;
+    if page_setting() == [value] { Ok(()) } else { Err("Windows did not save the change.".into()) }
+}
+
+/// Runs a program from System32 after the Windows administrator prompt.
+fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
+    let file = wide(&format!("{}\\System32\\{program}", windows_folder()));
+    let (verb, arguments) = (wide("runas"), wide(arguments));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = arguments.as_ptr();
+    info.nShow = SW_HIDE;
+    if unsafe { ShellExecuteExW(&mut info) } == 0 || info.hProcess.is_null() {
+        return Err("Nothing was changed, because Windows wasn't given permission.".into());
+    }
+    let mut code = 1u32;
+    unsafe {
+        WaitForSingleObject(info.hProcess, 60_000);
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+    }
+    if code == 0 { Ok(()) } else { Err("Windows refused the change.".into()) }
+}
+
+/// Free space on the Windows drive.
+pub fn free() -> u64 {
+    drive(&windows_folder()[..2]).map_or(0, |d| d.free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_limit_is_generous() {
+        // 16 GB of memory, 14 GB used at most, 12 GB file: 9 GB is plenty.
+        assert_eq!(page_limit(16 * GB, 14 * GB, 12 * GB), 9);
+        // Hardly used, so the smallest limit.
+        assert_eq!(page_limit(32 * GB, 10 * GB, 12 * GB), 4);
+        // Nothing worth gaining.
+        assert_eq!(page_limit(32 * GB, 10 * GB, 4 * GB), 0);
+        assert_eq!(page_limit(8 * GB, 30 * GB, 20 * GB), 0);
+    }
+
+    #[test]
+    fn only_simple_page_files_are_touched() {
+        let kind = |s: &[&str]| page_kind(&s.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "C:");
+        assert_eq!(kind(&[AUTOMATIC]), Page::Automatic);
+        assert_eq!(kind(&[r"c:\pagefile.sys 1024 4096"]), Page::Limited);
+        assert_eq!(kind(&[r"C:\pagefile.sys 0 0"]), Page::Custom);
+        assert_eq!(kind(&[r"D:\pagefile.sys 1024 4096"]), Page::Custom);
+        assert_eq!(kind(&[r"C:\pagefile.sys 1024 4096", r"D:\pagefile.sys 0 0"]), Page::Custom);
+        assert_eq!(kind(&[]), Page::Custom);
+    }
+
+    #[test]
+    fn status_reads_this_pc() {
+        let s = status();
+        assert!(s.memory > GB && s.drive.ends_with(':') && free() > 0, "{s:?}");
+    }
+}

@@ -1,0 +1,7 @@
+name = "npm cache"
+verdict = "safe"
+paths = ["{local}/npm-cache"]
+what = "Code libraries npm has downloaded, kept for next time."
+if_deleted = "They download again when a project needs them."
+how = "In Terminal run: npm cache clean --force"
+icon = "code"

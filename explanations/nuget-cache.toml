@@ -1,0 +1,7 @@
+name = "NuGet packages"
+verdict = "safe"
+paths = ["{home}/.nuget/packages"]
+what = "Libraries downloaded for .NET projects."
+if_deleted = "They download again on the next build."
+how = "In Terminal run: dotnet nuget locals all --clear"
+icon = "code"

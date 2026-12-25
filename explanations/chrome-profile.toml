@@ -1,0 +1,6 @@
+name = "Chrome profile"
+verdict = "keep"
+paths = ["{local}/Google/Chrome/User Data"]
+what = "Your Chrome bookmarks, passwords, history, extensions and sign-ins."
+if_deleted = "Anything that isn't synced to a Google account is lost."
+icon = "web"

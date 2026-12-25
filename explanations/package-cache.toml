@@ -1,0 +1,6 @@
+name = "Installer cache"
+verdict = "keep"
+paths = ["{programdata}/Package Cache"]
+what = "Setup files kept by programs such as Visual Studio so they can repair or remove themselves."
+if_deleted = "Those programs may refuse to update or uninstall."
+icon = "system"

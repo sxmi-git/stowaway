@@ -1,0 +1,10 @@
+name = "Adobe media cache"
+verdict = "safe"
+paths = [
+    "{roaming}/Adobe/Common/Media Cache Files",
+    "{roaming}/Adobe/Common/Media Cache",
+]
+what = "Previews that Premiere Pro and After Effects make from your footage."
+if_deleted = "They are made again when you open a project, which can take a while."
+how = "In Premiere Pro, open Edit > Preferences > Media Cache and choose Delete."
+icon = "film"

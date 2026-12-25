@@ -1,0 +1,7 @@
+name = "Firefox's saved web pages"
+verdict = "safe"
+paths = ["{local}/Mozilla/Firefox/Profiles/*/cache2"]
+what = "Copies of pictures and pages, kept so websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "In Firefox press Ctrl+Shift+Delete and tick only the cached files."
+icon = "web"

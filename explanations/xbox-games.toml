@@ -1,0 +1,8 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = ["{drive}/XboxGames/*"]
+what = "A game installed through the Xbox app."
+if_deleted = "The game breaks and Windows still thinks it is installed."
+how = "Uninstall it in the Xbox app."
+icon = "game"

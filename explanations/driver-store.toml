@@ -1,0 +1,7 @@
+name = "Drivers"
+verdict = "keep"
+paths = ["{windows}/System32/DriverStore"]
+what = "Every driver installed on this PC, often including older graphics drivers."
+if_deleted = "Hardware may stop working."
+how = "Settings > System > Storage > Temporary files lists \"Device driver packages\" when there are old ones that can go."
+icon = "system"

@@ -1,0 +1,6 @@
+name = "Microsoft Defender"
+verdict = "keep"
+paths = ["{programdata}/Microsoft/Windows Defender"]
+what = "Windows' built-in antivirus and its virus definitions."
+if_deleted = "Your PC is less protected."
+icon = "shield"

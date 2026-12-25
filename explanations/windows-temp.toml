@@ -1,0 +1,7 @@
+name = "Windows temporary files"
+verdict = "safe"
+paths = ["{windows}/Temp"]
+what = "Scratch files left by Windows and by installers."
+if_deleted = "Nothing, as long as no install is running."
+how = "Restart the PC, then use Settings > System > Storage > Temporary files."
+icon = "temp"

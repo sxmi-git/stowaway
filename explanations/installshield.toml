@@ -1,0 +1,6 @@
+name = "Uninstallers (InstallShield)"
+verdict = "keep"
+paths = ["{programs}/InstallShield Installation Information", "{programs86}/InstallShield Installation Information"]
+what = "What some older programs and games need to repair or remove themselves."
+if_deleted = "Those programs can no longer be uninstalled."
+icon = "system"

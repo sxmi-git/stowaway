@@ -1,0 +1,8 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = ["{drive}/Riot Games/*"]
+what = "A game or launcher from Riot Games."
+if_deleted = "You download it again to play."
+how = "Uninstall it in Settings > Apps > Installed apps."
+icon = "game"

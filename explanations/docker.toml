@@ -1,0 +1,8 @@
+name = "Docker"
+verdict = "yours"
+paths = ["{local}/Docker/wsl"]
+what = "Your Docker images, containers and volumes, all in one disk file."
+if_deleted = "All of them are lost, including any databases kept in volumes."
+how = "In Terminal, \"docker system prune\" removes only what isn't in use. The disk file may not shrink straight away."
+no_compress = true
+icon = "code"

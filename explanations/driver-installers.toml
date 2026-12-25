@@ -1,0 +1,9 @@
+name = "Unpacked driver installers"
+verdict = "safe"
+paths = [
+    "{drive}/AMD",
+    "{drive}/NVIDIA",
+]
+what = "Files a graphics driver installer unpacked before installing. The driver itself is kept elsewhere."
+if_deleted = "Nothing, once the driver is installed. Check that you haven't put anything of your own in there."
+icon = "memory"

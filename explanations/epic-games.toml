@@ -1,0 +1,11 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = [
+    "{programs}/Epic Games/*",
+    "**/Epic Games/*",
+]
+what = "A game or tool installed through the Epic Games Launcher."
+if_deleted = "You download it again to use it. Check that your saves are online first."
+how = "In the Epic Games Launcher's library, open the menu on the game, then Uninstall."
+icon = "game"

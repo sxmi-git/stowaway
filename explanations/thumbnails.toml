@@ -1,0 +1,7 @@
+name = "Thumbnail pictures"
+verdict = "safe"
+paths = ["{local}/Microsoft/Windows/Explorer"]
+what = "The small previews File Explorer shows for photos and videos."
+if_deleted = "Windows makes them again. Picture folders open slowly the first time."
+how = "Settings > System > Storage > Temporary files, then tick \"Thumbnails\"."
+icon = "photo"

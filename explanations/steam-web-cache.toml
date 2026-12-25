@@ -1,0 +1,7 @@
+name = "Steam's saved web pages"
+verdict = "safe"
+paths = ["{local}/Steam/htmlcache"]
+what = "Pictures and pages from the Steam store and community."
+if_deleted = "They load again when you visit them. You may have to sign in to some pages."
+how = "Quit Steam first. In Steam, Settings > Downloads has a button to clear the cache."
+icon = "web"

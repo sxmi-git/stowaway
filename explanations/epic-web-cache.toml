@@ -1,0 +1,7 @@
+name = "Epic Games Launcher's saved web pages"
+verdict = "safe"
+paths = ["{local}/EpicGamesLauncher/Saved/webcache*"]
+what = "Pictures and pages from the Epic Games Store."
+if_deleted = "They load again when you open the launcher."
+how = "Quit the launcher from the icons by the clock first."
+icon = "web"

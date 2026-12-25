@@ -1,0 +1,7 @@
+name = "Microsoft Store apps"
+verdict = "keep"
+paths = ["{programs}/WindowsApps"]
+what = "Apps from the Microsoft Store, along with some that come with Windows."
+if_deleted = "The apps break, and the Store may too."
+how = "Uninstall the ones you don't use in Settings > Apps > Installed apps."
+icon = "app"

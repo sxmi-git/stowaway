@@ -1,0 +1,6 @@
+name = "Outlook mail"
+verdict = "keep"
+paths = ["{local}/Microsoft/Outlook"]
+what = "A copy of your mailbox, and sometimes archives that exist only here."
+if_deleted = "Mail in .pst archives is lost. The rest has to download again."
+icon = "mail"

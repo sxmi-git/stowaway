@@ -1,0 +1,540 @@
+//! Matches what the scan found against the files in `explanations/`.
+//!
+//! Every byte ends up in exactly one item: a folder that has its own
+//! explanation is taken out of the size of the folder around it.
+
+use crate::scan::Node;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+include!(concat!(env!("OUT_DIR"), "/explanations.rs"));
+
+/// Anything smaller goes into the "smaller things" total. Small drives and
+/// folders get a lower limit, so that there is still something to read.
+fn small(total: u64) -> u64 {
+    (total / 200).clamp(1 << 20, 100 << 20)
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Safe,
+    Yours,
+    Keep,
+    Unknown,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Explanation {
+    /// `{folder}` is replaced by the name of the matching folder.
+    pub name: String,
+    pub verdict: Verdict,
+    pub paths: Vec<String>,
+    /// List every matching folder by itself, not as one total.
+    #[serde(default)]
+    pub each: bool,
+    pub what: String,
+    pub if_deleted: String,
+    #[serde(default)]
+    pub how: String,
+    /// One of the pictures in `ui/icons.js`.
+    pub icon: String,
+    /// Which of Stowaway's own tools deals with this.
+    #[serde(default)]
+    pub tool: Option<Tool>,
+    /// Set to true where shrinking the files in place is pointless or unwise.
+    #[serde(default)]
+    pub no_compress: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tool {
+    RecycleBin,
+    PageFile,
+    Hibernation,
+}
+
+pub fn load() -> Vec<Explanation> {
+    EXPLANATIONS
+        .iter()
+        .map(|(file, text)| toml::from_str(text).unwrap_or_else(|e| panic!("{file}: {e}")))
+        .collect()
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Item {
+    pub name: String,
+    pub verdict: Verdict,
+    pub size: u64,
+    pub files: u64,
+    /// Largest first.
+    pub paths: Vec<String>,
+    pub what: String,
+    pub if_deleted: String,
+    pub how: String,
+    /// Filled in for unknown folders: the path with the user's name removed.
+    pub pattern: String,
+    pub tool: Option<Tool>,
+    pub compress: bool,
+    pub icon: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Report {
+    pub items: Vec<Item>,
+    pub small_size: u64,
+    pub counted: u64,
+}
+
+/// Where `{home}` and the other placeholders are on this PC.
+pub struct Places(Vec<(&'static str, String)>);
+
+impl Places {
+    pub fn of_this_pc(drive: &str) -> Self {
+        let var = |key: &str| std::env::var(key).unwrap_or_default();
+        Self(vec![
+            ("{local}", var("LOCALAPPDATA")),
+            ("{roaming}", var("APPDATA")),
+            ("{home}", var("USERPROFILE")),
+            ("{programdata}", var("ProgramData")),
+            ("{programs86}", var("ProgramFiles(x86)")),
+            ("{programs}", var("ProgramFiles")),
+            ("{windows}", var("SystemRoot")),
+            ("{drive}", drive.to_string()),
+        ])
+    }
+
+    /// The pattern as lowercase path parts below the drive, or None when it
+    /// is about a different drive.
+    fn resolve(&self, pattern: &str, drive: &str) -> Option<Vec<String>> {
+        let mut path = pattern.replace('/', "\\");
+        for (key, value) in &self.0 {
+            if path.starts_with(key) {
+                if value.is_empty() {
+                    return None;
+                }
+                path = path.replacen(key, value, 1);
+            }
+        }
+        if !path.starts_with("**") {
+            let start = path.get(..drive.len())?;
+            if !start.eq_ignore_ascii_case(drive) {
+                return None;
+            }
+            path = path[drive.len()..].to_string();
+        }
+        Some(split(&path))
+    }
+
+    /// The opposite: a real path with the personal part taken out.
+    pub fn generalise(&self, path: &str) -> String {
+        for (key, value) in &self.0 {
+            let Some(start) = path.get(..value.len()) else { continue };
+            let rest = &path[value.len()..];
+            if !value.is_empty()
+                && start.eq_ignore_ascii_case(value)
+                && (rest.is_empty() || rest.starts_with('\\'))
+            {
+                return format!("{key}{rest}").replace('\\', "/");
+            }
+        }
+        path.replace('\\', "/")
+    }
+}
+
+fn split(path: &str) -> Vec<String> {
+    path.split('\\').filter(|s| !s.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// `*` stands for any run of characters inside one folder name.
+fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((before, after)) => {
+            name.starts_with(before)
+                && (before.len()..=name.len())
+                    .filter(|i| name.is_char_boundary(*i))
+                    .any(|i| glob(after, &name[i..]))
+        }
+    }
+}
+
+struct Rule {
+    parts: Vec<String>,
+    anywhere: bool,
+    explanation: usize,
+}
+
+impl Rule {
+    /// The most exact rule wins when two describe the same folder.
+    fn vagueness(&self) -> impl Ord + use<> {
+        let stars = self.parts.iter().filter(|p| p.contains('*')).count();
+        let letters: usize = self.parts.iter().map(String::len).sum();
+        (self.anywhere, stars, std::cmp::Reverse(letters))
+    }
+
+    fn matches(&self, path: &[String], is_file: bool) -> bool {
+        if self.anywhere {
+            // Programs keep folders such as node_modules inside themselves.
+            // Those belong to the program, so "**" stays out of there.
+            const PROGRAM_PLACES: [&str; 5] =
+                ["windows", "program files", "program files (x86)", "programdata", "appdata"];
+            !is_file
+                && path.len() >= self.parts.len()
+                && !path.iter().any(|p| p.starts_with('.') || PROGRAM_PLACES.contains(&p.as_str()))
+                && self.fits(&path[path.len() - self.parts.len()..])
+        } else {
+            path.len() == self.parts.len() && self.fits(path)
+        }
+    }
+
+    fn fits(&self, path: &[String]) -> bool {
+        self.parts.iter().zip(path).all(|(pattern, name)| glob(pattern, name))
+    }
+}
+
+struct Sorter<'a> {
+    explanations: &'a [Explanation],
+    rules: Vec<Rule>,
+    drive: &'a str,
+    small: u64,
+    total: u64,
+    /// How many folders deep the scan started: 0 for a whole drive.
+    depth: usize,
+    /// The explanation of the place the scan started in, if it has one.
+    around: Option<usize>,
+    places: &'a Places,
+    items: Vec<Item>,
+    /// Explanation number to its item, for those shown as one total.
+    totals: HashMap<usize, usize>,
+    /// Sizes of an item's paths, to put the largest first.
+    path_sizes: Vec<Vec<(u64, String)>>,
+    containers: Vec<Vec<String>>,
+}
+
+/// What is left of a folder once the explained parts are taken out.
+struct Rest<'a> {
+    node: &'a Node,
+    size: u64,
+    files: u64,
+    kids: Vec<Rest<'a>>,
+}
+
+/// `base` is what was scanned: a drive such as `C:` or a folder on it.
+pub fn sort(root: &Node, base: &str, places: &Places, explanations: &[Explanation]) -> Report {
+    let base = base.trim_end_matches('\\');
+    let (drive, below) = base.split_at(base.find('\\').unwrap_or(base.len()));
+    let mut real: Vec<String> =
+        below.split('\\').filter(|s| !s.is_empty()).map(String::from).collect();
+    let mut path = split(below);
+    let mut rules = Vec::new();
+    for (i, e) in explanations.iter().enumerate() {
+        for pattern in &e.paths {
+            if let Some(mut parts) = places.resolve(pattern, drive) {
+                let anywhere = parts.first().is_some_and(|p| p == "**");
+                if anywhere {
+                    parts.remove(0);
+                }
+                rules.push(Rule { parts, anywhere, explanation: i });
+            }
+        }
+    }
+    rules.sort_by_key(Rule::vagueness);
+
+    // Folders that only hold other folders: name what is inside them instead.
+    let mut containers: Vec<_> = ["{drive}", "{drive}/Users", "{home}", "{home}/AppData", "{local}",
+        "{home}/AppData/LocalLow", "{roaming}", "{programdata}", "{local}/Microsoft",
+        "{programdata}/Microsoft"]
+        .iter()
+        .filter_map(|p| places.resolve(p, drive))
+        .collect();
+    containers.push(path.clone());
+
+    let around = (1..=path.len()).rev().find_map(|n| {
+        rules.iter().find(|r| r.matches(&path[..n], false)).map(|r| r.explanation)
+    });
+
+    let mut sorter = Sorter {
+        explanations,
+        rules,
+        drive,
+        small: small(root.size),
+        total: root.size,
+        depth: path.len(),
+        around,
+        places,
+        items: vec![],
+        totals: HashMap::new(),
+        path_sizes: vec![],
+        containers,
+    };
+    let rest = sorter.explain(root, &mut path, &mut real);
+    sorter.name_the_rest(&rest, &mut real);
+
+    let Sorter { mut items, path_sizes, .. } = sorter;
+    for (item, mut paths) in items.iter_mut().zip(path_sizes) {
+        paths.sort_by_key(|p| std::cmp::Reverse(p.0));
+        item.paths = paths.into_iter().map(|p| p.1).collect();
+    }
+    let limit = small(root.size);
+    items.retain(|i| i.size >= limit);
+    items.sort_by_key(|i| std::cmp::Reverse(i.size));
+    let shown: u64 = items.iter().map(|i| i.size).sum();
+    Report { small_size: root.size - shown, counted: root.size, items }
+}
+
+impl Sorter<'_> {
+    fn explain<'n>(&mut self, node: &'n Node, path: &mut Vec<String>, real: &mut Vec<String>) -> Rest<'n> {
+        let mut rest = Rest { node, size: node.size, files: node.files, kids: vec![] };
+        for kid in &node.kids {
+            path.push(kid.name.to_lowercase());
+            real.push(kid.name.clone());
+            let left = self.explain(kid, path, real);
+            path.pop();
+            real.pop();
+            rest.size -= kid.size - left.size;
+            rest.files -= kid.files - left.files;
+            rest.kids.push(left);
+        }
+        // What was scanned is never one item: the point is to see inside it.
+        if path.len() == self.depth {
+            return rest;
+        }
+        let found = self.rules.iter().find(|r| r.matches(path, node.is_file)).map(|r| r.explanation);
+        if let Some(i) = found {
+            self.add(i, node, &rest, real);
+            rest.size = 0;
+            rest.files = 0;
+            rest.kids.clear();
+        }
+        rest
+    }
+
+    fn add(&mut self, i: usize, node: &Node, rest: &Rest, real: &[String]) {
+        let e = &self.explanations[i];
+        let at = match self.totals.get(&i) {
+            Some(at) if !e.each => *at,
+            _ => {
+                let fill = |text: &str| text.replace("{folder}", &node.name);
+                self.items.push(Item {
+                    name: fill(&e.name),
+                    verdict: e.verdict,
+                    size: 0,
+                    files: 0,
+                    paths: vec![],
+                    what: fill(&e.what),
+                    if_deleted: fill(&e.if_deleted),
+                    how: fill(&e.how),
+                    pattern: String::new(),
+                    tool: e.tool,
+                    compress: !node.is_file && e.verdict == Verdict::Yours && !e.no_compress,
+                    icon: e.icon.clone(),
+                });
+                self.path_sizes.push(vec![]);
+                self.totals.insert(i, self.items.len() - 1);
+                self.items.len() - 1
+            }
+        };
+        self.items[at].size += rest.size;
+        self.items[at].files += rest.files;
+        let path = self.full(real);
+        self.path_sizes[at].push((rest.size, path));
+    }
+
+    fn full(&self, real: &[String]) -> String {
+        format!("{}\\{}", self.drive, real.join("\\"))
+    }
+
+    /// "Games, 400 GB" says little, so a folder that takes up much of the scan
+    /// is split, as long as the parts account for nearly all of it.
+    fn too_large(&self, rest: &Rest) -> bool {
+        let parts: Vec<u64> = rest
+            .kids
+            .iter()
+            .filter(|k| !k.node.is_file && k.size >= self.small)
+            .map(|k| k.size)
+            .collect();
+        rest.size > self.total / 10
+            && parts.len() > 1
+            && parts.iter().sum::<u64>() > rest.size / 5 * 4
+    }
+
+    fn name_the_rest(&mut self, rest: &Rest, real: &mut Vec<String>) {
+        if rest.size < self.small {
+            return;
+        }
+        let lower: Vec<String> = real.iter().map(|s| s.to_lowercase()).collect();
+        let holds = |path: &[String]| self.containers.iter().any(|c| c == path);
+        let parent = &lower[..lower.len().saturating_sub(1)];
+        if holds(&lower) || (holds(parent) && self.too_large(rest)) {
+            for kid in &rest.kids {
+                real.push(kid.node.name.clone());
+                self.name_the_rest(kid, real);
+                real.pop();
+            }
+            return;
+        }
+        let path = self.full(real);
+        let around = self.around.map(|i| &self.explanations[i]);
+        self.items.push(Item {
+            name: rest.node.name.clone(),
+            verdict: around.map_or(Verdict::Unknown, |e| e.verdict),
+            size: rest.size,
+            files: rest.files,
+            paths: vec![],
+            what: around.map_or(String::new(), |e| {
+                let name = if e.each { "a program or game" } else { &e.name };
+                format!("Part of {name}. {}", e.what)
+            }),
+            if_deleted: around.map_or(String::new(), |e| e.if_deleted.clone()),
+            how: around.map_or(String::new(), |e| e.how.clone()),
+            pattern: if around.is_some() { String::new() } else { self.places.generalise(&path) },
+            tool: None,
+            compress: !rest.node.is_file
+                && around.is_none_or(|e| e.verdict == Verdict::Yours && !e.no_compress),
+            icon: around.map_or("folder", |e| &e.icon).to_string(),
+        });
+        self.path_sizes.push(vec![(rest.size, path)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    fn places() -> Places {
+        Places(vec![
+            ("{local}", r"C:\Users\sam\AppData\Local".into()),
+            ("{roaming}", r"C:\Users\sam\AppData\Roaming".into()),
+            ("{home}", r"C:\Users\sam".into()),
+            ("{programdata}", r"C:\ProgramData".into()),
+            ("{programs86}", r"C:\Program Files (x86)".into()),
+            ("{programs}", r"C:\Program Files".into()),
+            ("{windows}", r"C:\Windows".into()),
+            ("{drive}", "C:".into()),
+        ])
+    }
+
+    /// Builds a drive from a list of (path, size in MB).
+    fn tree(files: &[(&str, u64)]) -> Node {
+        let mut root = Node::default();
+        for (path, mb) in files {
+            let mut node = &mut root;
+            node.size += mb * MB;
+            node.files += 1;
+            for part in path.split('/') {
+                let at = node.kids.iter().position(|k| k.name == part).unwrap_or_else(|| {
+                    node.kids.push(Node { name: part.into(), ..Default::default() });
+                    node.kids.len() - 1
+                });
+                node = &mut node.kids[at];
+                node.size += mb * MB;
+                node.files += 1;
+            }
+            node.is_file = true;
+        }
+        root
+    }
+
+    fn report(files: &[(&str, u64)]) -> Report {
+        sort(&tree(files), "C:", &places(), &load())
+    }
+
+    fn find<'a>(r: &'a Report, name: &str) -> &'a Item {
+        r.items.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("no {name} in {:#?}", r.items))
+    }
+
+    #[test]
+    fn every_explanation_is_complete() {
+        let mut names = std::collections::HashSet::new();
+        let mut paths = std::collections::HashSet::new();
+        for e in load() {
+            assert!(!e.what.is_empty() && !e.if_deleted.is_empty(), "{} is missing text", e.name);
+            assert!(e.verdict != Verdict::Unknown, "{} needs a verdict", e.name);
+            assert!(e.each || names.insert(e.name.clone()), "{} is there twice", e.name);
+            assert!(!e.paths.is_empty(), "{} has no paths", e.name);
+            let icons = include_str!("../ui/icons.js");
+            assert!(icons.contains(&format!("\n  {}: ", e.icon)), "{} has no picture called {}", e.name, e.icon);
+            for p in &e.paths {
+                assert!(p.starts_with('{') || p.starts_with("**/"), "{}: {p}", e.name);
+                assert!(!p.contains('\\'), "{}: use / in {p}", e.name);
+                assert!(paths.insert(p.to_lowercase()), "{p} is explained twice");
+                assert!(places().resolve(p, "C:").is_some(), "{}: unknown place in {p}", e.name);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_counted_twice() {
+        let r = report(&[
+            ("Windows/System32/big.dll", 900),
+            ("Windows/Installer/a.msi", 300),
+            ("Users/sam/Downloads/film.mkv", 700),
+            ("Mystery/a.bin", 400),
+            ("Mystery/sub/b.bin", 30),
+        ]);
+        assert_eq!(r.items.iter().map(|i| i.size).sum::<u64>() + r.small_size, r.counted);
+        assert_eq!(r.counted, 2330 * MB);
+        assert_eq!(find(&r, "Windows").size, 900 * MB);
+        assert_eq!(find(&r, "Mystery").verdict, Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_huge_folder_is_split() {
+        let r = report(&[("Games/One/a", 5000), ("Games/Two/a", 4000), ("Games/readme", 1)]);
+        assert_eq!(find(&r, "One").size, 5000 * MB);
+        assert_eq!(find(&r, "Two").size, 4000 * MB);
+        assert_eq!(r.small_size, MB);
+    }
+
+    #[test]
+    fn games_are_listed_one_by_one() {
+        let r = report(&[
+            ("Program Files (x86)/Steam/steamapps/common/Portal/a", 200),
+            ("Games/steamapps/common/Hades/a", 300),
+        ]);
+        assert_eq!(find(&r, "Portal").size, 200 * MB);
+        assert_eq!(find(&r, "Hades").size, 300 * MB);
+    }
+
+    #[test]
+    fn a_programs_own_node_modules_are_left_to_the_program() {
+        let r = report(&[
+            ("Users/sam/AppData/Local/Programs/Editor/node_modules/x", 500),
+            ("Users/sam/code/site/node_modules/x", 200),
+        ]);
+        assert_eq!(find(&r, "Editor").size, 500 * MB);
+        assert_eq!(find(&r, "Project packages (node_modules)").size, 200 * MB);
+    }
+
+    #[test]
+    fn a_folder_can_be_scanned_by_itself() {
+        let files = tree(&[("Holiday/a.mp4", 300), ("setup.exe", 200)]);
+        let r = sort(&files, r"C:\Users\sam\Downloads", &places(), &load());
+        assert_eq!(r.items.len(), 2);
+        assert_eq!(find(&r, "Holiday").verdict, Verdict::Yours);
+        assert_eq!(find(&r, "Holiday").paths, [r"C:\Users\sam\Downloads\Holiday"]);
+
+        let r = sort(&files, r"C:\Windows\System32", &places(), &load());
+        assert_eq!(find(&r, "Holiday").verdict, Verdict::Keep);
+        assert!(!find(&r, "Holiday").compress);
+    }
+
+    #[test]
+    fn user_name_is_removed_from_patterns() {
+        assert_eq!(places().generalise(r"C:\Users\sam\AppData\Local\Foo"), "{local}/Foo");
+        assert_eq!(places().generalise(r"C:\Users\sam\Foo"), "{home}/Foo");
+        assert_eq!(places().generalise(r"C:\Users\samuel\Foo"), "{drive}/Users/samuel/Foo");
+    }
+
+    #[test]
+    fn stars_match_inside_a_name() {
+        assert!(glob("canonical*", "canonicalgrouplimited.ubuntu"));
+        assert!(glob("*", "é"));
+        assert!(!glob("a*c", "ab"));
+    }
+}

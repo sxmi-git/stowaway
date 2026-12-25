@@ -1,0 +1,8 @@
+name = "Hibernation file"
+verdict = "yours"
+paths = ["{drive}/hiberfil.sys"]
+what = "Holds what is in memory while the PC hibernates. Fast start-up uses it too."
+if_deleted = "You lose hibernation and fast start-up. Sleep still works, but a laptop whose battery dies while asleep loses unsaved work."
+tool = "hibernation"
+no_compress = true
+icon = "memory"

@@ -1,0 +1,6 @@
+name = "Programs that come with Windows"
+verdict = "keep"
+paths = ["{programs}/Windows *", "{programs86}/Windows *", "{programs}/WindowsPowerShell", "{programs86}/WindowsPowerShell", "{programs}/Internet Explorer", "{programs86}/Internet Explorer"]
+what = "Built-in parts of Windows, such as Defender and Media Player."
+if_deleted = "Parts of Windows stop working."
+icon = "system"

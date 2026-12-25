@@ -1,0 +1,6 @@
+name = "Windows Installer files"
+verdict = "keep"
+paths = ["{windows}/Installer"]
+what = "Setup files Windows keeps so that installed programs can be updated, repaired and removed."
+if_deleted = "Some programs can no longer be updated or uninstalled."
+icon = "system"

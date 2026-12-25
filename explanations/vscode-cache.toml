@@ -1,0 +1,7 @@
+name = "VS Code's temporary data"
+verdict = "safe"
+paths = ["{roaming}/Code/Cache", "{roaming}/Code/CachedData", "{roaming}/Code/CachedExtensionVSIXs", "{roaming}/Code/Code Cache", "{roaming}/Code/GPUCache"]
+what = "Files Visual Studio Code keeps so that it starts faster."
+if_deleted = "It makes them again. Your settings and work are kept elsewhere."
+how = "Close VS Code first."
+icon = "code"

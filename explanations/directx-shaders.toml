@@ -1,0 +1,7 @@
+name = "DirectX shader cache"
+verdict = "safe"
+paths = ["{local}/D3DSCache"]
+what = "Graphics code that Windows prepares once for each game and app."
+if_deleted = "It is made again. Games may stutter the first time you play."
+how = "Settings > System > Storage > Temporary files, then tick \"DirectX Shader Cache\"."
+icon = "game"

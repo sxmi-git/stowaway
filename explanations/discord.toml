@@ -1,0 +1,7 @@
+name = "Discord"
+verdict = "yours"
+paths = ["{local}/Discord"]
+what = "The Discord app. It often keeps an older version of itself here too."
+if_deleted = "Discord stops opening until you install it again. Your messages are kept online."
+how = "Uninstall it in Settings > Apps > Installed apps."
+icon = "chat"

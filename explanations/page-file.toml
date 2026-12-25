@@ -1,0 +1,10 @@
+name = "Page file"
+verdict = "keep"
+paths = [
+    "{drive}/pagefile.sys",
+    "{drive}/swapfile.sys",
+]
+what = "Disk space Windows uses when memory runs short. It can't be compressed, but it can be given a smaller limit."
+if_deleted = "Windows won't let you while it is running. Without it, demanding programs can crash."
+tool = "page-file"
+icon = "memory"

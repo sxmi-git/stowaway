@@ -1,0 +1,12 @@
+name = "Windows upgrade files"
+verdict = "yours"
+paths = [
+    "{drive}/$WINDOWS.~BT",
+    "{drive}/$Windows.~WS",
+    "{drive}/$WINDOWS.~TMP",
+]
+what = "Files from installing or preparing a big Windows upgrade."
+if_deleted = "An upgrade that is waiting has to download again. Leave it alone if one is in progress."
+how = "Settings > System > Storage > Temporary files."
+no_compress = true
+icon = "system"

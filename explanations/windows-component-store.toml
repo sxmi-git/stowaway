@@ -1,0 +1,7 @@
+name = "Windows component store (WinSxS)"
+verdict = "keep"
+paths = ["{windows}/WinSxS"]
+what = "Spare copies of Windows parts, used to install, repair and undo updates. Most of its files are shared with the rest of Windows, so the size here counts only the ones that are not."
+if_deleted = "Updates and repairs fail, and Windows may not start."
+how = "Never delete it by hand. Settings > System > Storage > Temporary files can clear old versions through \"Windows Update Clean-up\"."
+icon = "system"

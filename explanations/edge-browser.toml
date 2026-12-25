@@ -1,0 +1,6 @@
+name = "Microsoft Edge and WebView2"
+verdict = "keep"
+paths = ["{programs86}/Microsoft"]
+what = "The Edge browser, and WebView2, which many other programs use to draw their windows. Stowaway is one of them."
+if_deleted = "Those programs stop opening."
+icon = "web"

@@ -1,0 +1,7 @@
+name = "Android development tools"
+verdict = "yours"
+paths = ["{local}/Android/Sdk"]
+what = "Tools and system images for building Android apps."
+if_deleted = "You can't build Android apps until you install them again."
+how = "In Android Studio, open the SDK Manager and untick old versions."
+icon = "code"

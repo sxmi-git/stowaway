@@ -1,0 +1,6 @@
+name = "Desktop"
+verdict = "yours"
+paths = ["{home}/Desktop"]
+what = "Files and folders on your desktop."
+if_deleted = "This may be the only copy."
+icon = "doc"

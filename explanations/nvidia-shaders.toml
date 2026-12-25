@@ -1,0 +1,10 @@
+name = "NVIDIA shader cache"
+verdict = "safe"
+paths = [
+    "{local}/NVIDIA/DXCache",
+    "{local}/NVIDIA/GLCache",
+    "{home}/AppData/LocalLow/NVIDIA/PerDriverVersion/DXCache",
+]
+what = "Graphics code the NVIDIA driver prepares once for each game."
+if_deleted = "It is made again. Games may stutter the first time you play."
+icon = "game"

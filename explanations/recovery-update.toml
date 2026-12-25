@@ -1,0 +1,6 @@
+name = "Recovery update files"
+verdict = "keep"
+paths = ["{drive}/$WinREAgent"]
+what = "Files Windows uses while it updates its recovery tools."
+if_deleted = "An update to the recovery tools could fail part way. Windows normally clears this up by itself."
+icon = "system"

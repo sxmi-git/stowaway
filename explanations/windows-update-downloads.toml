@@ -1,0 +1,10 @@
+name = "Downloaded Windows updates"
+verdict = "safe"
+paths = [
+    "{windows}/SoftwareDistribution/Download",
+    "{drive}/WUDownloadCache",
+]
+what = "Update files that Windows has downloaded. Most have already been installed."
+if_deleted = "Windows downloads again anything it still needs."
+how = "Settings > System > Storage > Temporary files, then tick \"Windows Update Clean-up\"."
+icon = "system"

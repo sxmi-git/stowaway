@@ -1,0 +1,10 @@
+name = "Steam Workshop mods"
+verdict = "yours"
+paths = [
+    "{programs86}/Steam/steamapps/workshop",
+    "**/steamapps/workshop",
+]
+what = "Mods and maps you subscribed to in the Steam Workshop."
+if_deleted = "Steam downloads them again. Any that their author has taken down are lost."
+how = "Unsubscribe from the ones you don't use on the game's Workshop page."
+icon = "game"

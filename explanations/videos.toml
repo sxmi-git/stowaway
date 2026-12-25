@@ -1,0 +1,7 @@
+name = "Videos"
+verdict = "yours"
+paths = ["{home}/Videos"]
+what = "Your videos. Screen and game recordings usually land here."
+if_deleted = "This may be the only copy."
+how = "Old recordings are often the largest. Moving them to another drive frees the same space."
+icon = "film"

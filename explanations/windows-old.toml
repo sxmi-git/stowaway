@@ -1,0 +1,8 @@
+name = "Previous version of Windows"
+verdict = "yours"
+paths = ["{drive}/Windows.old"]
+what = "Your old copy of Windows, kept after a big upgrade. It can include files from the old user folders."
+if_deleted = "You can't go back to the previous version. Windows normally removes this by itself after a while."
+how = "Settings > System > Storage > Temporary files, then tick \"Previous Windows installation(s)\"."
+no_compress = true
+icon = "system"

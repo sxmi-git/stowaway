@@ -1,0 +1,11 @@
+name = "Crash records"
+verdict = "safe"
+paths = [
+    "{local}/CrashDumps",
+    "{windows}/Minidump",
+    "{windows}/MEMORY.DMP",
+    "{windows}/LiveKernelReports",
+]
+what = "Copies of memory saved when a program or Windows crashed. They only help someone work out the cause."
+if_deleted = "Nothing, unless you are still trying to find out why something crashed."
+icon = "temp"

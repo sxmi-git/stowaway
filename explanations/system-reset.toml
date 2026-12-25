@@ -1,0 +1,8 @@
+name = "Files from resetting Windows"
+verdict = "yours"
+paths = ["{drive}/$SysReset"]
+what = "Records and leftovers from resetting or repairing this PC."
+if_deleted = "Nothing, if the reset finished and the PC works well."
+how = "Keep it for now if you reset the PC recently and are still having trouble."
+icon = "system"
+no_compress = true

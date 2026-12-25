@@ -1,0 +1,7 @@
+name = "Data for Store apps"
+verdict = "keep"
+paths = ["{local}/Packages"]
+what = "Settings, sign-ins and saved files for apps from the Microsoft Store."
+if_deleted = "Those apps lose their settings, and possibly your work."
+how = "Clear one app at a time: Settings > Apps > Installed apps, the app's menu, then Advanced options."
+icon = "app"

@@ -1,0 +1,9 @@
+name = "Recycle Bin"
+verdict = "yours"
+paths = ["{drive}/$Recycle.Bin"]
+what = "Files you have deleted but can still get back."
+if_deleted = "They are gone for good."
+how = "Look through the Recycle Bin on the desktop before you empty it."
+tool = "recycle-bin"
+no_compress = true
+icon = "bin"

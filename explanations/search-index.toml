@@ -1,0 +1,7 @@
+name = "Windows search index"
+verdict = "keep"
+paths = ["{programdata}/Microsoft/Search/Data"]
+what = "The list that makes Start menu and File Explorer searches quick."
+if_deleted = "Search is slow and incomplete until Windows builds it again."
+how = "If it is very large, search the Start menu for \"Indexing Options\", then Advanced, then Rebuild."
+icon = "system"

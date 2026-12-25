@@ -1,0 +1,12 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = [
+    "{programs}/*",
+    "{programs86}/*",
+    "{local}/Programs/*",
+]
+what = "An installed program."
+if_deleted = "Deleting the folder breaks the program and leaves bits behind."
+how = "Uninstall it in Settings > Apps > Installed apps."
+icon = "app"

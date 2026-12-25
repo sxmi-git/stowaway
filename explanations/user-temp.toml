@@ -1,0 +1,7 @@
+name = "Temporary files"
+verdict = "safe"
+paths = ["{local}/Temp"]
+what = "Scratch files programs leave behind. They are meant to be thrown away."
+if_deleted = "Nothing, as long as your programs are closed. Windows refuses to delete the ones in use."
+how = "Close your programs and finish any installs first, then use Settings > System > Storage > Temporary files."
+icon = "temp"

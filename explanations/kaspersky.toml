@@ -1,0 +1,6 @@
+name = "Kaspersky data"
+verdict = "keep"
+paths = ["{programdata}/Kaspersky Lab"]
+what = "Virus definitions, quarantine and settings for Kaspersky."
+if_deleted = "Your antivirus may stop working."
+icon = "shield"
