@@ -6,8 +6,9 @@
 //!
 //! Deleting for good goes through open folders and never through paths, so
 //! nobody can swap a folder for a link halfway and have something else
-//! deleted. That matters most when this runs as an administrator.
+//! deleted. That matters most when this runs as an administrator. See `guard`.
 
+use crate::guard;
 use crate::explain::{Explanation, Guide, Places, Verdict, split};
 use crate::index::Index;
 use crate::scan::{self, Node, Progress, long, wide};
@@ -17,16 +18,11 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-use windows_sys::Wdk::Storage::FileSystem::*;
-use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING};
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::UI::Shell::*;
 
 /// Something that may be deleted.
@@ -77,16 +73,8 @@ pub fn plain(path: &Path) -> String {
     path.to_string_lossy().trim_start_matches(r"\\?\").to_string()
 }
 
-/// Where Windows says one of its own folders is, wherever that was moved to.
 fn known(folder: &windows_sys::core::GUID) -> Option<String> {
-    let mut text = std::ptr::null_mut();
-    let result = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DONT_VERIFY as _, std::ptr::null_mut(), &mut text) };
-    let path = (result == 0 && !text.is_null()).then(|| {
-        let length = (0..).take_while(|i| unsafe { *text.add(*i) } != 0).count();
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
-    });
-    unsafe { CoTaskMemFree(text as _) };
-    path.map(|p| p.trim_end_matches('\\').to_lowercase()).filter(|p| p.len() > 3)
+    guard::known(folder).map(|path| path.to_lowercase())
 }
 
 /// The places that nothing may happen to. All in lower case.
@@ -177,6 +165,20 @@ impl Fence {
         Ok(kept)
     }
 
+    /// The same question about moving a folder somewhere else. `real` has to
+    /// be free of links.
+    pub fn may_move(&self, real: &Path) -> Result<(), String> {
+        let text = plain(real).to_lowercase();
+        let drive = plain(real).get(..2).unwrap_or_default().to_string();
+        let meta = fs::symlink_metadata(real).map_err(|_| "That folder can't be opened.")?;
+        let guide = Guide::new(&drive, &Places::of_this_pc(&drive));
+        match self.look(real, &text, &meta, &guide) {
+            Err(problem) if problem == WHOLE => Err("Windows and your programs expect this folder to be there. Choose one inside it.".into()),
+            Err(problem) => Err(problem.replace("Open the folder and delete something smaller.", "Choose something smaller.")),
+            Ok(_) => Ok(()),
+        }
+    }
+
     fn check_one(&self, path: &str, guides: &mut HashMap<String, Guide>) -> Result<Target, String> {
         const LOST: &str = "It isn't there any more, or it can't be opened.";
         let (around, name) = path.rsplit_once('\\').ok_or("Choose something inside the drive.")?;
@@ -202,6 +204,8 @@ impl Fence {
         let exactly = about.is_some_and(|(_, n)| n == parts.len());
         // What the explanations call safe, even where the rest is off limits.
         let safe = about.is_some_and(|(e, _)| e.verdict == Verdict::Safe);
+        // Not because somebody had Windows look for their own folders in there.
+        let known_safe = safe && about.is_some_and(|(e, _)| e.paths.iter().any(|p| p.starts_with("{windows}")));
 
         const FILES: [&str; 10] = [
             "pagefile.sys", "swapfile.sys", "hiberfil.sys", "bootmgr", "bootnxt", "bootsect.bak",
@@ -224,7 +228,7 @@ impl Fence {
         if parts.len() == 1 && meta.file_attributes() & HIDDEN_BY_WINDOWS == HIDDEN_BY_WINDOWS {
             return Err(WINDOWS.into());
         }
-        if within(text, &self.windows) && !safe || within(&self.windows, text) {
+        if within(text, &self.windows) && !known_safe || within(&self.windows, text) {
             return Err(WINDOWS.into());
         }
         if parts.iter().any(|p| p == "windowsapps") {
@@ -344,68 +348,6 @@ pub fn fits_bin(targets: &[Target]) -> bool {
 
 // ---- For good --------------------------------------------------------------
 
-const ANYBODY: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-const READ_AND_WRITE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
-
-/// Opens the real thing at a path: not what a link there points to, and not
-/// something else that a link on the way would lead to.
-fn open(path: &Path, access: u32) -> io::Result<File> {
-    let file = fs::OpenOptions::new()
-        .access_mode(access | SYNCHRONIZE | FILE_READ_ATTRIBUTES)
-        // Nobody can rename or replace it for as long as this is open.
-        .share_mode(READ_AND_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let mut name = vec![0u16; 1 << 15];
-    let length = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle() as _, name.as_mut_ptr(), name.len() as u32, 0)
-    } as usize;
-    let is = name.get(..length).map(String::from_utf16_lossy).unwrap_or_default();
-    if is.is_empty() || is.to_lowercase() != path.to_string_lossy().to_lowercase() {
-        return Err(io::Error::other("it is not where it was"));
-    }
-    Ok(file)
-}
-
-/// The same for a folder that may not be a link itself.
-fn open_folder(path: &Path) -> io::Result<File> {
-    let folder = open(path, FILE_LIST_DIRECTORY)?;
-    if folder.metadata()?.file_type().is_symlink() {
-        return Err(io::Error::other("it is not where it was"));
-    }
-    Ok(folder)
-}
-
-/// Opens something in an open folder by its name.
-fn open_in(folder: &File, name: &[u16], access: u32) -> io::Result<File> {
-    let length = u16::try_from(name.len() * 2).map_err(io::Error::other)?;
-    let name = UNICODE_STRING { Length: length, MaximumLength: length, Buffer: name.as_ptr() as _ };
-    let what = OBJECT_ATTRIBUTES {
-        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: folder.as_raw_handle() as _,
-        ObjectName: &name,
-        Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: std::ptr::null(),
-        SecurityQualityOfService: std::ptr::null(),
-    };
-    let mut handle = std::ptr::null_mut();
-    let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        NtOpenFile(
-            &mut handle,
-            access | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
-            &what,
-            &mut status,
-            ANYBODY,
-            FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
-        )
-    };
-    if result < 0 {
-        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32));
-    }
-    Ok(unsafe { File::from_raw_handle(handle as _) })
-}
-
 /// Deletes an open file, link or empty folder.
 fn erase(file: &File) -> io::Result<()> {
     fn set<T>(file: &File, what: i32, value: &T) -> io::Result<()> {
@@ -425,6 +367,18 @@ fn erase(file: &File) -> io::Result<()> {
     result
 }
 
+const ANYBODY: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// Deletes one thing of Stowaway's own for good, with everything in it.
+pub fn remove(path: &Path) -> io::Result<()> {
+    let target = Target { asked: plain(path), path: path.to_path_buf(), contents: false, note: String::new(), how: String::new() };
+    for_good(&[target], &Progress::default());
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(io::Error::other("some of it couldn't be deleted")),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Deletes for good, leaving out what is in use.
 pub fn for_good(targets: &[Target], p: &Progress) -> Tally {
     let tally = Tally::default();
@@ -436,7 +390,7 @@ pub fn for_good(targets: &[Target], p: &Progress) -> Tally {
             let meta = fs::symlink_metadata(&target.path)?;
             let folder = meta.is_dir() && !meta.file_type().is_symlink();
             let access = if target.contents { 0 } else { DELETE } | if folder { FILE_LIST_DIRECTORY } else { 0 };
-            let file = open(&target.path, access)?;
+            let file = guard::open(&target.path, access)?;
             if folder {
                 clear(&file, &target.path, 0, &tally, p);
             }
@@ -484,7 +438,7 @@ fn clear(folder: &File, path: &Path, depth: usize, tally: &Tally, p: &Progress) 
             return;
         }
         let access = DELETE | if e.folder { FILE_LIST_DIRECTORY } else { 0 };
-        let result = open_in(folder, &e.name, access).and_then(|file| {
+        let result = guard::open_in(folder, &e.name, access, ANYBODY).and_then(|file| {
             if e.folder {
                 clear(&file, &path.join(OsString::from_wide(&e.name)), depth + 1, tally, p);
                 if p.stop.load(Relaxed) {
@@ -618,7 +572,7 @@ pub fn to_bin(targets: &[Target], p: &Progress) -> (Tally, Vec<PathBuf>) {
     for target in targets {
         // Held open while Windows works by path, so that it stays the same place.
         let around = if target.contents { Some(target.path.as_path()) } else { target.path.parent() };
-        let held = match around.map(open_folder) {
+        let held = match around.map(guard::open_folder) {
             Some(Ok(held)) => held,
             Some(Err(problem)) => {
                 tally.left(&problem);
@@ -700,6 +654,7 @@ fn recycle(paths: &[PathBuf], p: &Progress, arrived: &mut Vec<PathBuf>) -> (bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::sync::atomic::AtomicU32;
 
     /// A folder of its own for each test, gone when the test is over.
@@ -736,7 +691,7 @@ mod tests {
     }
 
     fn junction(at: &Path, to: &Path) {
-        let done = std::process::Command::new("cmd")
+        let done = crate::guard::silently("cmd")
             .args(["/c", "mklink", "/J", &plain(at), &plain(to)])
             .output()
             .unwrap();
@@ -953,7 +908,7 @@ mod tests {
         drop(held);
         // Longer than any bin has room for, though it takes up nothing.
         let huge = yard.file("huge.bin", 1);
-        let made = std::process::Command::new("fsutil").args(["sparse", "setflag", &plain(&huge)]).output().unwrap();
+        let made = crate::guard::silently("fsutil").args(["sparse", "setflag", &plain(&huge)]).output().unwrap();
         assert!(made.status.success());
         fs::OpenOptions::new().write(true).open(&huge).unwrap().set_len(8 << 40).unwrap();
         let (huge_left, more) = to_bin(&yard.target("huge.bin", false), &p);

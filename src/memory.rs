@@ -31,6 +31,9 @@ const WORTH_WRITING: u64 = 4 << 20;
 /// same amount from one scan to the next. If not, something was missed.
 const DRIFT: u64 = 2 << 30;
 
+/// Ten times what a drive with a million files needs.
+const LARGEST: u64 = 2 << 30;
+
 /// The folder that is the drive itself always has this number.
 const ROOT: u64 = 5 << 48 | 5;
 
@@ -158,7 +161,7 @@ impl Memory {
     /// Fills `p.index` with what was there, brought up to date. `None` if
     /// everything has to be read from the start.
     pub fn recall(&mut self, p: &Progress) -> Option<()> {
-        let bytes = fs::read(&self.file).ok()?;
+        let bytes = crate::guard::read(&self.file, LARGEST)?;
         let (kept, rest) = Kept::read(&bytes)?;
         let age = crate::query::now().checked_sub(kept.time as u64)?;
         let same = kept.volume == self.volume && kept.log == self.log.id;
@@ -228,7 +231,9 @@ fn write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = file.with_extension("new");
     let written = File::create(&new).and_then(|mut f| f.write_all(bytes)).and_then(|()| {
         // To about a quarter. If Windows can't, it just stays as large as it is.
-        let _ = crate::compress::convert(&new, true);
+        if let Ok(new) = fs::canonicalize(&new) {
+            let _ = crate::compress::convert(&new, true);
+        }
         fs::rename(&new, file)
     });
     if written.is_err() {

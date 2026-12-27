@@ -16,7 +16,6 @@ function openBox() {
   box.oncancel = (e) => { e.preventDefault(); dismiss(); };
   document.body.append(box);
   box.showModal();
-  move(box, [{ opacity: 0, transform: "translateY(16px)" }, { opacity: 1, transform: "none" }], 300, { easing: SETTLE });
 }
 
 function closeBox() {
@@ -24,8 +23,9 @@ function closeBox() {
   if (!asking) return;
   const { box } = asking;
   asking = null;
+  // It fades in and out in style.css.
   box.close();
-  box.remove();
+  setTimeout(() => box.remove(), calm() ? 0 : SOON);
 }
 
 // Leaves everything as it is.
@@ -36,7 +36,15 @@ function dismiss() {
 }
 
 function fillBox(title, ...rest) {
-  asking.box.replaceChildren(el("h2", { id: "asked" }, title), ...rest.flat().filter(Boolean));
+  const { box } = asking;
+  const was = box.firstChild ? box.offsetHeight : 0;
+  box.replaceChildren(el("h2", { id: "asked" }, title), ...rest.flat().filter(Boolean));
+  // Grows to its new height instead of jumping there.
+  const now = box.offsetHeight;
+  if (was && was !== now) {
+    move(box, [{ height: `${was}px` }, { height: `${now}px` }], SOON);
+    for (const part of [...box.children].slice(2)) appear(part);
+  }
 }
 const answers = (...buttons) => el("div.row-of-buttons", null, buttons.filter(Boolean));
 

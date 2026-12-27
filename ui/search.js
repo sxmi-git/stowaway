@@ -15,13 +15,14 @@ let page = null; // the parts of the search page that change
 const CHIPS = [
   ["Largest", ""], ["Over 1 GB", "size:>1gb"], ["Not changed for a year", "old:1y size:>100mb"],
   ["Changed this week", "dm:week"], ["Videos", "video:"], ["Pictures", "pic:"], ["Music", "audio:"],
-  ["Documents", "doc:"], ["ZIP and disc files", "zip:"], ["Programs", "exe:"],
+  ["Documents", "doc:"], ["ZIP and disc files", "zip:"], ["Programs", "exe:"], ["Tagged", "tag:"],
 ];
 const HELP = [
   ["beach 2024", "both words, in any order"], ["\"beach 2024\"", "exactly that"], ["cat|dog", "either one"],
   ["!draft", "without that word"], ["*.psd", "* is any letters, ? is one"], ["ext:mp4;mkv", "these file types"],
   ["size:>1gb", "or size:10mb..50mb"], ["dm:week", "or dm:2024, dm:<2023-06"], ["old:6m", "not changed for 6 months"],
   ["path:downloads", "anywhere in the full path"], ["folder:", "only folders, or file: for only files"],
+  ["tag:keep", "tagged by you, with a right-click"],
 ];
 
 const day = (time) => time ? new Date(time * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
@@ -157,7 +158,7 @@ function gotHits(result, again) {
     if (same) {
       // Something on the drive changed just now, so show what.
       for (const row of glide(page.rows, pane, (row) => row.name, change)) {
-        move(row, [{ background: "color-mix(in srgb, var(--press) 45%, transparent)" }, { background: "transparent" }], 1400, { easing: "ease-out" });
+        move(row, [{ background: "color-mix(in srgb, var(--press) 22%, transparent)" }, { background: "transparent" }], 1200, { easing: "ease-out" });
       }
     } else change();
     // Of what was selected, whatever is still there stays selected.
@@ -179,10 +180,19 @@ function hitRow(hit) {
     onclick: (e) => pickHit(row.index, true, e.shiftKey ? "to" : e.ctrlKey ? "also" : ""),
     ondblclick: () => openHit(row.index),
   },
-    el("span.name", { title: hit.name }, icon(hit.folder ? "folder" : "doc"), el("span", null, marked(hit.name))),
+    el("span.name", { title: hit.name }, icon(hit.folder ? "folder" : "doc"), el("span", null, marked(hit.name)), tagsFor(`${hit.place}\\${hit.name}`)),
     el("span.soft", { title: hit.place }, hit.place),
     el("span", null, size(hit.size)),
     el("span.soft", null, day(hit.time)));
+  // One that isn't selected becomes the only one, as in File Explorer.
+  taggable(row, () => {
+    if (!find.chosen.has(row.name)) pickHit(row.index, true);
+    const hits = chosenHits();
+    return {
+      name: hits.length > 1 ? `${hits.length} things` : hit.name,
+      paths: hits.map((h) => `${h.place}\\${h.name}`), what: { hits: hits.map((h) => h.at) },
+    };
+  });
   return row;
 }
 
@@ -290,9 +300,10 @@ function drawCopies() {
           el("summary", null, el("span.name", null, el("b", null, left[0].split("\\").pop()),
             el("span", null, left.length > 1 ? `${left.length} copies of ${size(g.size)}` : "Only this copy is left")),
             el("span.figure", null, left.length > 1 && size(g.size * (left.length - 1)))),
-          el("ul.paths", null, g.paths.map((path, n) => path && el("li", null,
-            el("button", { title: "Show in File Explorer", onclick: () => ask("open_same", { group: i, path: n }) }, path),
-            left.length > 1 && toss(path, () => ask("delete_same", { group: i, path: n }))))));
+          el("ul.paths", null, g.paths.map((path, n) => path && taggable(el("li", null,
+            el("button", { title: "Show in File Explorer", onclick: () => ask("open_same", { group: i, path: n }) }, path), tagsFor(path),
+            left.length > 1 && toss(path, () => ask("delete_same", { group: i, path: n }))),
+          () => ({ name: path.split("\\").pop(), paths: [path], what: { same: [i, n] } })))));
       })));
       if (same.total > same.groups.length) body.push(el("p.soft.end", null, `Showing the largest ${same.groups.length} of ${same.total.toLocaleString("en-GB")}.`));
     }
@@ -329,7 +340,7 @@ function drawChanges() {
       const more = c.now - c.was;
       const bar = el("i");
       bar.style.width = `${Math.max(1, (Math.abs(more) / most) * 100)}%`;
-      if (i < 24) move(bar, [{ transform: "scaleX(0)" }, { transform: "none" }], 620, { delay: 60 + i * 22, fill: "backwards" });
+      if (i < 24) move(bar, [{ transform: "scaleX(0)" }, { transform: "none" }], LONG * 1.5);
       const row = el(`button.change.${more > 0 ? "yours" : "safe"}`, {
         title: c.now ? "Show in File Explorer" : null, disabled: !c.now,
         onclick: () => ask("open_change", { change: i }),

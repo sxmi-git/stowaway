@@ -66,13 +66,15 @@ Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "Library licen
 [Run]
 ; Opened by the person signed in, not as administrator.
 Filename: "{app}\stowaway.exe"; Description: "Open {#App}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-; Started by Stowaway itself to update: opens the new one.
-Filename: "{app}\stowaway.exe"; Flags: nowait runasoriginaluser; Check: Updating
+; Started by Stowaway itself to update: opens the new one. File Explorer does
+; that with ordinary rights, which the setup itself no longer knows then.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\stowaway.exe"""; Flags: nowait; Check: Updating
 
 #ifndef Try
-[UninstallDelete]
-; Settings, folder sizes from earlier scans and the window's cache.
-Type: filesandordirs; Name: "{localappdata}\Stowaway"
+[UninstallRun]
+; Settings, what was remembered of earlier scans and the window's cache. Not
+; deleted from here: with an administrator's rights that could be led astray.
+Filename: "{app}\stowaway.exe"; Parameters: "--remove-data"; RunOnceId: "data"
 #endif
 
 [Code]

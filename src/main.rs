@@ -11,6 +11,7 @@ mod compress;
 mod delete;
 mod dupes;
 mod explain;
+mod guard;
 mod history;
 mod index;
 mod memory;
@@ -19,6 +20,7 @@ mod moving;
 mod query;
 mod scan;
 mod system;
+mod tags;
 mod update;
 mod watch;
 
@@ -30,6 +32,7 @@ use query::{Order, Query};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tags::Tags;
 use std::borrow::Cow;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -94,6 +97,10 @@ enum Ask {
     Dupes,
     OpenSame { group: usize, path: usize },
     OpenChange { change: usize },
+    /// All tags there are.
+    Tags,
+    /// Gives something a tag, or takes it away.
+    Tag { what: Thing, tag: String, on: bool },
     Admin,
     Save(Settings),
     /// How much room the remembered drives take.
@@ -103,9 +110,21 @@ enum Ask {
     Update,
 }
 
+/// Something on the page, by its number there.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Thing {
+    /// Everything an explained item is about, or one of its folders.
+    Item(usize, Option<usize>),
+    Node(Vec<usize>),
+    Hits(Vec<(u32, u32)>),
+    Same(usize, usize),
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
+
     look: Look,
     colour: Colour,
     motion: Motion,
@@ -170,13 +189,21 @@ struct Found {
     types: Vec<(String, u64, u64)>,
 }
 
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
 /// What somebody is being asked about, until they answer.
 struct Doomed {
     targets: Vec<Target>,
     /// How much each of those holds.
     was: Vec<Weight>,
-    /// For a duplicate, the other copies. One of them has to be there still.
-    copies: Vec<String>,
+    /// For a duplicate, another copy that was found to be the same, and how
+    /// long it was and when it was changed then.
+    copy: Option<(String, Stamp)>,
 }
 
 struct App {
@@ -208,10 +235,15 @@ struct App {
     same: Mutex<Vec<dupes::Same>>,
     doomed: Mutex<Option<Doomed>>,
     changes: Mutex<Vec<history::Change>>,
+    tags: Mutex<Tags>,
     admin: bool,
     remember: AtomicBool,
-    /// The program's own folder for settings and sizes of earlier scans.
+    /// The program's own folder for settings. Any program of the same person
+    /// can change what is in there.
     data: Option<PathBuf>,
+    /// The same folder, or one that only administrators can look into while
+    /// this runs as one.
+    safe: Option<PathBuf>,
 }
 
 /// Marks the app as busy until dropped, even if the work fails.
@@ -247,7 +279,7 @@ impl rwh::HasDisplayHandle for Parent {
 impl App {
     fn tell(&self, what: &str, mut data: Value) {
         data["tell"] = what.into();
-        let _ = self.proxy.lock().unwrap().send_event(Tell::Page(data.to_string()));
+        let _ = self.proxy.lock().unwrap().send_event(Tell::Page(honest(data.to_string())));
     }
 
     /// Runs work away from the window, unless something is already running.
@@ -474,6 +506,12 @@ impl App {
                 let Some(plan) = app.plan.lock().unwrap().take() else { return };
                 match app.watched(&p, || moving::run(&plan, link, &p)) {
                     Ok(moved) => {
+                        // With a link the old path still leads there.
+                        if !link && let Some(from) = app.moving.lock().unwrap().as_ref() {
+                            let from = from.to_string_lossy();
+                            let tags = app.tags(|tags| tags.follow(from.trim_start_matches(r"\\?\"), &moved.to));
+                            app.tell("tags", json!({ "tags": tags }));
+                        }
                         *app.moving.lock().unwrap() = None;
                         app.tell("moved", json!({ "moved": moved }));
                     }
@@ -552,6 +590,23 @@ impl App {
                     show_in_explorer(&change.path);
                 }
             }
+            Ask::Tags => self.aside(|app| {
+                let tags = app.tags(|_| ());
+                app.tell("tags", json!({ "tags": tags }));
+            }),
+            Ask::Tag { what, tag, on } => self.aside(move |app| {
+                let paths = app.paths_of(what);
+                let mut full = false;
+                let tags = app.tags(|tags| {
+                    for path in &paths {
+                        if on { full |= !tags.put(path, &tag) } else { tags.take(path, &tag) }
+                    }
+                });
+                if full && tags::clean(&tag).is_some() {
+                    app.tell("message", json!({ "text": "That has as many tags as it can have. Take one away first." }));
+                }
+                app.tell("tags", json!({ "tags": tags }));
+            }),
             Ask::Admin => self.work(|app, _| match system::restart_as_admin() {
                 Ok(()) => {
                     let _ = app.proxy.lock().unwrap().send_event(Tell::Quit);
@@ -566,19 +621,57 @@ impl App {
                 if was && !settings.remember {
                     self.aside(|app| {
                         if let Some(folder) = app.drives() {
-                            memory::forget(&folder);
+                            let _ = guard::as_user(|| memory::forget(&folder));
                         }
                         app.room();
                     });
                 }
                 if let Some(data) = &self.data {
-                    let _ = std::fs::create_dir_all(data);
                     let text = serde_json::to_string(&settings).unwrap_or_default();
-                    let _ = std::fs::write(data.join("settings.json"), text);
+                    let _ = guard::as_user(|| {
+                        let _ = std::fs::create_dir_all(data);
+                        std::fs::write(data.join("settings.json"), text)
+                    });
                 }
             }
             Ask::Look { dark } => {
                 let _ = self.proxy.lock().unwrap().send_event(Tell::Look(dark));
+            }
+        }
+    }
+
+    /// Changes the tags and gives all of them.
+    fn tags(&self, how: impl FnOnce(&mut Tags)) -> Tags {
+        let Some(data) = &self.data else { return Tags::default() };
+        // One after the other.
+        let mut tags = self.tags.lock().unwrap();
+        match Tags::change(data, how) {
+            Ok(changed) if changed != *tags => {
+                *tags = changed;
+                // A search for a tag may find something else now.
+                self.version.fetch_add(1, SeqCst);
+            }
+            Ok(_) => {}
+            Err(e) => self.tell("message", json!({ "text": format!("The tag couldn't be saved. {e}") })),
+        }
+        tags.clone()
+    }
+
+    fn paths_of(&self, what: Thing) -> Vec<String> {
+        match what {
+            Thing::Item(item, path) => {
+                let found = self.found.lock().unwrap();
+                let Some(item) = found.as_ref().and_then(|f| f.items.get(item)) else { return vec![] };
+                match path {
+                    Some(n) => item.paths.get(n).cloned().into_iter().collect(),
+                    None => item.paths.clone(),
+                }
+            }
+            Thing::Node(node) => self.path_of(&node).map(|(path, _)| path).into_iter().collect(),
+            Thing::Hits(at) => at.into_iter().filter_map(|at| self.hit(at)).collect(),
+            Thing::Same(group, n) => {
+                let same = self.same.lock().unwrap();
+                same.get(group).and_then(|g| g.paths.get(n)).filter(|p| !p.is_empty()).cloned().into_iter().collect()
             }
         }
     }
@@ -596,7 +689,7 @@ impl App {
         let Some((root, types)) = read else {
             return self.tell("stopped", json!({}));
         };
-        let compared = match &self.data {
+        let compared = match &self.safe {
             Some(data) if whole => {
                 // One made as administrator sees more, so those are kept apart.
                 let mut what = format!("{}{}", &base[..1], if self.admin { " admin" } else { "" });
@@ -639,8 +732,10 @@ impl App {
         }
         match update::newest() {
             Ok(release) => {
-                let _ = std::fs::create_dir_all(data);
-                update::Asked::save(&file, release.version);
+                let _ = guard::as_user(|| {
+                    let _ = std::fs::create_dir_all(data);
+                    update::Asked::save(&file, release.version);
+                });
                 let newer = release.version > update::mine();
                 let version = newer.then(|| update::written(release.version));
                 self.tell("update", json!({ "version": version, "notes": release.notes, "size": release.size, "asked": now }));
@@ -652,14 +747,14 @@ impl App {
 
     /// Downloads and installs the newest version.
     fn update(&self, p: &Progress) {
-        let Some(data) = &self.data else { return };
+        let Some(safe) = &self.safe else { return };
         let all = || {
             let release = update::newest()?;
             if release.version <= update::mine() {
                 return Err("This is the newest version already.".to_string());
             }
             self.tell("updating", json!({ "size": release.size }));
-            let setup = self.watched(p, || update::download(&release, &data.join("Update"), p))?;
+            let setup = self.watched(p, || update::download(&release, &safe.join("Update"), p))?;
             self.tell("updating", json!({ "ready": true }));
             if setup.run(&p.stop)? {
                 return Ok(update::written(release.version));
@@ -774,7 +869,7 @@ impl App {
             return self.tell("hits", json!({ "id": id, "hint": "That is too long to search for." }));
         }
         let query = match Query::read(text, query::now()) {
-            Ok(query) => query,
+            Ok(query) => query.tagged(&self.tags.lock().unwrap()),
             Err(hint) => return self.tell("hits", json!({ "id": id, "hint": hint })),
         };
         let mut missed = false;
@@ -817,6 +912,7 @@ impl App {
     /// Saves everything a search finds as a table for a spreadsheet.
     fn export(&self, text: &str, order: Order, back: bool) {
         let Ok(query) = Query::read(text, query::now()) else { return };
+        let query = query.tagged(&self.tags.lock().unwrap());
         let Some(file) = rfd::FileDialog::new()
             .set_title("Save this list")
             .set_parent(&Parent(self.window))
@@ -837,7 +933,8 @@ impl App {
             table += &format!("\"{path}\",{},{}\r\n", index.size(i), query::written(index.time(i)));
         }
         drop(held);
-        let text = match std::fs::write(&file, table) {
+        // Not as administrator: somebody could have put a link there.
+        let text = match guard::as_user(|| std::fs::write(&file, table)).flatten() {
             Ok(()) => format!("Saved {total} lines to {}.", file.display()),
             Err(e) => format!("That couldn't be saved. {e}"),
         };
@@ -895,21 +992,26 @@ impl App {
             let twin = |copy: &String| {
                 dupes::find(vec![paths[0].clone(), copy.clone()], p).iter().any(|same| same.paths.len() == 2)
             };
-            if !copies.is_empty() && !copies.iter().any(twin) && !p.stop.load(Relaxed) {
+            let copy = copies.iter().find_map(|c| {
+                // Noted before comparing, so that no later change is missed.
+                let before = stamp(&scan::long(c))?;
+                twin(c).then(|| (c.clone(), before))
+            });
+            if !copies.is_empty() && copy.is_none() && !p.stop.load(Relaxed) {
                 return Err("The other copies have changed or are gone, so this one stays. Look for duplicates again.".into());
             }
             p.bytes.store(0, Relaxed);
             p.files.store(0, Relaxed);
             let was: Vec<Weight> = targets.iter().map(|t| delete::weigh(&t.path, p)).collect();
             let bin = delete::fits_bin(&targets);
-            Ok::<_, String>((targets, was, bin))
+            Ok::<_, String>((targets, was, bin, copy))
         });
         if p.stop.load(Relaxed) {
             return self.tell("spared", json!({}));
         }
         match checked {
             Err(problem) => tell(json!({ "problem": problem })),
-            Ok((targets, was, bin)) => {
+            Ok((targets, was, bin, copy)) => {
                 let list = |of: fn(&Target) -> &String| {
                     let mut all: Vec<&String> = targets.iter().map(of).filter(|t| !t.is_empty()).collect();
                     all.dedup();
@@ -924,17 +1026,16 @@ impl App {
                     "how": list(|t| &t.how),
                     "bin": bin,
                 }));
-                *self.doomed.lock().unwrap() = Some(Doomed { targets, was, copies });
+                *self.doomed.lock().unwrap() = Some(Doomed { targets, was, copy });
             }
         }
     }
 
     fn delete(&self, bin: bool, p: &Progress) {
         // Taken, so it can't be done twice.
-        let Some(Doomed { targets, was, copies }) = self.doomed.lock().unwrap().take() else { return };
-        let length = |path: &std::path::Path| std::fs::metadata(path).map(|m| m.len()).ok();
-        if !copies.is_empty() && !copies.iter().any(|c| length(&scan::long(c)) == length(&targets[0].path)) {
-            let text = "The other copies are gone, so this one stays.";
+        let Some(Doomed { targets, was, copy }) = self.doomed.lock().unwrap().take() else { return };
+        if copy.is_some_and(|(path, then)| stamp(&scan::long(&path)) != Some(then)) {
+            let text = "The other copy has changed or is gone, so this one stays.";
             self.tell("spared", json!({}));
             return self.tell("message", json!({ "text": text }));
         }
@@ -943,6 +1044,15 @@ impl App {
             false => delete::for_good(&targets, p),
         });
         let now: Vec<Weight> = targets.iter().map(|t| delete::weigh(&t.path, &Progress::default())).collect();
+        // From the bin it can still come back, tags and all.
+        if !bin {
+            let tags = self.tags(|tags| {
+                for (target, _) in targets.iter().zip(&now).filter(|(_, n)| n.node.is_none()) {
+                    tags.forget(&target.asked);
+                }
+            });
+            self.tell("tags", json!({ "tags": tags }));
+        }
         let sum = |all: &[Weight], of: fn(&Weight) -> u64| all.iter().map(of).sum::<u64>();
         let mut told = json!({
             "bin": bin,
@@ -1113,6 +1223,13 @@ impl Found {
     }
 }
 
+/// A name can have marks in it that make Windows show it back to front, so that
+/// `photo\u{202E}gpj.exe` looks like a picture. This shows where they are.
+fn honest(text: String) -> String {
+    let marks = |c: char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if text.contains(marks) { text.replace(marks, "\u{FFFD}") } else { text }
+}
+
 fn follow<'a>(root: &'a Node, node: &[usize]) -> Option<&'a Node> {
     node.iter().try_fold(root, |at, i| at.kids.get(*i))
 }
@@ -1166,6 +1283,7 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/search.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/search.js")),
         "/delete.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/delete.js")),
         "/update.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/update.js")),
+        "/tags.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/tags.js")),
         "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
@@ -1206,9 +1324,34 @@ fn complain(text: &str) {
         .show();
 }
 
+/// Started by the uninstaller, as administrator: takes away everything that
+/// Stowaway kept about this PC. The person's own folder is seen to with only
+/// their rights, because they could have put a link there.
+fn remove_data(data: Option<PathBuf>) {
+    for _ in 0..20 {
+        let gone = |folder: &PathBuf| std::fs::symlink_metadata(folder).is_err();
+        let mine = data.as_ref().is_none_or(|data| {
+            let _ = guard::as_user(|| std::fs::remove_dir_all(data).or_else(|_| std::fs::remove_dir(data)));
+            gone(data)
+        });
+        let safe = !guard::elevated() || guard::forget_private();
+        if mine && safe {
+            return;
+        }
+        // The window's browser takes a moment to let go of its files.
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn main() {
-    let admin = system::is_admin();
-    if admin {
+    // Not from the folder this was started in, which could be anybody's.
+    unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(scan::wide("").as_ptr()) };
+    let data = guard::known(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).map(|p| PathBuf::from(p).join("Stowaway"));
+    if std::env::args_os().any(|a| a == "--remove-data") {
+        return remove_data(data);
+    }
+    let admin = guard::elevated();
+    let safe = if admin {
         // These could make the window load something else with these rights.
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().to_uppercase().starts_with("WEBVIEW2_") {
@@ -1216,11 +1359,32 @@ fn main() {
                 unsafe { std::env::remove_var(name) };
             }
         }
+        let Some(browser) = system::shared_browser() else {
+            return complain("Running as administrator needs the Microsoft Edge WebView2 Runtime installed for everybody who uses this PC.");
+        };
+        unsafe { std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser) };
+        match guard::private() {
+            Ok(folder) => Some(folder),
+            Err(e) => {
+                return complain(&format!(
+                    "Stowaway couldn't make a folder that only administrators can change, so it didn't start as one. \
+                     Look at what is in C:\\ProgramData\\Stowaway.\n\n{e}"
+                ));
+            }
+        }
+    } else {
+        data.clone()
+    };
+    if admin && let Some(data) = &data {
+        // Where earlier versions kept what now is in the safe place.
+        let _ = guard::as_user(|| {
+            let _ = std::fs::remove_dir_all(data.join("Administrator"));
+            history::forget(&data.join("Sizes"), " admin");
+        });
     }
-    let data = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Stowaway"));
     let settings: Settings = data
         .as_ref()
-        .and_then(|d| std::fs::read(d.join("settings.json")).ok())
+        .and_then(|d| guard::read(&d.join("settings.json"), 64 << 10))
         .and_then(|text| serde_json::from_slice(&text).ok())
         .unwrap_or_default();
     // Tried once only: on some PCs asking doesn't change anything.
@@ -1231,8 +1395,8 @@ fn main() {
 
     let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
 
-    if let Some(data) = &data {
-        update::tidy(&data.join("Update"));
+    if let Some(safe) = &safe {
+        update::tidy(&safe.join("Update"));
     }
 
     let events = EventLoopBuilder::<Tell>::with_user_event().build();
@@ -1264,13 +1428,14 @@ fn main() {
         same: Mutex::default(),
         doomed: Mutex::default(),
         changes: Mutex::default(),
+        tags: Mutex::default(),
         admin,
         remember: AtomicBool::new(settings.remember),
-        data: data.clone(),
+        data,
+        safe: safe.clone(),
     });
 
-    // The two kinds of window can't share one browser folder.
-    let mut context = WebContext::new(data.map(|d| if admin { d.join("Administrator") } else { d }));
+    let mut context = WebContext::new(safe);
     let known = json!({ "settings": settings, "admin": admin, "version": env!("CARGO_PKG_VERSION") });
     let ears = app.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context)
@@ -1341,4 +1506,90 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_page_can_name_things_to_tag() {
+        for text in [
+            r#"{"ask":"tag","what":{"item":[3,null]},"tag":"Keep","on":true}"#,
+            r#"{"ask":"tag","what":{"item":[3,1]},"tag":"Keep","on":false}"#,
+            r#"{"ask":"tag","what":{"node":[0,4,2]},"tag":"a","on":true}"#,
+            r#"{"ask":"tag","what":{"hits":[[1,20],[2,7]]},"tag":"a","on":true}"#,
+            r#"{"ask":"tag","what":{"same":[0,1]},"tag":"a","on":true}"#,
+            r#"{"ask":"tags"}"#,
+        ] {
+            assert!(serde_json::from_str::<Ask>(text).is_ok(), "{text}");
+        }
+        // Never by path.
+        assert!(serde_json::from_str::<Ask>(r#"{"ask":"tag","what":{"path":"C:\\a"},"tag":"a","on":true}"#).is_err());
+    }
+
+    #[test]
+    fn a_name_cannot_pretend_to_be_another() {
+        assert_eq!(honest("photo\u{202E}gpj.exe".into()), "photo\u{FFFD}gpj.exe");
+        assert_eq!(honest("שלום é 日本.txt".into()), "שלום é 日本.txt");
+    }
+
+    /// cargo test --release where_the_time_goes -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn where_the_time_goes() {
+        let folder = std::env::temp_dir().join("stowaway-time-test");
+        for letter in ["C:", "A:"] {
+            let Some(_) = scan::drive(letter) else { continue };
+            let p = Progress::default();
+            for round in ["first", "again", "once more"] {
+                let all = Instant::now();
+                let mut last = Instant::now();
+                let mut step = |what: &str| {
+                    if round != "again" {
+                        println!("{letter} {round}: {what} {:.0?}", last.elapsed());
+                    }
+                    last = Instant::now();
+                };
+                let mut memory = memory::Memory::of(&folder, letter).unwrap();
+                if memory.recall(&p).is_none() {
+                    scan::scan(letter, &p);
+                }
+                step("read");
+                let mut index = std::mem::take(&mut *p.index.lock().unwrap());
+                let root = index.tree();
+                step("tree");
+                let types = index.types();
+                step("types");
+                memory.keep(&index, &p);
+                step("keep");
+                index.finish();
+                step("finish");
+                history::compare(&folder.join("Sizes"), "X", letter, &root, query::now());
+                step("compare");
+                let mut found = Found { base: letter.into(), root, items: vec![], small: 0, types };
+                found.explain();
+                step("explain");
+                let told = found.told().to_string();
+                step("told");
+                let _ = kids(&found.root).to_string();
+                let _ = map(&found.root, 0, found.root.size / 4000, 0).to_string();
+                step("map");
+                drop(found);
+                step("clear the tree");
+                println!("{letter} {round}: ALL {:.0?}, {} letters\n", all.elapsed(), told.len());
+                if round == "once more" {
+                    for text in ["a", "setup", "*.dll size:>1mb", "old:6m video:", "path:downloads", ""] {
+                        let start = Instant::now();
+                        let query = Query::read(text, query::now()).unwrap();
+                        let (_, total, _) = App::matching(&[&index], &query, serde_json::from_str("\"size\"").unwrap(), true, 400);
+                        println!("{letter} search {text:?}: {total} in {:.1?}", start.elapsed());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

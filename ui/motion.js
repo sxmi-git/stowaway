@@ -6,21 +6,26 @@
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const calm = () => settings.motion === "off" || (settings.motion !== "on" && reduced.matches);
 
-// A weight on a spring, as a CSS easing. Lower `firm` swings further past.
-const springy = (firm) => {
-  const swing = Math.sqrt(1 - firm * firm);
-  const points = Array.from({ length: 33 }, (_, i) => {
-    const t = (i / 32) * (5 / firm);
-    const at = 1 - Math.exp(-firm * t) * (Math.cos(swing * t) + (firm / swing) * Math.sin(swing * t));
-    return (i === 32 ? 1 : at).toFixed(4);
-  });
-  return `linear(${points.join()})`;
-};
-const SETTLE = springy(0.82);
-const EASE = "cubic-bezier(.2,.75,.2,1)";
+// One set of speeds and curves for everything, here and as variables in
+// style.css. Nothing swings past where it is going.
+const QUICK = 130; // answers to the pointer, and whatever goes away
+const SOON = 220; // something appears
+const LONG = 340; // something travels
+const REST = "cubic-bezier(.22, 1, .36, 1)"; // comes in and settles
+const TRAVEL = "cubic-bezier(.4, 0, .1, 1)"; // sets off gently as well
+const TRAVEL_BACK = "cubic-bezier(.9, 0, .6, 1)"; // feels the same when played backwards
+const eased = (t) => 1 - (1 - t) ** 4;
 
-const move = (node, frames, duration = 260, more = {}) =>
-  calm() || !node ? null : node.animate(frames, { duration, easing: EASE, ...more });
+const move = (node, frames, duration = SOON, more = {}) =>
+  calm() || !node ? null : node.animate(frames, { duration, easing: REST, ...more });
+const appear = (node, more) => move(node, [{ opacity: 0 }, { opacity: 1 }], SOON, { easing: "ease-out", ...more });
+
+// Lets something go before it is taken away.
+function part(node, frames, duration, gone) {
+  const last = move(node, frames, duration, { easing: TRAVEL, fill: "forwards" });
+  if (!last) return gone();
+  last.onfinish = last.oncancel = gone;
+}
 
 // Calls step(0 to 1) once a frame until time is up or the thing is gone.
 function tween(node, duration, step) {
@@ -30,7 +35,7 @@ function tween(node, duration, step) {
     if (!node.isConnected) return;
     start ||= now;
     const t = Math.min(1, (now - start) / duration);
-    step(1 - (1 - t) ** 3);
+    step(eased(t));
     if (t < 1) requestAnimationFrame(frame);
   };
   step(0);
@@ -80,14 +85,14 @@ function glide(list, view, name, change) {
     if (Math.abs(by) > 0.5 && (seen(top, height) || seen(top + by, height))) moves.push([row, by]);
   }
   for (const [row, by] of moves) {
-    move(row, [{ transform: `translateY(${by}px)` }, { transform: "none" }], 340, { easing: SETTLE, id: "glide" });
+    move(row, [{ transform: `translateY(${by}px)` }, { transform: "none" }], LONG, { easing: TRAVEL, id: "glide" });
   }
   return fresh;
 }
 
 // The page that was just opened comes in from the side its button is on.
 function arrive(way) {
-  move(main, [{ opacity: 0, transform: `translateY(${way * 22}px)` }, { opacity: 1, transform: "none" }], 300);
+  move(main, [{ opacity: 0, transform: `translateY(${way * 8}px)` }, { opacity: 1, transform: "none" }], SOON);
 }
 
 // Slides the marker in the menu to the page that is open.

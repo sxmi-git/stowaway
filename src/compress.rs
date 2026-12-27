@@ -4,17 +4,20 @@
 //! opens them as before. A file that a program later writes to goes back to
 //! its full size by itself.
 
+use crate::guard;
 use crate::scan::{Progress, long, on_disk, volume};
+use crate::delete::within;
 use rayon::prelude::*;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows_sys::Win32::Storage::Compression::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::UI::Shell::*;
 
 const FSCTL_SET_EXTERNAL_BACKING: u32 = 0x0009_030C;
 const FSCTL_DELETE_EXTERNAL_BACKING: u32 = 0x0009_0314;
@@ -67,7 +70,8 @@ pub fn allowed(folder: &str) -> Result<PathBuf, String> {
         return Err("Choose a folder on a drive in this PC.".into());
     }
     let parts: Vec<&str> = text.split('\\').skip(1).collect();
-    let is = |place: &str| std::env::var(place).is_ok_and(|v| v.to_lowercase() == text);
+    let at = |folder| guard::known(&folder).unwrap_or_default().to_lowercase();
+    let (users, home) = (at(FOLDERID_UserProfiles), at(FOLDERID_Profile));
     let Some(top) = parts.first() else {
         return Err("Choose a folder, not a whole drive.".into());
     };
@@ -84,12 +88,18 @@ pub fn allowed(folder: &str) -> Result<PathBuf, String> {
     }
     if (parts.len() == 1
         && ["users", "program files", "program files (x86)", "programdata"].contains(top))
-        || ["USERPROFILE", "LOCALAPPDATA", "APPDATA"].iter().any(|p| is(p))
+        || [FOLDERID_Profile, FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_ProgramData]
+            .into_iter()
+            .any(|folder| at(folder) == text)
         || (parts.last() == Some(&"appdata"))
         // Everything somebody else on this PC has.
         || (parts.len() == 2 && parts[0] == "users")
     {
         return Err("That is too much at once. Choose a folder inside it.".into());
+    }
+    let public = at(FOLDERID_Public);
+    if within(text, &users) && !within(text, &home) && !within(text, &public) {
+        return Err("This belongs to somebody else who uses this PC.".into());
     }
     Ok(real)
 }
@@ -272,14 +282,12 @@ fn change(files: Vec<File>, p: &Progress, wanted: fn(&File) -> bool, shrink: boo
     }
 }
 
-/// Ok(false) means there was nothing to gain.
+/// Ok(false) means there was nothing to gain. `path` starts with `\\?\` and has
+/// no links in it.
 pub fn convert(path: &Path, shrink: bool) -> std::io::Result<bool> {
-    let file = fs::OpenOptions::new()
-        .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-        // If the file was swapped for a link since it was listed, stay put.
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    // Something may have been swapped for a link since it was listed.
+    let access = FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES;
+    let file = guard::open_shared(path, access, FILE_SHARE_READ | FILE_SHARE_DELETE)?;
     let (code, input, length) = if shrink {
         (FSCTL_SET_EXTERNAL_BACKING, XPRESS8K.as_ptr() as *const _, size_of_val(&XPRESS8K) as u32)
     } else {
@@ -311,6 +319,7 @@ pub fn convert(path: &Path, shrink: bool) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn shrinks_and_puts_back_without_changing_a_byte() {

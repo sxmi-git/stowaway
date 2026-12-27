@@ -2,11 +2,12 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
-  window.known = { settings: {}, admin: false, version: "0.2.0" };
+  window.known = { settings: {}, admin: false, version: "0.3.0" };
   const GB = 2 ** 30, MB = 2 ** 20;
+  const FILES = 1076; // in every GB, so that all counts add up
   let moving;
   const item = (name, verdict, gb, path, what, if_deleted, how = "", more = {}) =>
-    ({ name, verdict, size: gb * GB, files: Math.round(gb * 900), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", delete: verdict === "safe" || verdict === "unknown", ...more });
+    ({ name, verdict, size: gb * GB, files: Math.round(gb * FILES), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", delete: verdict === "safe" || verdict === "unknown", ...more });
   const items = [
     item("Baldur's Gate 3", "yours", 146, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Baldurs Gate 3", "A game installed through Steam.", "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder.", "In Steam, right-click the game, then Manage > Uninstall."),
     item("Videos", "yours", 61.2, "C:\\Users\\sam\\Videos", "Your videos. Screen and game recordings usually land here.", "This may be the only copy.", "Old recordings are often the largest. Moving them to another drive frees the same space."),
@@ -29,13 +30,31 @@
   const file = (name, gb) => ({ name, size: gb * GB, files: 1, file: true, kids: [] });
   const dir = (name, ...kids) => {
     kids.sort((a, b) => b.size - a.size);
-    return { name, size: kids.reduce((s, k) => s + k.size, 0) + 40 * MB, files: kids.reduce((s, k) => s + k.files, 0) + 310, file: false, kids };
+    const size = kids.reduce((s, k) => s + k.size, 0) + 40 * MB;
+    return { name, size, files: Math.round(size / GB * FILES), file: false, kids };
   };
-  const many = (n, start, type) => Array.from({ length: n }, (_, i) => file(`${start} ${i + 1}.${type}`, 9 / (i + 1.5)));
+  // So many files that take up so much together, each smaller than the last.
+  const many = (n, start, type, gb) => {
+    const parts = Array.from({ length: n }, (_, i) => 1 / (i + 1.5));
+    const all = parts.reduce((s, p) => s + p, 0);
+    return parts.map((p, i) => file(`${start} ${i + 1}.${type}`, gb * p / all));
+  };
   const root = dir("",
-    dir("Program Files (x86)", dir("Steam", dir("steamapps", dir("common", dir("Baldurs Gate 3", dir("Data", ...many(24, "Textures", "pak")), dir("bin", file("bg3.exe", 0.3), file("engine.dll", 0.2))))))),
-    dir("Users", dir("sam", dir("Videos", ...many(14, "Recording", "mp4")), dir("Apple", dir("MobileSync", ...many(8, "Backup", "zip"))), dir("Capture", ...many(6, "Take", "wav")), dir("Downloads", ...many(4, "setup", "exe")), dir("Pictures", ...many(9, "IMG", "jpg")))),
-    dir("Windows", dir("System32", ...many(5, "driver", "dll")), dir("WinSxS", ...many(4, "part", "cab"))),
+    dir("Program Files (x86)", dir("Steam", dir("steamapps", dir("common", dir("Baldurs Gate 3", dir("Data", ...many(24, "Textures", "pak", 145)), dir("bin", file("bg3.exe", 0.5), file("engine.dll", 0.3))))))),
+    dir("Program Files", ...many(6, "library", "dll", 7.6)),
+    dir("Users", dir("sam",
+      dir("Videos", ...many(14, "Recording", "mp4", 61.16)),
+      dir("Apple", dir("MobileSync", dir("Backup", ...many(8, "Backup", "zip", 38.32)))),
+      dir("Capture", ...many(6, "Take", "wav", 17.76)),
+      dir("Downloads", ...many(8, "setup", "exe", 9.56)),
+      dir("Pictures", ...many(9, "Panorama", "tif", 5.6)),
+      dir("AppData",
+        dir("Local", dir("NVIDIA", dir("DXCache", ...many(12, "shaders", "bin", 11.2))), dir("Temp", ...many(7, "part", "tmp", 8.1))),
+        dir("Roaming", dir("discord", dir("Cache", ...many(3, "data", "bin", 0.8))))))),
+    dir("Windows",
+      dir("System32", ...many(9, "driver", "dll", 14)), dir("WinSxS", ...many(5, "part", "cab", 9.8)),
+      dir("Installer", ...many(6, "setup", "msi", 7.3)), dir("SoftwareDistribution", dir("Download", ...many(4, "update", "cab", 4.8)))),
+    dir("$Recycle.Bin", ...many(3, "old", "zip", 3)),
     file("pagefile.sys", 14), file("hiberfil.sys", 12.7));
   const at = (node) => node.reduce((n, i) => n.kids[i], root);
   const map = (n, i) => [i, n.name, n.size, n.file, n.kids.map(map)];
@@ -55,12 +74,17 @@
     list(k, `${place}\\${k.name}`);
   });
   list(root, "C:");
-  const groups = [["IMG 4.jpg", 0.021, ["Pictures", "Downloads\\phone"]], ["Recording 3.mp4", 3.1, ["Videos", "Desktop\\to edit"]], ["setup 1.exe", 0.9, ["Downloads", "Downloads\\old", "Desktop"]]]
-    .map(([name, gb, places]) => ({ size: gb * GB, paths: places.map((p) => `C:\\Users\\sam\\${p}\\${name}`) }))
+  const sizeOf = (name) => everything.find((h) => h.name === name).size;
+  const groups = [["Panorama 4.tif", ["Pictures", "Downloads\\phone"]], ["Recording 6.mp4", ["Videos", "Desktop\\to edit"]], ["setup 3.exe", ["Downloads", "Downloads\\old", "Desktop"]]]
+    .map(([name, places]) => ({ size: sizeOf(name), paths: places.map((p) => `C:\\Users\\sam\\${p}\\${name}`) }))
     .sort((a, b) => b.size * b.paths.length - a.size * a.paths.length);
-  const types = [["pak", 146, 812], ["mp4", 61, 96], ["dll", 21, 30211], ["sys", 27, 940], ["exe", 12, 2210], ["", 3, 40122]]
+  const types = [["pak", 145, 812], ["mp4", 61.1, 96], ["zip", 41.3, 214], ["sys", 27.2, 940], ["dll", 21.9, 30211], ["wav", 17.7, 58], ["cab", 14.6, 1630], ["bin", 12, 8044], ["exe", 10, 2210], ["", 3, 40122]]
     .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
   const found = () => ({ base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted: items.reduce((s, i) => s + i.size, 0) + 14 * GB, files: 402118, types });
+  const tags = {
+    "c:\\users\\sam\\capture": ["Band practice"], "c:\\users\\sam\\videos": ["Check later"],
+    "c:\\users\\sam\\downloads": ["Can go"], "c:\\users\\sam\\pictures": ["Keep"],
+  };
   // What is being asked about: its paths, its size, and what to do when it goes.
   let doomed = null;
   const doom = (paths, bytes, gone, more = {}) => {
@@ -68,7 +92,7 @@
     if (/^C:\\(Windows|pagefile|hiberfil|Users\\sam$|Users$|Program Files \(x86\)$)/.test(paths[0])) {
       return tell("doomed", { ...what, problem: "This belongs to Windows, so it is off limits. Deleting it can stop the PC starting." });
     }
-    doomed = { bytes, gone, files: Math.max(1, Math.round(bytes / GB * 900)) };
+    doomed = { bytes, gone, files: Math.max(1, Math.round(bytes / GB * FILES)) };
     tell("doomed", { ...what, ...more });
     tell("doomed", { ...what, files: doomed.files, bytes, contents: false, notes: [], how: [], bin: bytes < 40 * GB, ...more }, 90);
   };
@@ -109,7 +133,7 @@
     // Add ?new to the address to see what a newer version looks like.
     check({ now }) {
       const out = location.search === "?new";
-      if (out || now) tell("update", { version: out ? "2.0.0" : null, notes: out ? "## New\n- Scans network drives\n- Fixes the map on two screens" : "", size: 3 * 1048576, asked: now }, now ? 500 : 50);
+      if (out || now) tell("update", { version: out ? "0.4.0" : null, notes: out ? "## New\n- Scans network drives\n- Fixes the map on two screens" : "", size: 3 * 1048576, asked: now }, now ? 500 : 50);
     },
     update() {
       tell("updating", { size: 3 * 1048576 }, 300);
@@ -117,13 +141,30 @@
       tell("updating", { ready: true }, 1300);
       tell("updated", { problem: "The update wasn't installed. Stowaway carries on as it was." }, 3000);
     },
+    tags() { tell("tags", { tags }); },
+    tag({ what, tag, on }) {
+      const [kind, value] = Object.entries(what)[0];
+      const paths = {
+        item: ([i, n]) => (n == null ? items[i].paths : [items[i].paths[n]]),
+        node: (node) => [["C:", ...node.map((_, i) => at(node.slice(0, i + 1)).name)].join("\\")],
+        hits: (list) => everything.filter((h) => list.some((a) => String(a) === String(h.at))).map((h) => `${h.place}\\${h.name}`),
+        same: ([g, n]) => [groups[g].paths[n]],
+      }[kind](value);
+      for (const path of paths.map((p) => p.toLowerCase())) {
+        const rest = (tags[path] ?? []).filter((t) => t.toLowerCase() !== tag.toLowerCase());
+        tags[path] = on ? [...rest, tag] : rest;
+        if (!tags[path].length) delete tags[path];
+      }
+      tell("tags", { tags }, 5);
+    },
     room() { tell("room", { bytes: 41 * 1048576 }); },
     save({ remember }) { if (!remember) tell("room", { bytes: 0 }); },
     index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },
     // Only plain words and video: work here; the real thing is in src/query.rs.
     search({ id, text, order, back }) {
       const words = text.toLowerCase().split(/\s+/).filter((w) => w && !w.includes(":"));
-      const hits = everything.filter((h) => words.every((w) => h.name.toLowerCase().includes(w)) && (words.length || !h.folder) && (!text.includes("video:") || h.name.endsWith("mp4")));
+      const hits = everything.filter((h) => words.every((w) => h.name.toLowerCase().includes(w)) && (words.length || text.includes("tag:") || !h.folder) && (!text.includes("video:") || h.name.endsWith("mp4"))
+        && (!text.includes("tag:") || tags[`${h.place}\\${h.name}`.toLowerCase()]));
       const key = { name: (h) => h.name.toLowerCase(), size: (h) => h.size, date: (h) => h.time }[order];
       hits.sort((a, b) => (key(a) < key(b) ? -1 : 1) * (back ? -1 : 1));
       tell("hits", { id, hits, total: hits.length, bytes: hits.reduce((s, h) => s + (h.folder ? 0 : h.size), 0), bases: ["C:"], missed: false }, 5);

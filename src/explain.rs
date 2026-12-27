@@ -6,6 +6,7 @@
 use crate::scan::Node;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use windows_sys::Win32::UI::Shell::*;
 
 include!(concat!(env!("OUT_DIR"), "/explanations.rs"));
 
@@ -98,15 +99,16 @@ pub struct Places(Vec<(&'static str, String)>);
 
 impl Places {
     pub fn of_this_pc(drive: &str) -> Self {
-        let var = |key: &str| std::env::var(key).unwrap_or_default();
+        // From Windows itself, because anybody can change an environment variable.
+        let at = |folder| crate::guard::known(&folder).unwrap_or_default();
         Self(vec![
-            ("{local}", var("LOCALAPPDATA")),
-            ("{roaming}", var("APPDATA")),
-            ("{home}", var("USERPROFILE")),
-            ("{programdata}", var("ProgramData")),
-            ("{programs86}", var("ProgramFiles(x86)")),
-            ("{programs}", var("ProgramFiles")),
-            ("{windows}", var("SystemRoot")),
+            ("{local}", at(FOLDERID_LocalAppData)),
+            ("{roaming}", at(FOLDERID_RoamingAppData)),
+            ("{home}", at(FOLDERID_Profile)),
+            ("{programdata}", at(FOLDERID_ProgramData)),
+            ("{programs86}", at(FOLDERID_ProgramFilesX86)),
+            ("{programs}", at(FOLDERID_ProgramFiles)),
+            ("{windows}", crate::system::windows_folder()),
             ("{drive}", drive.to_string()),
         ])
     }
@@ -261,22 +263,27 @@ impl Rule {
 
     fn matches(&self, path: &[String], is_file: bool) -> bool {
         if self.anywhere {
-            // Programs keep folders such as node_modules inside themselves.
-            // Those belong to the program, so "**" stays out of there.
-            const PROGRAM_PLACES: [&str; 5] =
-                ["windows", "program files", "program files (x86)", "programdata", "appdata"];
-            !is_file
-                && path.len() >= self.parts.len()
-                && !path.iter().any(|p| p.starts_with('.') || PROGRAM_PLACES.contains(&p.as_str()))
-                && self.fits(&path[path.len() - self.parts.len()..])
+            !is_file && !path.iter().any(|name| of_a_program(name)) && self.ends(path)
         } else {
             path.len() == self.parts.len() && self.fits(path)
         }
     }
 
+    /// Whether the last folders of the path are what this is about.
+    fn ends(&self, path: &[String]) -> bool {
+        path.len() >= self.parts.len() && self.fits(&path[path.len() - self.parts.len()..])
+    }
+
     fn fits(&self, path: &[String]) -> bool {
         self.parts.iter().zip(path).all(|(pattern, name)| glob(pattern, name))
     }
+}
+
+/// Programs keep folders such as node_modules inside themselves. Those belong
+/// to the program, so "**" stays out of there.
+fn of_a_program(name: &str) -> bool {
+    const PLACES: [&str; 5] = ["windows", "program files", "program files (x86)", "programdata", "appdata"];
+    name.starts_with('.') || PLACES.contains(&name)
 }
 
 struct Sorter<'a> {
@@ -296,6 +303,8 @@ struct Sorter<'a> {
     /// Sizes of an item's paths, to put the largest first.
     path_sizes: Vec<Vec<(u64, String)>>,
     containers: Vec<Vec<String>>,
+    /// From this many folders deep on, nobody asks what is in the rest.
+    deep: usize,
 }
 
 /// What is left of a folder once the explained parts are taken out.
@@ -308,74 +317,133 @@ struct Rest<'a> {
 
 /// `base` is what was scanned: a drive such as `C:` or a folder on it.
 pub fn sort(root: &Node, base: &str, places: &Places, explanations: &[Explanation]) -> Report {
-    let base = base.trim_end_matches('\\');
-    let (drive, below) = base.split_at(base.find('\\').unwrap_or(base.len()));
-    let mut real: Vec<String> =
-        below.split('\\').filter(|s| !s.is_empty()).map(String::from).collect();
-    let mut path = split(below);
-    let rules = rules(explanations, places, drive);
-
-    // Folders that only hold other folders: name what is inside them instead.
-    let mut containers: Vec<_> = ["{drive}", "{drive}/Users", "{home}", "{home}/AppData", "{local}",
-        "{home}/AppData/LocalLow", "{roaming}", "{programdata}", "{local}/Microsoft",
-        "{programdata}/Microsoft"]
-        .iter()
-        .filter_map(|p| places.resolve(p, drive))
-        .collect();
-    containers.push(path.clone());
-
-    let around = (1..=path.len()).rev().find_map(|n| {
-        rules.iter().find(|r| r.matches(&path[..n], false)).map(|r| r.explanation)
-    });
-
-    let mut sorter = Sorter {
-        explanations,
-        rules,
-        drive,
-        small: small(root.size),
-        total: root.size,
-        depth: path.len(),
-        around,
-        places,
-        items: vec![],
-        totals: HashMap::new(),
-        path_sizes: vec![],
-        containers,
-    };
-    let rest = sorter.explain(root, &mut path, &mut real);
-    sorter.name_the_rest(&rest, &mut real);
-
-    let Sorter { mut items, path_sizes, .. } = sorter;
-    for (item, mut paths) in items.iter_mut().zip(path_sizes) {
-        paths.sort_by_key(|p| std::cmp::Reverse(p.0));
-        item.paths = paths.into_iter().map(|p| p.1).collect();
-    }
-    let limit = small(root.size);
-    items.retain(|i| i.size >= limit);
-    items.sort_by_key(|i| std::cmp::Reverse(i.size));
-    let shown: u64 = items.iter().map(|i| i.size).sum();
-    Report { small_size: root.size - shown, counted: root.size, items }
+    Sorter::new(root, base, places, explanations).report(root, base)
 }
 
-impl Sorter<'_> {
-    fn explain<'n>(&mut self, node: &'n Node, path: &mut Vec<String>, real: &mut Vec<String>) -> Rest<'n> {
+/// The drive and the folders below it.
+fn parts(base: &str) -> (&str, &str) {
+    let base = base.trim_end_matches('\\');
+    base.split_at(base.find('\\').unwrap_or(base.len()))
+}
+
+impl<'a> Sorter<'a> {
+    fn new(root: &Node, base: &'a str, places: &'a Places, explanations: &'a [Explanation]) -> Self {
+        let (drive, below) = parts(base);
+        let path = split(below);
+        let rules = rules(explanations, places, drive);
+
+        // Folders that only hold other folders: name what is inside them instead.
+        let mut containers: Vec<_> = ["{drive}", "{drive}/Users", "{home}", "{home}/AppData", "{local}",
+            "{home}/AppData/LocalLow", "{roaming}", "{programdata}", "{local}/Microsoft",
+            "{programdata}/Microsoft"]
+            .iter()
+            .filter_map(|p| places.resolve(p, drive))
+            .collect();
+        containers.push(path.clone());
+
+        let around = (1..=path.len()).rev().find_map(|n| {
+            rules.iter().find(|r| r.matches(&path[..n], false)).map(|r| r.explanation)
+        });
+
+        let deep = containers.iter().map(Vec::len).max().unwrap_or(0) + 2;
+        Self {
+            deep,
+            explanations,
+            rules,
+            drive,
+            small: small(root.size),
+            total: root.size,
+            depth: path.len(),
+            around,
+            places,
+            items: vec![],
+            totals: HashMap::new(),
+            path_sizes: vec![],
+            containers,
+        }
+    }
+
+    fn report(mut self, root: &Node, base: &str) -> Report {
+        let below = parts(base).1;
+        let mut path = split(below);
+        let mut real: Vec<&str> = below.split('\\').filter(|s| !s.is_empty()).collect();
+        // Those that can still fit something in here, going by the start.
+        let near: Vec<usize> = (0..self.rules.len())
+            .filter(|r| {
+                let rule = &self.rules[*r];
+                !rule.anywhere && rule.parts.len() > path.len() && rule.fits(&path)
+            })
+            .collect();
+        let closed = path.iter().any(|name| of_a_program(name));
+        let rest = self.explain(root, &mut path, &mut real, &near, closed);
+        self.name_the_rest(&rest, &mut real);
+
+        let Sorter { mut items, path_sizes, .. } = self;
+        for (item, mut paths) in items.iter_mut().zip(path_sizes) {
+            paths.sort_by_key(|p| std::cmp::Reverse(p.0));
+            item.paths = paths.into_iter().map(|p| p.1).collect();
+        }
+        let limit = small(root.size);
+        items.retain(|i| i.size >= limit);
+        items.sort_by_key(|i| std::cmp::Reverse(i.size));
+        let shown: u64 = items.iter().map(|i| i.size).sum();
+        Report { small_size: root.size - shown, counted: root.size, items }
+    }
+
+    /// `near` are the rules that fit the path so far and go on from here.
+    /// `closed` means that no rule for just anywhere counts here.
+    fn explain<'n>(
+        &mut self,
+        node: &'n Node,
+        path: &mut Vec<String>,
+        real: &mut Vec<&'n str>,
+        near: &[usize],
+        closed: bool,
+    ) -> Rest<'n> {
         let mut rest = Rest { node, size: node.size, files: node.files, kids: vec![] };
+        let keep = path.len() < self.deep;
+        let mut nearer = vec![];
         for kid in node.kids.iter().filter(|k| !k.gone) {
-            path.push(kid.name.to_lowercase());
-            real.push(kid.name.clone());
-            let left = self.explain(kid, path, real);
-            path.pop();
-            real.pop();
+            nearer.clear();
+            // Most things are files that no rule can be about.
+            let mut left = None;
+            if !near.is_empty() || !(closed || kid.is_file) {
+                let name = kid.name.to_lowercase();
+                let at = path.len();
+                nearer.extend(near.iter().copied().filter(|r| {
+                    self.rules[*r].parts.get(at).is_some_and(|part| glob(part, &name))
+                }));
+                let closed = closed || of_a_program(&name);
+                if !nearer.is_empty() || !(closed || kid.is_file) || (keep && !kid.is_file) {
+                    path.push(name);
+                    real.push(&kid.name);
+                    left = Some(self.explain(kid, path, real, &nearer, closed));
+                    path.pop();
+                    real.pop();
+                }
+            } else if keep && !kid.is_file {
+                path.push(kid.name.to_lowercase());
+                real.push(&kid.name);
+                left = Some(self.explain(kid, path, real, &[], closed));
+                path.pop();
+                real.pop();
+            }
+            let left = left.unwrap_or(Rest { node: kid, size: kid.size, files: kid.files, kids: vec![] });
             rest.size -= kid.size - left.size;
             rest.files -= kid.files - left.files;
-            rest.kids.push(left);
+            if keep {
+                rest.kids.push(left);
+            }
         }
         // What was scanned is never one item: the point is to see inside it.
         if path.len() == self.depth {
             return rest;
         }
-        let found = self.rules.iter().find(|r| r.matches(path, node.is_file)).map(|r| r.explanation);
-        if let Some(i) = found {
+        // They are in order, with those for anywhere last.
+        let exact = near.iter().map(|r| &self.rules[*r]).find(|r| r.parts.len() == path.len());
+        let anywhere = || self.rules.iter().filter(|r| r.anywhere).find(|r| r.ends(path));
+        let found = exact.or_else(|| if closed || node.is_file { None } else { anywhere() });
+        if let Some(i) = found.map(|r| r.explanation) {
             self.add(i, node, &rest, real);
             rest.size = 0;
             rest.files = 0;
@@ -384,7 +452,7 @@ impl Sorter<'_> {
         rest
     }
 
-    fn add(&mut self, i: usize, node: &Node, rest: &Rest, real: &[String]) {
+    fn add(&mut self, i: usize, node: &Node, rest: &Rest, real: &[&str]) {
         let e = &self.explanations[i];
         let at = match self.totals.get(&i) {
             Some(at) if !e.each => *at,
@@ -416,7 +484,7 @@ impl Sorter<'_> {
         self.path_sizes[at].push((rest.size, path));
     }
 
-    fn full(&self, real: &[String]) -> String {
+    fn full(&self, real: &[&str]) -> String {
         format!("{}\\{}", self.drive, real.join("\\"))
     }
 
@@ -434,7 +502,7 @@ impl Sorter<'_> {
             && parts.iter().sum::<u64>() > rest.size / 5 * 4
     }
 
-    fn name_the_rest(&mut self, rest: &Rest, real: &mut Vec<String>) {
+    fn name_the_rest<'n>(&mut self, rest: &Rest<'n>, real: &mut Vec<&'n str>) {
         if rest.size < self.small {
             return;
         }
@@ -443,7 +511,7 @@ impl Sorter<'_> {
         let parent = &lower[..lower.len().saturating_sub(1)];
         if holds(&lower) || (holds(parent) && self.too_large(rest)) {
             for kid in &rest.kids {
-                real.push(kid.node.name.clone());
+                real.push(&kid.node.name);
                 self.name_the_rest(kid, real);
                 real.pop();
             }
@@ -532,6 +600,98 @@ mod tests {
                 assert!(places().resolve(p, "C:").is_some(), "{}: unknown place in {p}", e.name);
             }
         }
+    }
+
+    /// The plain way: every rule is tried on everything.
+    fn by_hand(node: &Node, path: &mut Vec<String>, real: &mut Vec<String>, top: usize, rules: &[Rule], out: &mut Vec<(usize, String, u64)>) -> u64 {
+        let mut left = node.size;
+        for kid in node.kids.iter().filter(|k| !k.gone) {
+            path.push(kid.name.to_lowercase());
+            real.push(kid.name.clone());
+            left -= kid.size - by_hand(kid, path, real, top, rules, out);
+            path.pop();
+            real.pop();
+        }
+        match rules.iter().find(|r| r.matches(path, node.is_file)) {
+            Some(rule) if path.len() > top => {
+                out.push((rule.explanation, real.join("\\"), left));
+                0
+            }
+            _ => left,
+        }
+    }
+
+    fn compare_with_by_hand(root: &Node, base: &str, places: &Places) -> usize {
+        let all = load();
+        let below = parts(base).1;
+        let mut slow = vec![];
+        let mut real: Vec<String> = below.split('\\').filter(|s| !s.is_empty()).map(String::from).collect();
+        let rules = rules(&all, places, parts(base).0);
+        by_hand(root, &mut split(below), &mut real, split(below).len(), &rules, &mut slow);
+
+        // Everything it finds, before the small things are left out.
+        let mut sorter = Sorter::new(root, base, places, &all);
+        sorter.small = u64::MAX;
+        let mut found = vec![];
+        {
+            let mut path = split(below);
+            let mut names: Vec<&str> = below.split('\\').filter(|s| !s.is_empty()).collect();
+            let near: Vec<usize> = (0..sorter.rules.len())
+                .filter(|r| !sorter.rules[*r].anywhere && sorter.rules[*r].parts.len() > path.len() && sorter.rules[*r].fits(&path))
+                .collect();
+            let closed = path.iter().any(|name| of_a_program(name));
+            sorter.explain(root, &mut path, &mut names, &near, closed);
+            for (item, paths) in sorter.items.iter().zip(&sorter.path_sizes) {
+                found.extend(paths.iter().map(|(size, path)| (item.verdict, path[3..].to_string(), *size)));
+            }
+        }
+        let mut slow: Vec<_> = slow.into_iter().map(|(e, path, size)| (all[e].verdict, path, size)).collect();
+        slow.sort_by(|a, b| a.1.cmp(&b.1));
+        found.sort_by(|a, b| a.1.cmp(&b.1));
+        assert!(slow == found, "{} by hand, {} found", slow.len(), found.len());
+
+        // Forgetting what is deep down changes nothing either.
+        let mut whole = Sorter::new(root, base, places, &all);
+        whole.deep = usize::MAX;
+        let (whole, short) = (whole.report(root, base), sort(root, base, places, &all));
+        assert_eq!(serde_json::to_string(&whole.items).unwrap(), serde_json::to_string(&short.items).unwrap());
+        assert_eq!((whole.small_size, whole.counted), (short.small_size, short.counted));
+        found.len()
+    }
+
+    #[test]
+    fn the_quick_way_finds_the_same() {
+        // Every place there is a rule for, with things in it, beside it and
+        // in the wrong kind of place.
+        let mut files = vec![];
+        for e in load() {
+            for pattern in &e.paths {
+                let Some(parts) = places().resolve(pattern, "C:") else { continue };
+                let path = parts.join("/").replace("**/", "").replace("**", "").replace('*', "x1");
+                for around in ["", "Work/", "Work/.hidden/", "Windows/", "Program Files/App/"] {
+                    if around.is_empty() || pattern.starts_with("**") {
+                        files.push(format!("{around}{path}/deep/down/file.bin"));
+                        files.push(format!("{around}{path}/node_modules/a.js"));
+                        files.push(format!("{around}{path} beside/file.bin"));
+                    }
+                }
+            }
+        }
+        let files: Vec<(&str, u64)> = files.iter().enumerate().map(|(i, f)| (f.as_str(), 1 + i as u64 % 40)).collect();
+        let root = tree(&files);
+        assert!(compare_with_by_hand(&root, "C:", &places()) > 200);
+        let users = root.kids.iter().find(|k| k.name.eq_ignore_ascii_case("users")).unwrap();
+        assert!(compare_with_by_hand(users, r"C:\Users", &places()) > 50);
+    }
+
+    /// cargo test --release the_quick_way_on_this_pc -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn the_quick_way_on_this_pc() {
+        let p = crate::scan::Progress::default();
+        crate::scan::scan("C:", &p);
+        let root = p.index.lock().unwrap().tree();
+        println!("{} places are the same", compare_with_by_hand(&root, "C:", &Places::of_this_pc("C:")));
     }
 
     #[test]

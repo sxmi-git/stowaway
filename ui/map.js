@@ -4,15 +4,15 @@
 // A block is [number, name, size, is file, [blocks inside]].
 
 const KINDS = {
-  "Video": ["#a8745f", "mp4 mkv avi mov wmv webm m4v ts bik bk2 usm"],
-  "Pictures": ["#ad9b72", "jpg jpeg png gif webp heic bmp tif tiff psd raw dds svg"],
-  "Sound": ["#9c7f9e", "mp3 flac wav m4a ogg opus aac wma wem bnk fsb"],
-  "Programs": ["#6d8ba6", "exe dll sys msi msix ocx drv node pyd so"],
-  "Archives and disks": ["#7e9c86", "zip 7z rar gz xz cab iso vhd vhdx vmdk wim esd bz2 zst jar"],
-  "Game data": ["#8a92bb", "pak vpk ucas utoc bsa ba2 assets bundle rpf forge big wad gcf unity3d ress"],
-  "Documents": ["#8fa8a8", "pdf doc docx xls xlsx ppt pptx txt csv epub md html"],
+  "Video": ["#c08b77", "mp4 mkv avi mov wmv webm m4v ts bik bk2 usm"],
+  "Pictures": ["#c2af82", "jpg jpeg png gif webp heic bmp tif tiff psd raw dds svg"],
+  "Sound": ["#ae92b2", "mp3 flac wav m4a ogg opus aac wma wem bnk fsb"],
+  "Programs": ["#7f9fbb", "exe dll sys msi msix ocx drv node pyd so"],
+  "Archives and disks": ["#8db298", "zip 7z rar gz xz cab iso vhd vhdx vmdk wim esd bz2 zst jar"],
+  "Game data": ["#9ba4d0", "pak vpk ucas utoc bsa ba2 assets bundle rpf forge big wad gcf unity3d ress"],
+  "Documents": ["#94bcbc", "pdf doc docx xls xlsx ppt pptx txt csv epub md html"],
 };
-const OTHER = "#87949f";
+const OTHER = "#96a4b0";
 const COLOURS = {};
 for (const [colour, list] of Object.values(KINDS)) {
   for (const type of list.split(" ")) COLOURS[type] = colour;
@@ -59,49 +59,102 @@ function squarify(sizes, x, y, w, h) {
   return out;
 }
 
-// Works out where every block goes. Folders come before what is in them.
-function layOut(map, root, width, height) {
+// Works out where every block goes. Folders come before what is in them. When
+// all of a folder is one other folder they share a title, as in "a \ b", so
+// that a long way down doesn't use up the room.
+function layOut(map, root, base, width, height) {
+  const TITLE = 19;
   const boxes = [];
-  const place = (block, node, x, y, w, h) => {
+  const place = (block, node, path, x, y, w, h, joined) => {
     const [, name, size, file, inside] = block;
-    const box = { name, size, file, node, x, y, w, h, title: 0 };
+    const box = { name, size, file, node, path, x, y, w, h, title: null, joined, deep: node.length - root.length };
     boxes.push(box);
-    if (!inside.length || w < 6 || h < 6) return;
-    const inner = node.length > root.length;
-    const title = inner && w > 60 && h > 40 ? 16 : 0;
-    box.title = title;
-    const pad = inner ? 2 : 0;
+    if (!inside.length || w < 8 || h < 8) return;
+    const inner = node.length > root.length && !joined;
+    const titled = inner && w > 46 && h > 38;
+    const only = (b) => (b[4].length === 1 && !b[4][0][3] && b[4][0][4].length && b[4][0][2] >= b[2] * 0.97 ? b[4][0] : null);
+    if (titled) {
+      box.title = [name];
+      for (let b = only(block); b; b = only(b)) box.title.push(b[1]);
+    }
+    const pad = inner ? (w > 30 && h > 30 ? 3 : 1) : 0;
+    const top = titled ? TITLE : pad;
+    const [ix, iy, iw, ih] = [x + pad, y + top, w - pad * 2, h - top - pad];
+    const alone = (titled || joined) && only(block);
+    if (alone) return place(alone, [...node, alone[0]], `${path}\\${alone[1]}`, ix, iy, iw, ih, true);
     const known = inside.reduce((sum, b) => sum + b[2], 0);
     // The last piece stands for everything too small to draw.
-    const spots = squarify([...inside.map((b) => b[2]), Math.max(size - known, 0)],
-      x + pad, y + pad + title, w - pad * 2, h - pad * 2 - title);
+    const spots = squarify([...inside.map((b) => b[2]), Math.max(size - known, 0)], ix, iy, iw, ih);
     inside.forEach((b, i) => {
-      if (spots[i]) place(b, [...node, b[0]], ...spots[i]);
+      if (spots[i]) place(b, [...node, b[0]], `${path}\\${b[1]}`, ...spots[i], false);
     });
   };
-  place(map, root, 0, 0, width, height);
+  place(map, root, base, 0, 0, width, height, false);
   return boxes;
 }
 
-// A block lit from the top left, so that neighbours stand apart.
-function cushion(g, x, y, w, h, colour) {
+const LETTERS = '"Segoe UI Variable Text", "Segoe UI", sans-serif';
+
+// Writes a text no wider than `most`, with … where it is cut off.
+function fitText(g, text, x, y, most) {
+  if (g.measureText(text).width > most) {
+    let end = Math.floor(text.length * most / g.measureText(text).width);
+    while (end > 0 && g.measureText(`${text.slice(0, end)}…`).width > most) end--;
+    if (end < 2) return;
+    text = `${text.slice(0, end).trimEnd()}…`;
+  }
+  g.fillText(text, x, y);
+}
+
+// Of a long way down the first and the last folder say the most.
+function fitTitle(g, names, x, y, most) {
+  const last = names.at(-1);
+  const ways = [names.join(" \\ "), ...(names.length > 2 ? [`${names[0]} \\ … \\ ${last}`] : []), ...(names.length > 1 ? [`… \\ ${last}`] : [])];
+  fitText(g, ways.find((way) => g.measureText(way).width <= most) ?? last, x, y, most);
+}
+
+// A small dot in the colour of a tag.
+function dot(g, x, y, colour, around) {
+  g.beginPath();
+  g.arc(x, y, 3.5, 0, 7);
   g.fillStyle = colour;
-  g.fillRect(x, y, w, h);
-  if (w < 4 || h < 4) return;
-  const light = g.createRadialGradient(x + w * 0.3, y + h * 0.25, 0, x + w * 0.4, y + h * 0.4, Math.max(w, h) * 0.85);
-  light.addColorStop(0, "rgba(255,255,255,.26)");
-  light.addColorStop(0.45, "rgba(255,255,255,0)");
-  light.addColorStop(1, "rgba(8,14,20,.42)");
+  g.fill();
+  if (!around) return;
+  g.strokeStyle = around;
+  g.lineWidth = 1.5;
+  g.stroke();
+}
+
+// A file: a flat piece of slate, a little lighter along the top.
+function tile(g, b, colour, less = 0) {
+  // Neighbours stand apart by what shows between them.
+  const gap = b.w > 5 && b.h > 5 ? 1 : b.w > 2.5 && b.h > 2.5 ? 0.5 : 0;
+  const [x, y, w, h] = [b.x + gap, b.y + gap, b.w - gap * 2, b.h - gap * 2];
+  g.fillStyle = colour;
+  if (w < 9 || h < 9) return g.fillRect(x, y, w, h);
+  g.beginPath();
+  g.roundRect(x, y, w, h, Math.min(4, w / 6, h / 6));
+  g.fill();
+  const light = g.createLinearGradient(0, y, 0, y + h);
+  light.addColorStop(0, "rgba(255,255,255,.16)");
+  light.addColorStop(0.5, "rgba(255,255,255,0)");
+  light.addColorStop(1, "rgba(10,18,26,.16)");
   g.fillStyle = light;
-  g.fillRect(x, y, w, h);
-  g.strokeStyle = "rgba(8,14,20,.55)";
-  g.lineWidth = 1;
-  g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  g.fill();
+  if (!b.name || w < 44 || h < 20) return;
+  g.fillStyle = "#12181d";
+  g.font = `600 11.5px ${LETTERS}`;
+  fitText(g, b.name, x + 7, y + 12, w - 14 - less);
+  if (h < 38 || w < 54) return;
+  g.font = `11px ${LETTERS}`;
+  g.fillStyle = "rgba(18,24,29,.78)";
+  fitText(g, size(b.size), x + 7, y + 27, w - 14);
 }
 
 class TreeMap {
-  constructor(holder, { onPick, onHover, onOpen }) {
+  constructor(holder, { onPick, onHover, onOpen, pathOf }) {
     this.holder = holder;
+    this.pathOf = pathOf;
     this.canvas = this.sheet();
     // The outlines lie on top, so choosing a block doesn't draw them all again.
     this.over = document.createElement("i");
@@ -151,7 +204,7 @@ class TreeMap {
     this.root = node;
     if (!old) {
       this.arrange();
-      move(this.canvas, [{ opacity: 0, transform: "scale(.985)" }, { opacity: 1, transform: "none" }], 320);
+      appear(this.canvas, { duration: LONG });
       return;
     }
     const fresh = this.canvas = this.sheet();
@@ -167,7 +220,7 @@ class TreeMap {
     if (node.join() === old.root.join()) {
       // The same folder with less in it.
       fresh.style.zIndex = 1;
-      const change = move(fresh, [{ opacity: 0 }, { opacity: 1 }], 380, { easing: "ease-in-out" });
+      const change = move(fresh, [{ opacity: 0 }, { opacity: 1 }], LONG, { easing: "ease-in-out" });
       change ? change.onfinish = land : land();
       return;
     }
@@ -179,11 +232,12 @@ class TreeMap {
     const near = `translate(${small.x}px, ${small.y}px) scale(${1 / x}, ${1 / y})`;
     // The whole map and the folder's own map cover the same spot all the way.
     const [outer, inner] = deeper ? [old.canvas, this.canvas] : [this.canvas, old.canvas];
-    const how = { easing: "cubic-bezier(.45,0,.15,1)", fill: "both", direction: deeper ? "normal" : "reverse" };
+    const how = { duration: LONG * 1.25, easing: deeper ? TRAVEL : TRAVEL_BACK, fill: "both", direction: deeper ? "normal" : "reverse" };
     outer.style.zIndex = 0;
     inner.style.zIndex = 1;
-    outer.animate([{ transform: "none" }, { transform: far }], { duration: 420, ...how });
-    const last = inner.animate([{ transform: near, opacity: 0 }, { opacity: 1, offset: 0.55 }, { transform: "none", opacity: 1 }], { duration: 420, ...how });
+    // What is around it goes early, before its names are stretched much.
+    outer.animate([{ transform: "none", opacity: 1 }, { opacity: 0, offset: 0.5 }, { transform: far, opacity: 0 }], how);
+    const last = inner.animate([{ transform: near, opacity: 0 }, { opacity: 1, offset: 0.55 }, { transform: "none", opacity: 1 }], how);
     last.onfinish = land;
   }
 
@@ -210,7 +264,7 @@ class TreeMap {
   arrange() {
     const { clientWidth: w, clientHeight: h } = this.holder;
     if (!this.map || !w || !h) return;
-    this.boxes = layOut(this.map, this.root, w, h);
+    this.boxes = layOut(this.map, this.root, this.pathOf(this.root), w, h);
     this.spots = new Map(this.boxes.map((b) => [b.node.join(), b]));
     this.draw();
     this.under = null;
@@ -220,30 +274,37 @@ class TreeMap {
 
   draw() {
     const { clientWidth: w, clientHeight: h } = this.holder;
+    if (!w || !h) return;
     const g = sharpen(this.canvas, w, h);
-    const [face, edge, ink] = ["raised", "edge", "ink"].map(colourFor);
+    const [panel, ink, soft] = ["panel", "ink", "soft"].map(colourFor);
+    // Each folder is a shade further from the panel than the one around it.
+    const face = Array.from({ length: 9 }, (_, i) => blend(panel, ink, 0.05 + i * 0.035));
+    const hues = Array.from({ length: 6 }, (_, i) => colourFor(`hue-${i}`));
+    const tagged = (b) => (tags.size && b.w > 16 && b.h > 16 ? tagsOf(b.path)[0] : null);
     g.textBaseline = "middle";
-    g.font = '11px "Segoe UI Variable Text", "Segoe UI", sans-serif';
     for (const b of this.boxes) {
-      if (b === this.boxes[0] || b.w < 1 || b.h < 1) continue;
+      if (b.deep === 0 || b.joined || b.w < 1 || b.h < 1) continue;
+      const tag = tagged(b);
       if (b.file) {
-        cushion(g, b.x, b.y, b.w, b.h, colourOf(typeOf(b.name)));
-      } else {
-        g.fillStyle = face;
-        g.fillRect(b.x, b.y, b.w, b.h);
-        g.strokeStyle = edge;
-        g.lineWidth = 1;
-        if (b.w > 3 && b.h > 3) g.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+        tile(g, b, colourOf(typeOf(b.name)), tag ? 14 : 0);
+        if (tag) dot(g, b.x + b.w - 10, b.y + 12, hues[hueOf(tag)], "rgba(18,24,29,.75)");
+        continue;
       }
-      if (b.title || (b.file && b.w > 60 && b.h > 18)) {
-        g.save();
-        g.beginPath();
-        g.rect(b.x + 4, b.y, b.w - 8, b.h);
-        g.clip();
-        g.fillStyle = b.file ? "#171d22" : ink;
-        g.fillText(b.name, b.x + 5, b.y + 9.5);
-        g.restore();
-      }
+      const gap = b.w > 8 && b.h > 8 ? 1 : 0;
+      g.fillStyle = face[Math.min(b.deep - 1, 8)];
+      g.beginPath();
+      g.roundRect(b.x + gap, b.y + gap, b.w - gap * 2, b.h - gap * 2, Math.min(6, b.w / 6, b.h / 6));
+      g.fill();
+      if (!b.title) continue;
+      const sum = size(b.size);
+      g.font = `11px ${LETTERS}`;
+      const wide = b.w > 130 ? g.measureText(sum).width + 14 : 0;
+      if (wide) { g.fillStyle = soft; g.fillText(sum, b.x + b.w - wide + 6, b.y + 11); }
+      g.fillStyle = ink;
+      g.font = `600 11.5px ${LETTERS}`;
+      const aside = tag ? 12 : 0;
+      if (tag) dot(g, b.x + 11, b.y + 11, hues[hueOf(tag)]);
+      fitTitle(g, b.title, b.x + 8 + aside, b.y + 11, b.w - 14 - wide - aside);
     }
   }
 }

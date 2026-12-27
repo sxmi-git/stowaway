@@ -13,6 +13,7 @@ part is, whether you can delete it and what happens if you do.
   *leave alone* and *not explained yet*.
 - **Shows everything.** Settings has a second view: a folder tree with a map of
   every large file, coloured by type. Double-click a folder in the map to zoom in.
+- **Remembers what you know.** Right-click anything to give it a [tag](#tags).
 - **Finds files instantly.** Every name on every drive is searched as you type,
   and results keep up as files change. See [searching](#searching).
 - **Shows what grew.** Scan a drive again another day to see which folders got
@@ -27,9 +28,31 @@ part is, whether you can delete it and what happens if you do.
 
 ![The folder tree and map](docs/map.jpg)
 
+| | |
+| --- | --- |
+| ![Asking before a folder is emptied](docs/delete.jpg) | ![Files that are there more than once](docs/duplicates.jpg) |
+| ![Which folders grew since last time](docs/changes.jpg) | ![Ways to free up space](docs/space.jpg) |
+
+It follows the light or dark colours of Windows, or whichever you choose.
+
+![The same drive in light colours](docs/light.jpg)
+
+## Tags
+
+Nobody has explained every folder there is, but you may know what one is for.
+Right-click it, in any list, the tree or the map, and pick a tag or type your own.
+From the keyboard, use the menu key.
+
+![Adding a tag to a folder that isn't explained yet](docs/tags.jpg)
+
+Tags show up everywhere the folder or file does. Search for `tag:` to see all that
+is tagged, or `tag:keep` for one of them. When Stowaway moves something its tags go
+along. They are only a note for you: a tag doesn't protect anything from being
+deleted.
+
 ## Searching
 
-![Searching every drive for videos](docs/search.jpg)
+![Searching for everything that has a tag](docs/search.jpg)
 
 Works like [Everything](https://www.voidtools.com), which inspired it, and uses
 the same words where it can:
@@ -47,6 +70,7 @@ the same words where it can:
 | `dm:week` `dm:2024` `dm:<2023-06` | when it last changed |
 | `old:6m` | not changed for that long (`d`, `w`, `m`, `y`) |
 | `path:downloads` | anywhere in the full path |
+| `tag:keep` `tag:` | what you gave that tag, or any |
 | `folder:` `file:` | only folders, or only files |
 
 Ctrl+F opens search from anywhere. Enter opens a result, Ctrl+Enter shows it in
@@ -89,9 +113,18 @@ own table of files, as WizTree does, instead of opening every folder. That
 includes the folders Windows keeps private and makes a first scan faster.
 Nothing is remembered then, because other
 programs could read what only an administrator may see. Settings can make it
-always start this way; Windows still asks each time. While running like this it shows files in
-File Explorer but won't open them, because whatever it opened would run as
-administrator too.
+always start this way; Windows still asks each time.
+
+While running like this it is careful with what it is allowed to do:
+
+- It shows files in File Explorer but won't open them, because whatever it opened
+  would run as administrator too.
+- It keeps its own files in `C:\ProgramData\Stowaway`, which only administrators can
+  open.
+- It won't start as administrator from a folder that other programs can change, such
+  as Downloads. The setup puts it in Program Files.
+
+[SECURITY.md](SECURITY.md) says what it guards against and what it can't.
 
 ## Installing
 
@@ -103,7 +136,7 @@ Once a day Stowaway asks GitHub whether there is a newer release, and Settings h
 a button to ask right away. All GitHub gets to see is that a copy of Stowaway
 asked. If there is one, Update downloads it from this project's releases, checks
 it against GitHub's checksum and starts the setup, for which Windows asks as
-usual. The daily question can be turned off.
+usual. Nothing can change the file in between. The daily question can be turned off.
 
 ## What to know
 
@@ -113,8 +146,8 @@ usual. The daily question can be turned off.
 - Scanning only reads names and sizes. Looking for updates is the only thing
   Stowaway uses the internet for.
 - To show what grew, it also remembers the names and sizes of folders over 10 MB
-  from up to 12 scans per drive. That, the drives and the settings are in `%LOCALAPPDATA%\Stowaway`
-  and go when you uninstall.
+  from up to 12 scans per drive. That, the drives, your tags and the settings are in
+  `%LOCALAPPDATA%\Stowaway` and go when you uninstall.
 - Without administrator rights, other accounts and a few Windows folders can't be
   measured. It says how much that is.
 - Looking for duplicates reads the files that could be the same. Online-only
@@ -122,8 +155,9 @@ usual. The daily question can be turned off.
 - Page file and hibernation changes go through Windows' own `reg.exe` and
   `powercfg.exe`, and Windows asks for permission each time.
 - Moving copies the folder, compares every byte, and only then removes the
-  original. Folders with links or online-only files in them are refused. File
-  permissions are not copied: the folder takes on those of its new place.
+  original. Dates, permissions and the "downloaded from the internet" mark go
+  along, as far as the other drive can keep them. Folders with links or online-only
+  files in them are refused.
 - Windows' own folders can't be shrunk, moved or deleted.
 - Deleting never follows a link: the link goes and what it points to stays.
 
@@ -165,7 +199,8 @@ The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```
 
 Installed copies find an update once it is a release on GitHub with a tag such as
-`v0.3.0` and the setup attached.
+`v0.3.0` and the setup attached. The build script refuses a program that has the
+names of your own folders in it, and says how to leave them out.
 
 To work on the look without scanning anything, run `dev\serve.ps1` and open
 <http://localhost:4178>. It shows the same pages with a made-up PC.

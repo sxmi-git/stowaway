@@ -4,9 +4,11 @@
 //! spaces mean "and", | means "or", ! means "not", * and ? stand for letters.
 
 use crate::index::Index;
+use crate::tags::Tags;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u64 = 86_400;
@@ -23,6 +25,8 @@ enum Test {
     Size(u64, u64),
     Time(u32, u32),
     Folder(bool),
+    /// Has a tag with this in it: the number of it in `tags`.
+    Tag(usize),
 }
 
 #[derive(Debug, PartialEq)]
@@ -36,6 +40,8 @@ struct Term {
 pub struct Query {
     groups: Vec<Vec<Term>>,
     paths: Vec<String>,
+    /// What was asked for, and the paths that have such a tag.
+    tags: Vec<(String, HashSet<String>)>,
     /// Folders are left out unless the search is for a name or for folders.
     folders: bool,
 }
@@ -94,7 +100,7 @@ impl Query {
             match test {
                 Test::Folder(yes) if yes != not => only = Some(true),
                 Test::Folder(_) => only = Some(false),
-                Test::Name(_) | Test::Pattern(_) | Test::Path(_) => named = true,
+                Test::Name(_) | Test::Pattern(_) | Test::Path(_) | Test::Tag(_) => named = true,
                 _ => {}
             }
             let term = Term { not, test };
@@ -128,6 +134,11 @@ impl Query {
                     return Ok(Some(Test::Endings(endings.collect())));
                 }
                 "path" => return Ok(Some(self.path(value))),
+                // On its own it means anything with a tag.
+                "tag" | "tags" => {
+                    self.tags.push((value, HashSet::new()));
+                    return Ok(Some(Test::Tag(self.tags.len() - 1)));
+                }
                 "size" => {
                     return range(&value, size)
                         .map(|r| r.map(|(a, b)| Test::Size(a, b)))
@@ -182,12 +193,20 @@ impl Query {
         })
     }
 
+    /// Looks up which paths have the tags that were asked for.
+    pub fn tagged(mut self, all: &Tags) -> Query {
+        for (part, paths) in &mut self.tags {
+            paths.extend(all.paths(part).cloned());
+        }
+        self
+    }
+
     fn path(&mut self, part: String) -> Test {
         self.paths.push(part);
         Test::Path(self.paths.len() - 1)
     }
 
-    fn matches(&self, index: &Index, around: &[Vec<u8>], i: usize) -> bool {
+    fn matches(&self, index: &Index, around: &[Vec<u8>], tagged: &[HashSet<usize>], i: usize) -> bool {
         if index.gone(i) || (index.folder(i) && !self.folders) {
             return false;
         }
@@ -205,6 +224,7 @@ impl Query {
                         Test::Size(from, to) => (*from..=*to).contains(&index.size(i)),
                         Test::Time(from, to) => (*from..=*to).contains(&index.time(i)),
                         Test::Folder(yes) => index.folder(i) == *yes,
+                        Test::Tag(n) => tagged[*n].contains(&i),
                     }
             })
         })
@@ -214,6 +234,15 @@ impl Query {
     pub fn find(&self, index: &Index) -> Vec<u32> {
         const STEP: usize = 16 << 10;
         let around: Vec<Vec<u8>> = self.paths.iter().map(|part| folders_with(index, part)).collect();
+        let tagged: Vec<HashSet<usize>> = self
+            .tags
+            .iter()
+            .map(|(_, paths)| {
+                let numbers = if paths.is_empty() { Default::default() } else { index.numbers(paths) };
+                // It gives the folders on the way there, too.
+                numbers.into_iter().filter(|(path, _)| paths.contains(path)).map(|(_, i)| i).collect()
+            })
+            .collect();
         // A word that has to be in the name leaves little else to look at.
         let word = self
             .groups
@@ -230,7 +259,7 @@ impl Query {
                 let range = (n * STEP).max(1)..((n + 1) * STEP).min(index.len());
                 let mut found = vec![];
                 let mut look = |i: usize| {
-                    if self.matches(index, &around, i) {
+                    if self.matches(index, &around, &tagged, i) {
                         found.push(i as u32);
                     }
                 };
@@ -500,6 +529,30 @@ mod tests {
         assert!(Query::read("old:é", NOW).is_err());
         for odd in ["|", "!", "\"", "!!", "* *", "size:..", "size:>", "ext:", "::", "old:5", "size:99999999999tb", "dm:>=2024-01-31", "|||a"] {
             let _ = Query::read(odd, NOW).map(|q| q.find(&index()));
+        }
+    }
+
+    #[test]
+    fn tags_are_found() {
+        let index = index();
+        let mut tags = Tags::default();
+        tags.put(r"C:\Holiday Videos\BEACH.mp4", "Keep");
+        tags.put(r"C:\Holiday Videos\More", "Check later");
+        tags.put(r"C:\notes.txt", "keep");
+        tags.put(r"C:\Not here", "Keep");
+        for (text, expected) in [
+            ("tag:keep", "Beach.MP4, notes.txt"),
+            ("tag:keep size:>1gb", "Beach.MP4"),
+            ("tag:", "Beach.MP4, More, notes.txt"),
+            ("tag:\"check later\"", "More"),
+            ("tag:nothing", ""),
+            ("!tag: ext:mkv", "Beach 2.mkv"),
+        ] {
+            let query = Query::read(text, NOW).unwrap().tagged(&tags);
+            let mut hits: Vec<_> = query.find(&index).into_iter().map(|i| (0, i)).collect();
+            first(&[&index], &mut hits, Order::Name, false, 100);
+            let names: Vec<_> = hits.iter().map(|h| index.name(h.1 as usize)).collect();
+            assert_eq!(names.join(", "), expected, "{text}");
         }
     }
 

@@ -248,6 +248,10 @@ pub fn scan(letter: &str, p: &Progress) -> Result<(), &'static str> {
     let open = || File::open(format!(r"\\.\{letter}")).map_err(|_| "it can't be opened");
     let volume = open()?;
     let shape = shape(&volume).ok_or("it is laid out in an unusual way")?;
+    // A drive made to do harm could claim any length.
+    if crate::scan::drive(letter).is_none_or(|d| shape.length > d.total) {
+        return Err("its table is larger than the drive");
+    }
     let count = u32::try_from(shape.length / shape.record).map_err(|_| "it has too many files")?;
     let parts = ask_for_records(open, count, shape.record, p)?;
     let tree = Tree::new(count as usize, parts).ok_or("it is empty")?;

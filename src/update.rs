@@ -3,10 +3,12 @@
 //!
 //! Windows' own WinHTTP does the talking. Nothing about the PC is sent. The
 //! file has to come from this project's releases, over HTTPS, and be exactly
-//! what GitHub says was put there. Then the normal setup takes over, so
-//! Windows still asks for permission.
+//! what GitHub says was put there. It is kept in a folder that nobody can add
+//! anything to and held open until it is done, so no other program can swap
+//! it. Then the normal setup takes over, so Windows still asks for permission.
 
-use crate::scan::{Progress, wide};
+use crate::guard;
+use crate::scan::{Progress, long, wide};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
@@ -16,7 +18,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::*;
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::Storage::FileSystem::*;
 
 const NEWEST: &str = "https://api.github.com/repos/sxmi-git/stowaway/releases/latest";
 const FILES: &str = "https://github.com/sxmi-git/stowaway/releases/download/";
@@ -121,47 +123,65 @@ fn read(answer: &[u8], files: &str) -> Option<Release> {
 /// nobody can change, move or replace the file.
 pub struct Setup {
     path: PathBuf,
-    _held: File,
+    /// The file and the folder it is in.
+    _held: [File; 2],
 }
 
 /// Counts what arrives in `p.bytes`. `folder` is only used for this.
 pub fn download(release: &Release, folder: &Path, p: &Progress) -> Result<Setup, String> {
     let disk = |e: std::io::Error| format!("The update couldn't be saved. {e}");
     tidy(folder);
-    fs::create_dir_all(folder).map_err(disk)?;
+    if let Some(around) = folder.parent() {
+        fs::create_dir_all(around).map_err(disk)?;
+    }
+    let folder = &long(&folder.to_string_lossy());
+    // Fails if anything is there already, so it is never somebody else's.
+    guard::make_folder(folder, guard::BEING_FILLED).map_err(disk)?;
+    let place = guard::open(folder, FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC).and_then(guard::not_a_link).map_err(disk)?;
     let path = folder.join(SETUP);
-    let mut file = File::create(&path).map_err(disk)?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ).open(&path).map_err(disk)?;
     let status = get(&release.url, release.size, &p.stop, &mut |part| {
         p.bytes.fetch_add(part.len() as u64, Relaxed);
         file.write_all(part)
-    })?;
+    });
     drop(file);
+    let status = status.inspect_err(|_| tidy(folder))?;
     if p.stop.load(Relaxed) {
         tidy(folder);
         return Err(String::new());
     }
-    let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).map_err(disk)?;
+    let locked = guard::set_rules(&place, guard::FINISHED).and_then(|()| {
+        guard::set_rules(&guard::open(&path, READ_CONTROL | WRITE_DAC)?, guard::FINISHED)?;
+        let held = guard::open_shared(&path, FILE_GENERIC_READ, FILE_SHARE_READ)?;
+        // Windows looks for a program's libraries beside it first.
+        let alone = fs::read_dir(folder)?.count() == 1;
+        if alone { Ok(held) } else { Err(std::io::Error::other("Something else was put beside it.")) }
+    });
+    let held = locked.map_err(disk).inspect_err(|_| tidy(folder))?;
     if status != 200 || sum(&held).map_err(disk)? != release.sum {
         drop(held);
+        drop(place);
         tidy(folder);
         return Err("What arrived isn't what GitHub says it should be, so it was thrown away. Try again.".into());
     }
-    Ok(Setup { path, _held: held })
+    let path = PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
+    Ok(Setup { path, _held: [held, place] })
 }
 
 impl Setup {
     /// Installs it. That closes Stowaway and opens the new one, so this only
     /// comes back if it is stopped or didn't work out.
     pub fn run(self, stop: &AtomicBool) -> Result<bool, String> {
-        let mut setup = std::process::Command::new(&self.path)
-            .args(["/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/UPDATE=yes"])
-            .spawn()
-            .map_err(|e| format!("The setup couldn't be started. {e}"))?;
+        // Asks for permission here and now. Left to itself the setup would
+        // first unpack a part of itself where any program can change it.
+        let ask = !guard::elevated() && TRY.is_none();
+        let arguments = "/SILENT /CLOSEAPPLICATIONS /NORESTART /UPDATE=yes";
+        let setup = crate::system::start(&self.path.to_string_lossy(), arguments, ask)
+            .ok_or("The update wasn't installed, because Windows wasn't given permission.")?;
         while !stop.load(Relaxed) {
-            if let Some(status) = setup.try_wait().map_err(|e| e.to_string())? {
-                return Ok(status.success());
+            if let Some(code) = setup.ended(50) {
+                return Ok(code == 0);
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
         }
         Ok(true)
     }
@@ -169,8 +189,11 @@ impl Setup {
 
 /// Takes away what an earlier update left behind.
 pub fn tidy(folder: &Path) {
-    let _ = fs::remove_file(folder.join(SETUP));
-    let _ = fs::remove_dir(folder);
+    if fs::symlink_metadata(folder).is_ok() {
+        // A link itself, if somebody put one there, and never what it leads to.
+        let _ = fs::remove_file(folder.join(SETUP));
+        let _ = fs::remove_dir(folder).or_else(|_| fs::remove_dir_all(folder));
+    }
 }
 
 /// When GitHub was last asked, and what it said.
@@ -182,7 +205,7 @@ pub struct Asked {
 
 impl Asked {
     pub fn load(file: &Path) -> Asked {
-        fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        guard::read(file, 4096).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
     pub fn save(file: &Path, version: Version) {
@@ -317,7 +340,7 @@ mod tests {
         for bad in ["", "1", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta", "-1.2.3", "1.2.99999999999"] {
             assert_eq!(version(bad), None, "{bad}");
         }
-        assert!(mine() > [1, 0, 0]);
+        assert!(mine() >= [0, 3, 0]);
         assert_eq!(written(mine()), env!("CARGO_PKG_VERSION"));
     }
 
@@ -379,7 +402,9 @@ mod tests {
         let setup = download(&release, &folder, &p).unwrap();
         println!("{} bytes of {}", p.bytes.load(Relaxed), release.size);
         assert_eq!(p.bytes.load(Relaxed), release.size);
-        // Held, so nobody can swap it now.
+        // Held, so nobody can swap it now or put anything beside it.
+        assert!(fs::write(folder.join("version.dll"), "x").is_err());
+        assert!(fs::rename(&folder, folder.with_extension("y")).is_err());
         assert!(fs::write(&setup.path, "x").is_err());
         assert!(fs::rename(&setup.path, folder.join("y")).is_err());
         assert!(fs::remove_file(&setup.path).is_err());

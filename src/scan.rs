@@ -29,6 +29,8 @@ pub const DEEPEST: usize = 400;
 /// OneDrive and similar: the file is listed here but its contents are online.
 pub const ONLINE_ONLY: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+/// Not `OFFLINE`: anybody can set that by hand on a file that is here.
+const COMES_WHEN_OPENED: u32 = FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 const SQUEEZED: u32 = FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE;
 
 #[derive(Default, Debug)]
@@ -177,9 +179,9 @@ impl Listed<'_> {
         if folder && self.attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0 {
             return None;
         }
-        let size = if folder || self.attributes & ONLINE_ONLY != 0 { 0 } else { self.size };
+        let size = if folder || self.attributes & COMES_WHEN_OPENED != 0 { 0 } else { self.size };
         // It takes up less than its length, so it has been shrunk.
-        let unsure = size > TINY && (self.room < size || self.attributes & SQUEEZED != 0);
+        let unsure = size > TINY && (self.room < size || self.attributes & (SQUEEZED | FILE_ATTRIBUTE_OFFLINE) != 0);
         Some(Entry { size, time: seconds(self.time), folder, unsure, id: self.id })
     }
 
@@ -276,11 +278,11 @@ fn look_simply(path: &Path, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
 
 /// What a file takes up, which is less than its length when it is compressed.
 pub fn on_disk(path: &Path, size: u64, attributes: u32) -> u64 {
-    if attributes & ONLINE_ONLY != 0 {
+    if attributes & COMES_WHEN_OPENED != 0 {
         return 0;
     }
     // Files shrunk in place carry no mark, so the larger ones are looked up.
-    let marked = attributes & SQUEEZED != 0;
+    let marked = attributes & (SQUEEZED | FILE_ATTRIBUTE_OFFLINE) != 0;
     if marked || size >= KEEP_FILE {
         return shrunk_size(path).filter(|found| marked || *found < size).unwrap_or(size);
     }
@@ -423,7 +425,7 @@ mod tests {
         // A second name for the same file takes up nothing more.
         fs::hard_link(dir.join("inner/b.bin"), dir.join("inner/none/again.bin")).unwrap();
         // A link back to the top must not be followed round and round.
-        let _ = std::process::Command::new("cmd")
+        let _ = crate::guard::silently("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(dir.join("loop"))
             .arg(&dir)

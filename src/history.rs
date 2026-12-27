@@ -59,6 +59,16 @@ fn files(folder: &Path, what: &str) -> Vec<(u64, std::path::PathBuf)> {
     all
 }
 
+/// Deletes what was kept of one kind of scan.
+pub fn forget(folder: &Path, kind: &str) {
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".json") && name.get(1..).is_some_and(|rest| rest.starts_with(kind)) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
 /// Compares a finished scan with the last one kept, then keeps this one.
 /// Gives the time of the earlier scan and what changed.
 pub fn compare(folder: &Path, what: &str, base: &str, root: &Node, now: u64) -> Option<(u64, Vec<Change>)> {
@@ -67,7 +77,7 @@ pub fn compare(folder: &Path, what: &str, base: &str, root: &Node, now: u64) -> 
     let kept = files(folder, what);
     let before: Option<Snapshot> = kept
         .last()
-        .and_then(|(_, path)| fs::read(path).ok())
+        .and_then(|(_, path)| crate::guard::read(path, 64 << 20))
         .and_then(|text| serde_json::from_slice(&text).ok());
     let result = before.as_ref().map(|b| (b.time, changes(base, &b.folders, &folders)));
 

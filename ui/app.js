@@ -64,11 +64,14 @@ function size(bytes) {
 const count = (n, one, many = one + "s") => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
 function say(text) {
-  if (text && messageBox.textContent !== text) {
-    move(messageBox, [{ opacity: 0, transform: "translateY(-10px)" }, { opacity: 1, transform: "none" }], 260);
-  }
+  if (messageBox.textContent === (text || "") && messageBox.hidden === !text) return;
+  const top = main.getBoundingClientRect().top;
   messageBox.textContent = text || "";
   messageBox.hidden = !text;
+  // The page makes room for it, or moves back up.
+  const by = top - main.getBoundingClientRect().top;
+  if (by) move(main, [{ transform: `translateY(${by}px)` }, { transform: "none" }], LONG, { easing: TRAVEL });
+  if (text) appear(messageBox, { delay: by ? QUICK : 0, fill: "backwards" });
 }
 
 // ---- Drawing a page -------------------------------------------------------
@@ -97,6 +100,8 @@ function draw() {
   else drawCut();
 }
 
+const seen = new Set(); // drives that have been drawn before
+
 function drawStart() {
   const drives = state.drives;
   main.replaceChildren(el("div.start", null,
@@ -104,7 +109,7 @@ function drawStart() {
     el("p.soft", null, "Scanning only reads names and sizes. Nothing is changed or sent anywhere."),
     el("div.drives", null, (drives || []).map((d, i) =>
       el("button.drive.panel", { onclick: () => state.scan || ask("scan", { drive: d.letter }) },
-        pour(210, 165, 6, { seed: i * 11, full: 1 - d.free / d.total }),
+        pour(210, 165, 6, { seed: i * 11, full: 1 - d.free / d.total, still: seen.has(d.letter) }),
         el("b", null, d.label ? `${d.label} (${d.letter})` : `Drive ${d.letter}`),
         el("span.soft", null, `${size(d.free)} free of ${size(d.total)}`)))),
     drives && !drives.length && el("p", null, "No drives were found."),
@@ -117,6 +122,7 @@ function drawStart() {
       el("div", null, el("h2", null, "Scan as administrator"),
         el("p.soft", null, "Includes the folders Windows keeps private, and makes a first scan quicker.")),
       el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
+  for (const d of drives || []) seen.add(d.letter);
 }
 
 function drawScan() {
@@ -166,11 +172,12 @@ function drawCut(was) {
       "aria-pressed": String(state.filter === v),
       onclick: () => { state.filter = state.filter === v ? "all" : v; state.open = -1; fill(); },
     }, el("span.figure", null, size(totals[v])), VERDICTS[v])));
-  if (state.settle || was) {
-    Object.keys(totals).filter((v) => totals[v]).forEach((v, i) => {
-      const figure = filters.children[i].firstChild;
-      const from = was ? state.totals[v] : 0;
-      requestAnimationFrame(() => tween(figure, 900, (t) => { figure.textContent = size(from + (totals[v] - from) * t); }));
+  // After a deletion the figures go down together with the stack.
+  if (was) {
+    Object.keys(totals).filter((v) => totals[v] && totals[v] !== state.totals[v]).forEach((v) => {
+      const figure = filters.querySelector(`.${v}`).firstChild;
+      const from = state.totals[v] || 0;
+      requestAnimationFrame(() => tween(figure, LONG * 1.5, (t) => { figure.textContent = size(from + (totals[v] - from) * t); }));
     });
   }
   state.totals = totals;
@@ -191,7 +198,7 @@ function drawCut(was) {
         unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.${known.admin ? "" : " Scan as administrator to see those."}`));
     });
     // After a deletion the rows come from where they were in the old list.
-    if (!was) for (const item of fresh) move(item, [{ opacity: 0 }, { opacity: 1 }], 260);
+    if (!was && !state.settle) for (const item of fresh) appear(item);
     state.stack?.filter(state.filter === "all" ? null : state.filter);
     state.stack?.pick(state.open < 0 ? null : state.open);
     was = null;
@@ -217,7 +224,12 @@ function drawCut(was) {
       toggle(i, true);
     },
   });
+  taggable(state.stack.canvas, (e) => {
+    const i = state.stack?.at(e)?.id;
+    return i != null && tagItem(f.items[i], i);
+  });
   fill();
+  if (state.settle) appear(main.querySelector(".side"), { duration: LONG });
 }
 
 // Shows the list again without what was deleted.
@@ -231,7 +243,7 @@ function recut() {
     drawCut(was);
     list().scrollTop = top;
   });
-  for (const row of fresh) move(row, [{ opacity: 0 }, { opacity: 1 }], 260);
+  for (const row of fresh) appear(row);
 }
 
 function row(item, i) {
@@ -243,12 +255,16 @@ function row(item, i) {
     onmouseleave: () => state.stack?.point(null),
   },
     el("span.badge", null, icon(item.icon)),
-    el("span.name", null, el("b", null, item.name), el("span", null, item.paths[0])),
+    el("span.name", null, el("span.titled", null, el("b", null, item.name), tagsFor(item.paths[0])), el("span", null, item.paths[0])),
     el("span.figure", null, size(item.size)));
   const box = el(`div.item.${item.verdict}`, { "data-item": i, "data-key": `${item.name}|${item.paths[0]}` }, button);
   if (open) { box.classList.add("open"); box.append(about(item, i)); }
-  return box;
+  return taggable(box, () => tagItem(item, i));
 }
+
+const tagItem = (item, i, n = null) => ({
+  name: n == null ? item.name : item.paths[n], paths: n == null ? item.paths : [item.paths[n]], what: { item: [i, n] },
+});
 
 const itemOf = (node) => node.dataset.item ?? "end";
 
@@ -256,6 +272,8 @@ function toggle(i, scroll) {
   const last = state.open;
   state.open = last === i && !scroll ? -1 : i;
   const list = main.querySelector(".list");
+  const shut = list.querySelector(".item.open > .about");
+  const [deep, high] = shut ? [shut.offsetHeight, shut.offsetTop] : [0, 0];
   glide(list, list, itemOf, () => {
     for (const at of new Set([last, i])) {
       const old = main.querySelector(`.item[data-item="${at}"]`);
@@ -267,11 +285,20 @@ function toggle(i, scroll) {
       if (at === state.open) now.scrollIntoView({ block: "nearest" });
     }
   });
+  // Covered and uncovered by the rows below, at the pace at which those move.
+  const cover = (high, extra = 0) => `inset(0 0 ${high + extra}px round 8px)`;
   const box = list.querySelector(".item.open");
   if (box && last !== i) {
-    // Uncovered at the pace at which the rows below make room.
-    const high = box.lastChild.offsetHeight;
-    move(box, [{ clipPath: `inset(0 0 ${high}px round 8px)` }, { clipPath: "inset(0 0 0px round 8px)" }], 340, { easing: SETTLE });
+    move(box, [{ clipPath: cover(box.lastChild.offsetHeight) }, { clipPath: cover(0) }], LONG, { easing: TRAVEL });
+    appear(box.lastChild, { duration: LONG });
+  }
+  const from = shut && list.querySelector(`.item[data-item="${last}"]`);
+  if (from && !from.contains(shut) && !from.classList.contains("open")) {
+    shut.classList.add("leaving");
+    shut.inert = true;
+    shut.style.top = `${high}px`;
+    from.append(shut);
+    part(shut, [{ clipPath: `inset(0 0 0 0)`, opacity: 1 }, { clipPath: `inset(0 0 ${deep}px 0)`, opacity: 0 }], LONG, () => shut.remove());
   }
   state.stack?.pick(state.open < 0 ? null : state.open);
 }
@@ -286,13 +313,13 @@ function about(item, i) {
   const part = (term, text) => text && [el("div", null, el("dt", null, term), el("dd", null, text))];
   return el("div.about", null,
     el("dl", null,
-      part(VERDICTS[item.verdict], item.what || "Nobody has written an explanation for this yet. Look inside before you decide."),
+      part(VERDICTS[item.verdict], item.what || "Nobody has written an explanation for this yet. Look inside before you decide, and right-click it to add a tag of your own."),
       part("If you delete it", item.if_deleted),
       part("How to do it", item.how)),
     item.paths.length > 1 && el("ul.paths", null,
-      item.paths.slice(0, PATHS).map((path, n) => el("li", null,
-        el("button", { title: "Show in File Explorer", onclick: () => ask("open_item", { item: i, path: n }) }, path),
-        item.delete && toss(path, () => ask("delete_item", { item: i, path: n })))),
+      item.paths.slice(0, PATHS).map((path, n) => taggable(el("li", null,
+        el("button", { title: "Show in File Explorer", onclick: () => ask("open_item", { item: i, path: n }) }, path), tagsFor(path),
+        item.delete && toss(path, () => ask("delete_item", { item: i, path: n }))), () => tagItem(item, i, n))),
       item.paths.length > PATHS && el("li.soft", null, `and ${item.paths.length - PATHS} more`)),
     el("div.row-of-buttons", null,
       item.delete && el("button.button" + (item.verdict === "safe" ? ".main" : ""), { onclick: () => ask("delete_item", { item: i }) },
@@ -340,32 +367,64 @@ function copy(text, button) {
 function drawTree() {
   const f = state.found;
   const rows = el("div", { role: "tree", "aria-label": "Folders", onkeydown: treeKeys });
-  const holder = el("div.map.panel");
-  const where = el("span.soft", null, "Double-click a block in the map to zoom in, or a row to open a folder.");
+  const holder = el("div.map");
+  const where = el("span.soft", null, "Click a row or a block to select it. Right-click it to add a tag.");
   const buttons = el("div.row-of-buttons");
-  const out = el("button.button", { hidden: true, title: "Or press Esc", onclick: zoomOut }, "Zoom out");
+  const crumbs = el("div.crumbs", { role: "navigation", "aria-label": "Where the map is" });
+  const under = el("span.soft.pointed");
   const head = (cells) => el("div.line.head", null, cells.map((c) => el("span", null, c)));
 
   main.replaceChildren(treeTop(f), el("div.tree", null,
     el("div.panes", null,
       el("div.pane.panel", null, head(["Folder", "Share of its folder", "Size", "Files"]), rows),
       el("div.pane.types.panel", null, head(["File type", "Size", "Files"]), el("div", null, typeLines(f)))),
-    holder,
-    el("div.under", null, where, el("div.row-of-buttons", null, out, buttons))));
+    el("div.land.panel", null, el("div.map-head", null, crumbs, under), holder),
+    el("div.under", null, where, buttons)));
 
   const tree = state.tree = {
-    rows, where, buttons, out, picked: null, waiting: null, hint: where.textContent,
+    rows, where, buttons, crumbs, under, picked: null, waiting: null,
     back: [], // where the map was before each zoom
     at: new Map(), // each row by its place in the tree
     map: new TreeMap(holder, {
       onPick: reveal,
       onOpen: zoom,
-      onHover(box) { where.textContent = box ? `${pathOf(box.node)}  ${size(box.size)}` : tree.hint; },
+      onHover(box) { under.textContent = box ? `${box.name}, ${size(box.size)}` : hintFor(tree); },
+      pathOf,
     }),
     names: new Map([["", { name: f.base }]]),
   };
+  taggable(holder, (e) => {
+    const box = tree.map.at(e);
+    if (!box?.node.length) return null;
+    const path = pathOf(box.node);
+    return { name: box.name, paths: [path], what: { node: box.node } };
+  });
+  under.textContent = hintFor(tree);
   rows.append(line([], { name: f.base, size: f.counted, files: f.files, file: false, open: true }));
   if (state.ready) startTree();
+}
+
+const hintFor = (tree) => (tree.back.length ? "Press Esc to zoom out" : "Double-click a folder to zoom in");
+
+// Where the map is, one button for each folder on the way there.
+function drawCrumbs() {
+  const { crumbs, map, under, names } = state.tree;
+  const steps = map.root.map((_, i) => map.root.slice(0, i + 1));
+  crumbs.replaceChildren(...[[], ...steps].flatMap((node, i, all) => {
+    const last = i === all.length - 1;
+    const name = (names.get(node.join()) ?? { name: "…" }).name;
+    return [i > 0 && el("i"), el("button", { "aria-current": last ? "location" : null, disabled: last, onclick: () => zoomTo(node) }, name)].filter(Boolean);
+  }));
+  crumbs.scrollLeft = crumbs.scrollWidth;
+  under.textContent = hintFor(state.tree);
+}
+
+// Straight to a folder around the one the map shows.
+function zoomTo(node) {
+  const { tree } = state;
+  tree.back = tree.back.filter((b) => b.length < node.length);
+  tree.from = null;
+  ask("map", { node });
 }
 
 function treeTop(f) {
@@ -373,14 +432,24 @@ function treeTop(f) {
   return el("div.top", null, el("div", null, el("h1", null, title), place && el("p.soft", null, place)), scanAgain());
 }
 
-const typeLines = (f) => f.types.map((t) => {
+// How the space is divided between types, as one strip above the list.
+function typeStrip(f) {
+  return el("div.strip", { "aria-hidden": "true" }, f.types.slice(0, 12).filter((t) => t.size).map((t) => {
+    const piece = el("i", { title: t.name ? `.${t.name}` : "No type" });
+    piece.style.flexGrow = t.size / Math.max(1, f.counted);
+    piece.style.background = colourOf(t.name);
+    return piece;
+  }));
+}
+
+const typeLines = (f) => [typeStrip(f), ...f.types.map((t) => {
   const dot = el("i.dot");
   dot.style.background = colourOf(t.name);
   return el(t.name ? "button.line" : "div.line", t.name && {
     title: "Find these files", onclick: () => searchFor(`ext:${t.name} path:"${f.base}"`),
   }, el("span", null, dot, t.name ? `.${t.name}` : "No type"),
     el("span", null, size(t.size)), el("span", null, t.files.toLocaleString("en-GB")));
-});
+})];
 
 function startTree() {
   const root = state.tree?.rows.firstChild;
@@ -424,14 +493,15 @@ function gotMap({ node, map }) {
     if (spot && !tree.names.has(key)) tree.names.set(key, spot);
   }
   tree.map.show(map, node);
-  tree.out.hidden = !tree.back.length;
+  drawCrumbs();
 }
 
 // `up` is the row of the folder it is in.
 function line(node, kid, up) {
   const bar = el("i");
   const [part, bytes, files] = [el("span"), el("span"), el("span")];
-  const row = el("div.line", {
+  const path = pathOf(node);
+  const row = el(kid.file ? "div.line" : "div.line.dir", {
     role: "treeitem", tabindex: node.length ? -1 : 0,
     "aria-level": node.length + 1, "aria-expanded": kid.open ? "false" : null, "aria-selected": "false",
     onclick: (e) => {
@@ -440,8 +510,15 @@ function line(node, kid, up) {
     },
     ondblclick: (e) => { if (!e.target.classList.contains("can")) expand(row); },
   },
-    el("div.name", null, el(kid.open ? "i.can" : "i"), icon(kid.file ? "doc" : node.length ? "folder" : "drive"), el("span", { title: kid.name }, kid.name)),
-    el("div.share", null, bar, part), bytes, files);
+    el("div.name", null, el(kid.open ? "i.can" : "i"), icon(kid.file ? "doc" : node.length ? "folder" : "drive"), el("span", { title: kid.name }, kid.name), tagsFor(path)),
+    el("div.share", null, el("span", null, bar), part), bytes, files);
+  // A file is marked in the colour that it has in the map.
+  if (kid.file) row.querySelector("svg").style.color = colourOf(typeOf(kid.name));
+  taggable(row, () => {
+    if (!row.node?.length) return null;
+    choose(row);
+    return { name: kid.name, paths: [path], what: { node: row.node } };
+  });
   row.style.setProperty("--deep", node.length);
   Object.assign(row, { node, kid, up });
   row.write = () => {
@@ -466,8 +543,7 @@ function choose(row) {
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: "nearest" });
   tree.map.pick(row.node);
-  tree.hint = `${pathOf(row.node)}  ${size(row.kid.size)}`;
-  tree.where.textContent = tree.hint;
+  tree.where.replaceChildren(el("b", null, pathOf(row.node)), ` ${size(row.kid.size)}`);
   tree.buttons.replaceChildren(
     ...(row.node.length ? [el("button.button", { title: "Or press Delete", onclick: () => ask("delete_node", { node: row.node }) }, icon("bin"), "Delete")] : []),
     el("button.button", { onclick: () => ask("open_node", { node: row.node }) }, "Show in File Explorer"),
@@ -479,7 +555,9 @@ function choose(row) {
 function expand(row, only) {
   if (!row.kid?.open) return;
   if (row.getAttribute("aria-expanded") === "true") {
-    if (!only) slideRows(row.nextSibling, fold(row) * ROW);
+    if (only) return;
+    const many = fold(row);
+    slideRows(row.nextSibling, many * ROW);
     return;
   }
   ask("kids", { node: row.node });
@@ -489,15 +567,30 @@ function expand(row, only) {
 function fold(row) {
   if (row.getAttribute("aria-expanded") !== "true") return 0;
   row.setAttribute("aria-expanded", "false");
-  let many = 0;
+  const gone = [];
   while (row.nextSibling && Number(row.nextSibling.ariaLevel) > row.node.length + 1) {
-    const gone = row.nextSibling;
-    if (gone === state.tree.picked) choose(row);
-    if (gone.node) state.tree.at.delete(gone.node.join());
-    gone.remove();
-    many++;
+    const kid = row.nextSibling;
+    if (kid === state.tree.picked) choose(row);
+    if (kid.node) state.tree.at.delete(kid.node.join());
+    kid.remove();
+    gone.push(kid);
   }
-  return many;
+  coverRows(row, gone);
+  return gone.length;
+}
+
+// Shows what was just taken out a little longer, while the rows below move
+// over it.
+function coverRows(row, gone) {
+  const pane = state.tree.rows.parentNode;
+  const some = gone.slice(0, Math.ceil(pane.clientHeight / ROW));
+  if (calm() || !some.length) return;
+  const cover = el("div.leaving", { inert: true, "aria-hidden": "true" }, some);
+  cover.style.top = `${row.offsetTop + ROW}px`;
+  pane.append(cover);
+  const far = Math.min(gone.length * ROW, pane.clientHeight);
+  const rest = some.length * ROW - far;
+  part(cover, [{ clipPath: `inset(0 0 ${rest}px)`, opacity: 1 }, { clipPath: `inset(0 0 ${rest + far}px)`, opacity: 0.4 }], LONG, () => cover.remove());
 }
 
 // Takes what was deleted out of the list and the map. Each cut says where it
@@ -561,12 +654,12 @@ const rowAt = (node) => state.tree.at.get(node.join());
 
 // Lets the rows from here on travel to their new place. They are all equally
 // high, so only the ones in view need looking at.
-const ROW = 27;
+const ROW = 29;
 function slideRows(row, by) {
   const pane = state.tree.rows.parentNode;
   const far = Math.sign(by) * Math.min(Math.abs(by), pane.clientHeight);
   for (let left = Math.ceil(pane.clientHeight / ROW); row && left > 0; left--, row = row.nextSibling) {
-    move(row, [{ transform: `translateY(${far}px)` }, { transform: "none" }], 240);
+    move(row, [{ transform: `translateY(${far}px)` }, { transform: "none" }], LONG, { easing: TRAVEL });
   }
 }
 
@@ -603,10 +696,9 @@ function gotKids({ node, kids }) {
   }
   const next = row.nextSibling;
   row.after(...lines);
-  if (lines.length * ROW < state.tree.rows.parentNode.clientHeight) slideRows(next, -lines.length * ROW);
-  for (const fresh of lines.slice(0, 40)) {
-    move(fresh, [{ opacity: 0, transform: "translateY(-9px)" }, { opacity: 1, transform: "none" }], 240);
-  }
+  // The rows below lie on top of the new ones and uncover them.
+  slideRows(next, -lines.length * ROW);
+  for (const fresh of lines.slice(0, 40)) appear(fresh, { duration: LONG });
   if (state.tree.waiting) reveal(state.tree.waiting);
 }
 
@@ -721,7 +813,7 @@ function compare(before, after, names) {
   if (state.fresh) box.play = () => {
     const [canvas, figure] = second.children;
     const thick = canvas.slabs[0][1];
-    tween(canvas, 800, (t) => {
+    tween(canvas, LONG * 1.5, (t) => {
       canvas.slabs = [["safe", HIGH + (thick - HIGH) * t, 7]];
       canvas.paint();
       figure.textContent = size(before + (after - before) * t);
@@ -865,7 +957,7 @@ function smallMap() {
     const g = sharpen(canvas, 250, 130);
     const types = ["pak", "mp4", "dll", "zip", "jpg", "wav", "exe", "bin", "pak", "mp4", "cab", "dll"];
     squarify([34, 22, 17, 13, 11, 9, 7, 6, 5, 4, 3, 2], 0, 0, 250, 130)
-      .forEach(([x, y, w, h], i) => cushion(g, x, y, w, h, colourOf(types[i])));
+      .forEach(([x, y, w, h], i) => tile(g, { name: "", x, y, w, h }, colourOf(types[i])));
   };
   canvas.paint();
   return canvas;
@@ -971,9 +1063,12 @@ const hear = {
   kids: gotKids,
   map: gotMap,
   tools({ status, problem }) {
+    const first = !state.tools;
     state.tools = status;
     if (problem) say(problem);
-    if (state.page === "space") drawSpace();
+    if (state.page !== "space") return;
+    drawSpace();
+    if (first) for (const job of [...main.querySelectorAll(".job")].slice(2)) appear(job);
   },
   target({ paths, problem }) {
     state.target = { paths, problem };

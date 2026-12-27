@@ -425,6 +425,14 @@ impl Index {
         if !ordered || !whole || !nested || names[..name_ends[0]] != *base {
             return None;
         }
+        // Folders in folders without end would use up the stack later on.
+        let mut depth = vec![0u16; n];
+        for i in 1..n {
+            depth[i] = depth[parent[i] as usize] + 1;
+            if depth[i] as usize > scan::DEEPEST + 1 {
+                return None;
+            }
+        }
         for (kind, size) in kind.iter_mut().zip(&mut size) {
             *kind &= FOLDER;
             if *kind != 0 {
@@ -491,10 +499,11 @@ impl Index {
 
     fn node(&self, i: usize, files: &[u32], starts: &[u32], inside: &[u32]) -> Node {
         let folder = self.folder(i);
-        let mut kids: Vec<Node> = inside[starts[i] as usize..starts[i + 1] as usize]
-            .iter()
-            .map(|kid| self.node(*kid as usize, files, starts, inside))
-            .collect();
+        let kids = &inside[starts[i] as usize..starts[i + 1] as usize];
+        let node = |kid: &u32| self.node(*kid as usize, files, starts, inside);
+        // Large folders are worth sharing between the cores.
+        let mut kids: Vec<Node> =
+            if files[i] > 3000 { kids.par_iter().map(node).collect() } else { kids.iter().map(node).collect() };
         kids.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
         Node {
             name: if i == 0 { String::new() } else { self.name(i).to_string() },
@@ -617,7 +626,7 @@ impl Index {
     }
 
     /// Looks up many paths at once, in one pass over everything.
-    fn numbers(&self, wanted: &HashSet<String>) -> HashMap<String, usize> {
+    pub fn numbers(&self, wanted: &HashSet<String>) -> HashMap<String, usize> {
         let mut steps: HashSet<&str> = HashSet::new();
         for path in wanted {
             steps.insert(path);

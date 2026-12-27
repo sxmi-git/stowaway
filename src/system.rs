@@ -4,11 +4,13 @@
 //! and reg.exe are started through the usual Windows prompt, by full path and
 //! with fixed arguments.
 
+use crate::guard;
 use crate::scan::{drive, wide};
 use serde::Serialize;
 use std::fs;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+use windows_sys::Win32::System::Com::*;
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
@@ -242,59 +244,111 @@ pub fn set_page_file(limit: bool) -> Result<(), String> {
     if page_setting() == [value] { Ok(()) } else { Err("Windows did not save the change.".into()) }
 }
 
-/// Runs a program from System32 after the Windows administrator prompt.
-fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
-    let file = wide(&format!("{}\\System32\\{program}", windows_folder()));
-    let (verb, arguments) = (wide("runas"), wide(arguments));
+/// A program that was started from here.
+pub struct Started(HANDLE);
+
+impl Started {
+    /// Waits this many milliseconds for it to end, and gives its answer.
+    pub fn ended(&self, wait: u32) -> Option<u32> {
+        let mut code = 1u32;
+        unsafe {
+            if WaitForSingleObject(self.0, wait) != 0 {
+                return None;
+            }
+            GetExitCodeProcess(self.0, &mut code);
+        }
+        Some(code)
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Starts a program by its full path, after the Windows administrator prompt
+/// if `ask`. Gives nothing if that was declined.
+pub fn start(program: &str, arguments: &str, ask: bool) -> Option<Started> {
+    launch(program, arguments, if ask { "runas" } else { "open" }, SW_SHOWNORMAL)
+}
+
+fn launch(program: &str, arguments: &str, verb: &str, show: i32) -> Option<Started> {
+    let (verb, file, arguments) = (wide(verb), wide(program), wide(arguments));
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = arguments.as_ptr();
-    info.nShow = SW_HIDE;
-    if unsafe { ShellExecuteExW(&mut info) } == 0 || info.hProcess.is_null() {
-        return Err("Nothing was changed, because Windows wasn't given permission.".into());
-    }
-    let mut code = 1u32;
-    unsafe {
-        WaitForSingleObject(info.hProcess, 60_000);
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess);
-    }
-    if code == 0 { Ok(()) } else { Err("Windows refused the change.".into()) }
+    info.nShow = show;
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
+    (ok && !info.hProcess.is_null()).then_some(Started(info.hProcess))
+}
+
+/// Runs a program from System32 after the Windows administrator prompt.
+fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
+    let program = format!("{}\\System32\\{program}", windows_folder());
+    let started = launch(&program, arguments, "runas", SW_HIDE)
+        .ok_or("Nothing was changed, because Windows wasn't given permission.")?;
+    if started.ended(60_000) == Some(0) { Ok(()) } else { Err("Windows refused the change.".into()) }
 }
 
 /// Tells a copy started by `restart_as_admin` not to ask again.
 pub const AGAIN: &str = "--asked";
 
-pub fn is_admin() -> bool {
-    unsafe { IsUserAnAdmin() != 0 }
-}
-
 /// Opens this program again with administrator rights. Windows asks first.
 pub fn restart_as_admin() -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (verb, file, arguments) = (wide("runas"), wide(&me.to_string_lossy()), wide(AGAIN));
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOASYNC;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = file.as_ptr();
-    info.lpParameters = arguments.as_ptr();
-    info.nShow = SW_SHOWNORMAL;
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err("Windows wasn't given permission, so Stowaway carries on as it was.".into());
+    if guard::unsafe_to_elevate(&me) {
+        return Err("Any program could change the folder that Stowaway is in, so it isn't safe to run it as \
+                    administrator from here. Install it with the setup, which puts it in Program Files."
+            .into());
     }
-    Ok(())
+    match start(&me.to_string_lossy(), AGAIN, true) {
+        Some(_) => Ok(()),
+        None => Err("Windows wasn't given permission, so Stowaway carries on as it was.".into()),
+    }
 }
 
-/// Opens a file or folder the way a double-click would.
+/// Opens a file or folder the way a double-click would. By what it is and not
+/// by its name: Windows takes a folder `a` for `a.exe` beside it otherwise.
 pub fn open(path: &str) {
-    let path = wide(path);
+    let name = wide(path);
+    let mut item = std::ptr::null_mut();
     unsafe {
-        ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        if SHParseDisplayName(name.as_ptr(), std::ptr::null_mut(), &mut item, 0, std::ptr::null_mut()) == 0 {
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.fMask = SEE_MASK_IDLIST | SEE_MASK_NOASYNC;
+            info.lpIDList = item as _;
+            info.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&mut info);
+            CoTaskMemFree(item as _);
+        }
+        CoUninitialize();
     }
+}
+
+/// The WebView2 that was installed for everybody, which only administrators
+/// can change. One that was installed for one person isn't safe to use as one.
+pub fn shared_browser() -> Option<std::path::PathBuf> {
+    const KEY: &str = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let folder = std::path::Path::new(&words(KEY, "location")?).join(words(KEY, "pv")?);
+    let program = folder.join("msedgewebview2.exe");
+    (program.is_file() && !guard::unsafe_to_elevate(&program)).then_some(folder)
+}
+
+fn words(key: &str, name: &str) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut size = size_of_val(&buffer) as u32;
+    let result = unsafe {
+        let (key, name) = (wide(key), wide(name));
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buffer.as_mut_ptr() as _, &mut size)
+    };
+    let text = String::from_utf16_lossy(buffer.get(..size as usize / 2)?).trim_end_matches('\0').to_string();
+    (result == 0 && !text.is_empty()).then_some(text)
 }
 
 /// Free space on the Windows drive.

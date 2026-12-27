@@ -153,14 +153,15 @@ function carve(a, thick, colour, seed, glow) {
 }
 const place = (g, s, x, y) => g.drawImage(s.picture, x - s.left, y - s.top, s.w, s.h);
 
-// Falls faster and faster, then gives a little when it lands. t is in seconds.
-const FALL = 0.24;
-const fallen = (t, from) => t < FALL ? from * (1 - (t / FALL) ** 2)
-  : -2.4 * Math.exp((FALL - t) * 17) * Math.sin((t - FALL) * 46);
-const landed = (t) => t > FALL + 0.3;
+// A slab comes down the last bit of the way and settles, without a bounce.
+// t is in seconds.
+const LAND = 0.42;
+const above = (t, from) => (t < LAND ? from * (1 - eased(t / LAND)) : 0);
+const landed = (t) => t >= LAND;
 
 // A clear block that slabs drop into, as far as `goal` says it is full.
-function pour(width, high, slabs, { seed = 0, full = 1, goal = 1 } = {}) {
+// `still` puts them there at once.
+function pour(width, high, slabs, { seed = 0, full = 1, goal = 1, still = false } = {}) {
   const canvas = el("canvas", { "aria-hidden": "true" });
   const a = width * 0.4;
   const b = a * FLAT;
@@ -174,8 +175,8 @@ function pour(width, high, slabs, { seed = 0, full = 1, goal = 1 } = {}) {
     if (now && !canvas.isConnected) return;
     const want = Math.min(slabs, Math.floor(canvas.goal * slabs + 0.001));
     // One after the other, even when a lot was found at once.
-    while (drops.length < want && (calm() || now - last >= 48)) {
-      drops.push(calm() ? -9 : now / 1000);
+    while (drops.length < want && (calm() || still || now - last >= 36)) {
+      drops.push(calm() || still ? -9 : now / 1000);
       last = now;
     }
     const g = sharpen(canvas, width, high);
@@ -185,9 +186,9 @@ function pour(width, high, slabs, { seed = 0, full = 1, goal = 1 } = {}) {
     drops.forEach((start, i) => {
       const t = now / 1000 - start;
       const s = pictures[i] ??= carve(a - 2 - ((i * 3) % 5), thick, shadeHex(colourFor("unknown"), 0.82 + ((i * 7) % 5) * 0.06), seed + i, 0);
-      const up = landed(t) ? 0 : fallen(t, 74);
-      if (up) moving = true;
-      g.globalAlpha = Math.min(1, t * 9);
+      if (!landed(t)) moving = true;
+      const up = above(t, 26);
+      g.globalAlpha = Math.min(1, t * 6);
       place(g, s, width / 2 + ((i * 5) % 4) - 2, floor - thick * (i + 1) - up);
       g.globalAlpha = 1;
     });
@@ -361,10 +362,11 @@ class Stack {
       const goal = l === this.hover || (l.id != null && l.id === this.picked) ? 1 : this.only && kind ? 0.4 : 0;
       const dull = kind ? 0 : 1;
       if (calm()) { l.out = goal; l.dull = dull; continue; }
-      // A spring, in small steps so that it is the same at any rate.
+      // A spring that doesn't swing, in small steps so that it is the same at
+      // any rate.
       for (let left = passed; left > 0; left -= 0.004) {
         const step = Math.min(left, 0.004);
-        l.speed += ((goal - l.out) * 420 - l.speed * 30) * step;
+        l.speed += ((goal - l.out) * 520 - l.speed * 45.6) * step;
         l.out += l.speed * step;
       }
       l.dull += (dull - l.dull) * (1 - Math.exp(-passed * 14));
@@ -376,13 +378,14 @@ class Stack {
     if (this.was) this.replace();
     this.left ||= now;
     const since = (now - this.left) / 1000;
-    const AWAY = 0.3;
+    const AWAY = 0.24;
     const leave = (on) => {
       for (const o of this.gone) {
         if (o.on !== on) continue;
         const t = Math.min(1, since / AWAY);
-        g.globalAlpha = 1 - t * t;
-        place(g, o.plain, o.x + t * t * a * 0.9, o.y + t * t * a * 0.9 * FLAT);
+        const out = t * t * a * 0.4;
+        g.globalAlpha = 1 - t;
+        place(g, o.plain, o.x + out, o.y + out * FLAT);
         g.globalAlpha = 1;
       }
       moving ||= this.gone.length > 0;
@@ -402,17 +405,19 @@ class Stack {
       let up = 0;
       g.globalAlpha = 1;
       if (this.laying) {
-        const t = age - (layers.length - 1 - i) * 0.032;
+        const t = age - (layers.length - 1 - i) * 0.02;
         if (!landed(t)) falling = true;
         if (t <= 0) continue;
-        up = landed(t) ? 0 : fallen(t, 110);
-        g.globalAlpha = Math.min(1, t * 9);
+        up = above(t, 30);
+        g.globalAlpha = Math.min(1, t * 6);
       }
       if (l.lift) {
-        const t = since - AWAY * 0.7;
-        up = landed(t) ? l.lift = 0 : t > 0 ? fallen(t, l.lift) : l.lift;
+        const t = Math.max(0, since - AWAY * 0.6);
+        up = above(t, l.lift);
+        if (landed(t)) l.lift = 0;
         moving = true;
       }
+      l.up = up;
       const slide = l.out * a * 0.11;
       l.x = x + aside + slide;
       l.y = l.top - up + slide * FLAT;
@@ -470,7 +475,8 @@ class Stack {
     const taken = [];
     const fits = (y) => taken.every((t) => Math.abs(t - y) >= HIGH);
     const put = (y, ...rest) => { taken.push(y); write(y, ...rest); };
-    const middle = (l) => l.top + l.thick / 2;
+    // Together with its slab, when that comes down.
+    const middle = (l) => l.top + l.thick / 2 - (l.up || 0);
     const first = this.hover || this.layers.find((l) => l.id != null && l.id === this.picked);
     if (first) put(middle(first), first.name, first.note, true);
     if (this.free && fits(this.roof + this.gap / 2)) put(this.roof + this.gap / 2, "Free", this.freeNote);
