@@ -12,23 +12,22 @@ use crate::scan::{self, Progress};
 use crate::settings::Settings;
 use crate::startup::{self, Start};
 use crate::tags::{self, Tags};
-use crate::window::{Parent, Tell};
+use crate::window::{Line, Parent, Tell};
 use crate::{clock, compress, dupes, guard, history, memory, moving, system, update, watch};
 use rayon::prelude::*;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tao::event_loop::EventLoopProxy;
 /// Everything the page can ask for.
-#[derive(Deserialize)]
-#[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug)]
 pub enum Ask {
     Drives,
     Scan { drive: String },
+    /// The same place once more.
+    Again,
     ScanFolder,
     Stop,
     OpenItem { item: usize, path: usize },
@@ -51,7 +50,6 @@ pub enum Ask {
     MovePick,
     MoveTo,
     Move { link: bool },
-    Look { dark: bool },
     IndexAll,
     /// `again` is the same search repeated, in case something has changed.
     Search { id: u64, text: String, order: Order, back: bool, again: bool },
@@ -85,8 +83,7 @@ pub enum Ask {
 }
 
 /// Something on the page, by its number there.
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Thing {
     /// Everything an explained item is about, or one of its folders.
     Item(usize, Option<usize>),
@@ -113,7 +110,7 @@ struct Doomed {
 }
 
 pub struct App {
-    proxy: Mutex<EventLoopProxy<Tell>>,
+    to: Line,
     window: isize,
     /// One scan or one change at a time.
     busy: AtomicBool,
@@ -172,9 +169,9 @@ impl Drop for Busy {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<Tell>, window: isize, settings: &Settings, first: Option<String>, data: Option<PathBuf>) -> App {
+    pub fn new(to: Line, window: isize, settings: &Settings, first: Option<String>, data: Option<PathBuf>) -> App {
         App {
-            proxy: Mutex::new(proxy),
+            to,
             window,
             busy: AtomicBool::new(false),
             gives_way: AtomicBool::new(false),
@@ -217,15 +214,14 @@ impl App {
             while app.busy.load(SeqCst) {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // Not left to the window: closing its browser part can hang, and
-            // there is nothing left to save.
+            // Not left to the window, because there is nothing left to save.
             std::process::exit(0);
         });
     }
 
     fn tell(&self, what: &str, mut data: Value) {
         data["tell"] = what.into();
-        let _ = self.proxy.lock().unwrap().send_event(Tell::Page(honest(data.to_string())));
+        self.to.send(Tell::Page(honest(data.to_string())));
     }
 
     /// Runs work away from the window, unless something is already running.
@@ -320,6 +316,12 @@ impl App {
                     app.tell("drives", json!({ "drives": scan::drives() }));
                 }
             }),
+            Ask::Again => {
+                let base = self.found.lock().unwrap().as_ref().map(|found| found.base.clone());
+                if let Some(base) = base {
+                    self.look_at(base);
+                }
+            }
             Ask::ScanFolder => self.work(|app, p| {
                 let Some(folder) = app.pick("Choose a folder to look through") else { return };
                 let folder = folder.to_string_lossy().into_owned();
@@ -590,9 +592,6 @@ impl App {
                 }
             }
             Ask::Startup { start, menu } => self.aside(move |app| app.startup(start, menu)),
-            Ask::Look { dark } => {
-                let _ = self.proxy.lock().unwrap().send_event(Tell::Look(dark));
-            }
         }
     }
 
@@ -672,31 +671,27 @@ impl App {
         self.tell("ready", json!({}));
         // Clearing away a large tree takes a moment, so nobody waits for it.
         drop(old);
+        system::give_back();
     }
 
     /// Looks for a newer version. Unless somebody asked, once a day will do and
     /// nobody has to hear that it didn't work.
     fn check(&self, now: bool) {
         let Some(data) = &self.data else { return };
-        let file = data.join("updates.json");
-        if !now {
-            let asked = update::Asked::load(&file);
-            if let Some(version) = asked.newer() {
-                self.tell("update", json!({ "version": update::written(version) }));
-            }
-            if !asked.long_ago() {
-                return;
-            }
+        if !now && let Some(version) = update::Asked::load(data).newer() {
+            self.tell("update", json!({ "version": update::written(version) }));
         }
-        match update::newest(now) {
-            Ok(release) => {
-                let _ = guard::as_user(|| update::Asked::save(&file, release.version));
+        match update::look(data, now) {
+            Some(Ok(release)) => {
                 let newer = release.version > update::mine();
                 let version = newer.then(|| update::written(release.version));
                 self.tell("update", json!({ "version": version, "notes": release.notes, "size": release.size, "asked": now }));
             }
-            Err(problem) if now => self.tell("update", json!({ "problem": problem, "asked": now })),
-            Err(_) => {}
+            Some(Err(problem)) if now => self.tell("update", json!({ "problem": problem, "asked": now })),
+            _ => {}
+        }
+        if !now && Settings::load(data).notify && let Some(version) = update::to_mention(data) {
+            self.to.send(Tell::Newer(update::written(version)));
         }
     }
 
@@ -1192,22 +1187,6 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn the_page_can_name_things_to_tag() {
-        for text in [
-            r#"{"ask":"tag","what":{"item":[3,null]},"tag":"Keep","on":true}"#,
-            r#"{"ask":"tag","what":{"item":[3,1]},"tag":"Keep","on":false}"#,
-            r#"{"ask":"tag","what":{"node":[0,4,2]},"tag":"a","on":true}"#,
-            r#"{"ask":"tag","what":{"hits":[[1,20],[2,7]]},"tag":"a","on":true}"#,
-            r#"{"ask":"tag","what":{"same":[0,1]},"tag":"a","on":true}"#,
-            r#"{"ask":"tags"}"#,
-        ] {
-            assert!(serde_json::from_str::<Ask>(text).is_ok(), "{text}");
-        }
-        // Never by path.
-        assert!(serde_json::from_str::<Ask>(r#"{"ask":"tag","what":{"path":"C:\\a"},"tag":"a","on":true}"#).is_err());
-    }
-
-    #[test]
     fn a_name_cannot_pretend_to_be_another() {
         assert_eq!(honest("photo\u{202E}gpj.exe".into()), "photo\u{FFFD}gpj.exe");
         assert_eq!(honest("שלום é 日本.txt".into()), "שלום é 日本.txt");
@@ -1217,6 +1196,12 @@ mod tests {
     #[test]
     #[ignore]
     fn where_the_time_goes() {
+        use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+        let memory_used = || unsafe {
+            let mut all: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut all as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+            all.PrivateUsage >> 20
+        };
         let folder = std::env::temp_dir().join("stowaway-time-test");
         for drive in scan::drives().iter().filter(|d| d.fixed) {
             let letter = drive.letter.as_str();
@@ -1226,7 +1211,7 @@ mod tests {
                 let mut last = Instant::now();
                 let mut step = |what: &str| {
                     if round != "again" {
-                        println!("{letter} {round}: {what} {:.0?}", last.elapsed());
+                        println!("{letter} {round}: {what} {:.0?}, {} MB", last.elapsed(), memory_used());
                     }
                     last = Instant::now();
                 };
@@ -1256,12 +1241,14 @@ mod tests {
                 step("map");
                 drop(found);
                 step("clear the tree");
+                system::give_back();
+                step("give back");
                 println!("{letter} {round}: ALL {:.0?}, {} letters\n", all.elapsed(), told.len());
                 if round == "once more" {
                     for text in ["a", "setup", "*.dll size:>1mb", "old:6m video:", "path:downloads", ""] {
                         let start = Instant::now();
                         let query = Query::read(text, query::now()).unwrap();
-                        let (_, total, _) = App::matching(&[&index], &query, serde_json::from_str("\"size\"").unwrap(), true, 400);
+                        let (_, total, _) = App::matching(&[&index], &query, query::Order::Size, true, 400);
                         println!("{letter} search {text:?}: {total} in {:.1?}", start.elapsed());
                     }
                 }

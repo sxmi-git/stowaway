@@ -1,0 +1,348 @@
+//! Tags: right-click anything with a path and pick one that is ready, or make
+//! one up. The program keeps them on this PC; nothing is written to the files.
+
+use super::bits::{BODY, BOLD, Look};
+use super::{Page, icons, told};
+use crate::app::{Ask, Thing};
+use crate::ui::Key;
+use crate::ui::colour::{Colour, Slate};
+use crate::ui::edit::Edit;
+use crate::ui::el::{El, Field, Id, Place, Track, What, blank, col, drawn, icon, id, row, text};
+use crate::ui::gfx::Gfx;
+use crate::ui::motion::{Play, Pose, QUICK};
+use crate::ui::shape::{Point, Rect};
+use crate::ui::text::Font;
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What to do with something, and then what it is: the picture and the colour.
+const READY: [(&str, &str, usize); 12] = [
+    ("Check later", "clock", 2),
+    ("Keep", "pin", 0),
+    ("Can go", "bin", 1),
+    ("Games", "game", 3),
+    ("Apps", "app", 0),
+    ("Photos", "photo", 5),
+    ("Videos", "film", 4),
+    ("Music", "music", 3),
+    ("Documents", "doc", 2),
+    ("School", "school", 1),
+    ("Work", "case", 5),
+    ("Backups", "copies", 4),
+];
+
+fn ready(tag: &str) -> Option<usize> {
+    READY.iter().position(|r| r.0.to_lowercase() == tag.to_lowercase())
+}
+
+/// The picture of a tag, unless somebody made it up.
+fn picture(tag: &str) -> Option<&'static str> {
+    ready(tag).map(|r| icons::named(READY[r].1))
+}
+
+/// The same word always has the same colour.
+pub fn hue(tag: &str, c: &Slate) -> Colour {
+    c.hues[ready(tag).map_or_else(|| tag.to_lowercase().chars().fold(7u32, |sum, c| sum.wrapping_mul(31).wrapping_add(c as u32)) as usize % 6, |r| READY[r].2)]
+}
+
+/// What gets a tag.
+#[derive(Clone)]
+pub struct Tagged {
+    pub name: String,
+    pub paths: Vec<String>,
+    pub what: Thing,
+}
+
+/// The tags of each path, which is in lower case.
+#[derive(Default)]
+pub struct Tags {
+    all: told::Tags,
+}
+
+impl Tags {
+    fn of(&self, path: &str) -> &[String] {
+        if self.all.is_empty() {
+            return &[];
+        }
+        self.all.get(&path.to_lowercase()).map_or(&[], |words| words)
+    }
+
+    /// Those that all of these have.
+    fn shared(&self, paths: &[String]) -> Vec<&String> {
+        let [first, others @ ..] = paths else { return vec![] };
+        self.of(first).iter().filter(|tag| others.iter().all(|path| self.of(path).contains(tag))).collect()
+    }
+
+    /// Every tag that something has, with how many things that is.
+    fn uses(&self) -> Vec<(&String, usize)> {
+        let mut uses: HashMap<&String, usize> = HashMap::new();
+        self.all.values().flatten().for_each(|tag| *uses.entry(tag).or_default() += 1);
+        let mut all: Vec<_> = uses.into_iter().collect();
+        all.sort_by_key(|(tag, n)| (Reverse(*n), tag.to_lowercase()));
+        all
+    }
+
+    /// The first tag of each path as a colour, for the map.
+    pub fn colours(&self, c: &Slate) -> HashMap<String, Colour> {
+        self.all.iter().filter_map(|(path, tags)| Some((path.clone(), hue(tags.first()?, c)))).collect()
+    }
+}
+
+/// The box that gives tags to something.
+pub struct Tagger {
+    about: Tagged,
+    /// Where the pointer was, and where that puts the box.
+    at: Point,
+    place: Option<Point>,
+    typed: Rc<RefCell<Edit>>,
+    /// What had the keyboard before.
+    back: Option<Id>,
+}
+
+const WIDE: f32 = 404.0;
+
+impl Page {
+    pub(super) fn got_tags(&mut self, all: told::Tags) {
+        // A new one comes in beside the name.
+        let was = std::mem::replace(&mut self.tags.all, all);
+        let fresh = |path: &str, tag: &String| was.get(path).is_none_or(|had| !had.contains(tag));
+        let new: Vec<Id> = self.tags.all.iter().flat_map(|(path, tags)| tags.iter().filter(|tag| fresh(path, tag)).map(move |tag| tag_id(path, tag))).take(200).collect();
+        if self.tagger.is_some() {
+            for of in new {
+                self.ui.play(of, Play::new(Pose::moved(-5.0, 0.0).a(0.0), Pose::STILL));
+            }
+        }
+        self.mark_map();
+    }
+
+    /// The tags beside a name.
+    pub(super) fn tags_for(&self, paths: &[String]) -> Option<El> {
+        let c = self.ui.c;
+        let first = paths.first()?.to_lowercase();
+        let all: Vec<El> = self.tags.shared(paths).into_iter().map(|tag| label(tag, &c).id(tag_id(&first, tag))).collect();
+        (!all.is_empty()).then(|| row(all).gap(5.0))
+    }
+
+    pub(super) fn open_tagger(&mut self, about: Tagged, at: Point) {
+        let back = self.tagger.take().map_or(self.ui.focused(), |old| old.back);
+        self.tagger = Some(Tagger { about, at, place: None, typed: Rc::new(RefCell::new(Edit::new(32))), back });
+        self.ui.settle(id("tagger"));
+        self.ui.play(id("tagger"), Play::new(Pose::moved(0.0, -6.0).a(0.0), Pose::STILL));
+        self.ui.focus(id("own tag"));
+    }
+
+    pub(super) fn close_tagger(&mut self) {
+        let Some(old) = self.tagger.take() else { return };
+        self.ui.settle(id("tagger"));
+        self.ui.leave(id("tagger"), id("window"), Play::new(Pose::STILL, Pose::moved(0.0, 6.0).a(0.0)).time(QUICK));
+        if let Some(back) = old.back {
+            self.ui.focus(back);
+        }
+        self.ui.stale();
+    }
+
+    /// Those that are ready are always in the same place. Made-up ones come
+    /// after them, the ones used most first.
+    fn tag_choices(&self, tagger: &Tagger) -> Vec<(String, bool)> {
+        let held: Vec<&[String]> = tagger.about.paths.iter().map(|path| self.tags.of(path)).collect();
+        let mut all: Vec<&str> = READY.iter().map(|r| r.0).collect();
+        for tag in held.iter().copied().flatten().chain(self.tags.uses().into_iter().map(|u| u.0)) {
+            if !all.iter().any(|a| a.to_lowercase() == tag.to_lowercase()) {
+                all.push(tag);
+            }
+        }
+        let typed = tagger.typed.borrow().text().trim().to_lowercase();
+        let on = |tag: &str| !held.is_empty() && held.iter().all(|words| words.iter().any(|w| w.to_lowercase() == tag.to_lowercase()));
+        all.into_iter().filter(|tag| tag.to_lowercase().contains(&typed)).take(20).map(|tag| (tag.to_string(), on(tag))).collect()
+    }
+
+    fn give_tag(&mut self, tag: &str, on: bool) {
+        if let Some(tagger) = &self.tagger {
+            self.ask(Ask::Tag { what: tagger.about.what.clone(), tag: tag.to_string(), on });
+        }
+    }
+
+    /// Gives the tag that was typed.
+    fn give_own_tag(&mut self) {
+        let Some(typed) = self.tagger.as_ref().map(|t| t.typed.clone()) else { return };
+        let word = typed.borrow().text().trim().to_string();
+        if !word.is_empty() {
+            self.give_tag(&word, true);
+            typed.borrow_mut().set("");
+        }
+        self.ui.focus(id("own tag"));
+    }
+
+    fn tagger_keys(&mut self, key: Key) -> bool {
+        let Some(tagger) = &self.tagger else { return false };
+        let own = id("own tag");
+        let typing = self.ui.focused() == Some(own);
+        let mut all: Vec<Id> = self.tag_choices(tagger).iter().map(|(tag, _)| choice_id(tag)).collect();
+        all.push(own);
+        let at = self.ui.focused().and_then(|f| all.iter().position(|id| *id == f)).unwrap_or(all.len() - 1);
+        // Three beside each other, so up and down skip two.
+        let to = match key {
+            Key::Escape => {
+                self.close_tagger();
+                return true;
+            }
+            Key::Enter if typing => {
+                self.give_own_tag();
+                return true;
+            }
+            Key::Down if typing => 0,
+            Key::Down => at + 3,
+            Key::Up => at.saturating_sub(if typing { 1 } else { 3 }),
+            Key::Right if !typing => at + 1,
+            Key::Left if !typing => at.saturating_sub(1),
+            _ => return false,
+        };
+        let to = all[to.min(all.len() - 1)];
+        self.ui.focus_seen(to);
+        self.ui.reveal(to);
+        true
+    }
+
+    pub(super) fn tag_box(&mut self) -> Option<El> {
+        let tagger = self.tagger.as_ref()?;
+        let c = self.ui.c;
+        let (name, at, place, typed) = (tagger.about.name.clone(), tagger.at, tagger.place, tagger.typed.clone());
+        let choices: Vec<El> = self.tag_choices(tagger).into_iter().map(|(tag, on)| self.tag_choice(tag, on)).collect();
+        let add = self.button("add tag", Look::Plain, None, "Add").pads(5.0, 12.0, 5.0, 12.0).press(Page::give_own_tag);
+        let focused = self.ui.focused() == Some(id("own tag"));
+        let field = El::new(What::Field(Field { edit: typed, font: BODY, hint: "Or type your own", colours: (c.ink, c.soft, c.press) }))
+            .id(id("own tag"))
+            .h(33.0)
+            .pads(6.0, 10.0, 6.0, 9.0)
+            .back(c.ground)
+            .border(if focused { c.press } else { c.edge })
+            .radius(7.0)
+            .stops(true)
+            .ring(-2.0)
+            .grow();
+        let mut el = col((
+            text(name, BOLD, c.ink).cut().margins(0.0, 6.0, 8.0, 6.0),
+            col(choices).grid(vec![Track::Share(1.0); 3]).gaps(3.0, 5.0),
+            row((field, add)).gap(8.0).above(10.0).across(Place::Middle),
+        ))
+        .w(WIDE)
+        .pad(12.0)
+        .back(c.raised)
+        .border(c.edge)
+        .lip(c.lip)
+        .radius(10.0)
+        .shadow(2.0, 6.0, Colour::hex(0).a(0.18))
+        .shadow(14.0, 38.0, Colour::hex(0).a(0.26))
+        .most(WIDE, self.ui.size.1 - 16.0)
+        .scrolls()
+        .whole()
+        .id(id("tagger"))
+        .modal()
+        .keys(|page, key, _| page.tagger_keys(key));
+        // Beside the pointer, and never past the edge of the window.
+        let (x, y) = place.unwrap_or_else(|| {
+            let (_, h) = el.measure(&mut self.ui.letters, WIDE, true);
+            let (width, height) = self.ui.size;
+            let y = if at.1 + h + 10.0 > height { (at.1 - h).min(height - h - 8.0) } else { at.1 + 2.0 };
+            ((at.0 + 2.0).min(width - WIDE - 8.0).max(8.0), y.max(8.0))
+        });
+        if let Some(tagger) = &mut self.tagger {
+            tagger.place = Some((x, y));
+        }
+        Some(el.pin(Some(y), None, None, Some(x)))
+    }
+
+    fn tag_choice(&mut self, tag: String, on: bool) -> El {
+        let c = self.ui.c;
+        let of = choice_id(&tag);
+        let kind = hue(&tag, &c);
+        let over = self.ui.over(of).max(self.ui.lit(of) as u8 as f32);
+        let back = if on { kind.a(0.24 + 0.10 * over) } else { c.ink.a(0.08 * over) };
+        let sign = match picture(&tag) {
+            Some(path) => icon(path, 17.0, c.ink.mix(kind, 0.78)).margins(0.0, 9.0, 0.0, 0.0),
+            None => blank(10.0, 10.0).radius(3.0).back(kind).margins(0.0, 12.0, 0.0, 4.0),
+        };
+        let tick = on.then(|| {
+            drawn(11.0, 10.0, move |g: &mut Gfx, r: Rect| {
+                let (x, y) = r.middle();
+                g.lines(&[(x - 5.7, y - 0.8), (x - 1.4, y + 3.5), (x + 5.7, y - 3.6)], 2.0, c.ink);
+            })
+            .margins(0.0, 2.0, 0.0, 6.0)
+        });
+        let name = text(tag.as_str(), BODY, c.ink).cut().grow();
+        row((sign, name, tick))
+            .id(of)
+            .across(Place::Middle)
+            .pads(6.0, 8.0, 6.0, 7.0)
+            .radius(7.0)
+            .back(back)
+            .ring(-2.0)
+            .press(move |page| page.give_tag(&tag, !on))
+    }
+
+    /// One for each tag that something has, with how many things that is, to
+    /// search for.
+    pub(super) fn tag_chips(&mut self) -> Vec<El> {
+        let mut all: Vec<(String, usize)> = self.tags.uses().into_iter().map(|(tag, n)| (tag.clone(), n)).collect();
+        all.sort_by_key(|(tag, _)| ready(tag).unwrap_or(READY.len()));
+        all.truncate(14);
+        all.into_iter()
+            .map(|(tag, n)| {
+                let lower = tag.to_lowercase();
+                let words = if tag.contains(char::is_whitespace) { format!("tag:\"{lower}\"") } else { format!("tag:{lower}") };
+                let sign = picture(&tag);
+                self.chip(tag, words, Some((sign, n)))
+            })
+            .collect()
+    }
+}
+
+fn tag_id(path: &str, tag: &str) -> Id {
+    id(("tag", path, tag))
+}
+
+fn choice_id(tag: &str) -> Id {
+    id(("ready", tag.to_lowercase()))
+}
+
+fn label(tag: &str, c: &Slate) -> El {
+    let kind = hue(tag, c);
+    row((
+        picture(tag).map(|path| icon(path, 12.0, c.ink).margins(0.0, 5.0, 0.0, -1.0)),
+        text(tag, Font::new(11.5, 18.0), c.ink).cut(),
+    ))
+    .across(Place::Middle)
+    .pads(0.0, 5.5, 0.0, 6.0)
+    .most(150.0, 18.0)
+    .radius(5.0)
+    .back(c.panel.mix(kind, 0.24))
+    .border(kind.a(0.5))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::colour::LIGHT;
+
+    #[test]
+    fn several_things_share_only_what_all_have() {
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let tags = Tags { all: HashMap::from([(r"c:\a".into(), words(&["Games", "mine"])), (r"c:\b".into(), words(&["mine"]))]) };
+        assert_eq!(tags.shared(&words(&[r"C:\A"])), ["Games", "mine"]);
+        assert_eq!(tags.shared(&words(&[r"C:\A", r"C:\B"])), ["mine"]);
+        assert!(tags.shared(&words(&[r"C:\A", r"C:\none"])).is_empty() && tags.shared(&[]).is_empty());
+        assert_eq!(tags.uses()[0], (&"mine".to_string(), 2));
+        assert_eq!(tags.colours(&LIGHT)[r"c:\a"], LIGHT.hues[3]);
+    }
+
+    #[test]
+    fn a_word_keeps_its_colour() {
+        assert_eq!(hue("games", &LIGHT), hue("Games", &LIGHT));
+        assert_eq!(hue("My own", &LIGHT), hue("my own", &LIGHT));
+        for (_, picture, colour) in READY {
+            assert!(colour < 6 && (picture == "folder" || icons::named(picture) != icons::FOLDER));
+        }
+    }
+}

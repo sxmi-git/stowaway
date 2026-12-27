@@ -20,6 +20,7 @@ mod index;
 mod memory;
 mod mft;
 mod moving;
+mod notice;
 mod once;
 mod page;
 mod query;
@@ -29,6 +30,8 @@ mod settings;
 mod startup;
 mod system;
 mod tags;
+mod taskbar;
+mod ui;
 mod update;
 mod watch;
 mod window;
@@ -38,10 +41,14 @@ use settings::Settings;
 use startup::Start;
 use std::path::PathBuf;
 use std::time::Duration;
+use window::Wanted;
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 fn main() {
     // Not from the folder this was started in, which could be anybody's.
     unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(scan::wide("").as_ptr()) };
+    // Sharp on every screen, also when it moves to another one.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let data = guard::known(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).map(|p| PathBuf::from(p).join("Stowaway"));
     if std::env::args_os().any(|a| a == "--remove-data") {
         return remove_data(data);
@@ -52,8 +59,8 @@ fn main() {
         make_threads();
         return reader::serve(&name);
     }
-    // Edge gives up administrator rights, and any program could reach into
-    // the window of one that has them. Only the reader needs them.
+    // Any program could reach into the window of one that has administrator
+    // rights. Only the reader needs them.
     if guard::raised() {
         let tried = std::env::args_os().any(|a| a == system::AGAIN);
         if tried || system::step_down().is_err() {
@@ -67,7 +74,8 @@ fn main() {
     if std::env::args_os().any(|a| a == clock::FLAG) {
         return clock::run(data);
     }
-    let wanted = startup::wanted(words());
+    let to_update = startup::to_update(words());
+    let place = startup::wanted(words());
     // If there is one open, that one comes to the front instead.
     let mut door = None;
     for _ in 0..100 {
@@ -75,7 +83,7 @@ fn main() {
         if door.is_some() {
             break;
         }
-        if once::knock(Which::Window, wanted.as_deref().unwrap_or_default()) {
+        if once::knock(Which::Window, if to_update { startup::UPDATE } else { place.as_deref().unwrap_or_default() }) {
             return;
         }
         // The one that is there is just closing.
@@ -83,12 +91,16 @@ fn main() {
     }
     make_threads();
     let settings = data.as_deref().map(Settings::load).unwrap_or_default();
-    let first = wanted.or_else(|| startup::place(&format!("{}:", settings.first?)));
+    let wanted = match place.or_else(|| startup::place(&format!("{}:", settings.first?))) {
+        _ if to_update => Wanted::Update,
+        Some(place) => Wanted::Place(place),
+        None => Wanted::Nothing,
+    };
 
     if let Some(data) = &data {
         tidy(data.clone());
     }
-    window::open(data, settings, first, door);
+    window::open(data, settings, wanted, door);
 }
 
 /// What other versions left behind, and what one of them may have ended.
@@ -99,6 +111,8 @@ fn tidy(data: PathBuf) {
     std::thread::spawn(move || {
         // What earlier versions kept of running as administrator.
         let _ = std::fs::remove_dir_all(data.join("Administrator"));
+        // Those before 0.5 showed their window with Edge, which kept 60 MB.
+        let _ = std::fs::remove_dir_all(data.join("EBWebView"));
         history::forget(&data.join("Sizes"), " admin");
         // It ends when a new version is installed.
         if startup::now() == Start::Clock {
@@ -146,7 +160,7 @@ fn remove_data(data: Option<PathBuf>) {
         if mine && safe {
             return;
         }
-        // The window's browser takes a moment to let go of its files.
+        // Something that just ended takes a moment to let go of its files.
         std::thread::sleep(Duration::from_millis(250));
     }
 }

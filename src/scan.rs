@@ -296,7 +296,7 @@ pub fn shrunk_size(path: &Path) -> Option<u64> {
     (low != u32::MAX).then_some((high as u64) << 32 | low as u64)
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Drive {
     pub letter: String,
     pub label: String,

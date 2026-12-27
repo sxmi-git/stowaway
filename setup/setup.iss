@@ -59,9 +59,12 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\stowaway.exe"; Tasks: desktop
 
 [Files]
 Source: "{#Bin}\stowaway.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Bin}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; DestName: "Licence.txt"; Flags: ignoreversion
-Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "Library licences.txt"; Flags: ignoreversion
+Source: "..\LICENSE.txt"; DestDir: "{app}"; DestName: "Licence.txt"; Flags: ignoreversion
+Source: "library-licences.txt"; DestDir: "{app}"; DestName: "Library licences.txt"; Flags: ignoreversion
+
+[InstallDelete]
+; Versions before 0.5 needed it to show their window.
+Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Run]
 ; Opened by the person signed in, not as administrator.

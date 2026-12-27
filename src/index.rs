@@ -59,12 +59,17 @@ pub struct List {
     names: String,
     lower: String,
     /// Where each name ends in the two strings.
-    name_ends: Vec<usize>,
-    lower_ends: Vec<usize>,
+    name_ends: Vec<u32>,
+    lower_ends: Vec<u32>,
     size: Vec<u64>,
     time: Vec<u32>,
     kind: Vec<u8>,
     id: Vec<u64>,
+}
+
+/// Where something ends, in half the room. There is no drive with 4 GB of names.
+fn end(at: usize) -> u32 {
+    u32::try_from(at).expect("more names than fit")
 }
 
 impl List {
@@ -84,7 +89,7 @@ impl List {
     }
 
     fn name(&self, i: usize) -> &str {
-        &self.names[if i == 0 { 0 } else { self.name_ends[i - 1] }..self.name_ends[i]]
+        Index::part(&self.names, &self.name_ends, i)
     }
 
     pub fn push(&mut self, name: impl Iterator<Item = char>, e: Entry) {
@@ -98,8 +103,8 @@ impl List {
         } else {
             self.lower.push_str(&name.to_lowercase());
         }
-        self.name_ends.push(self.names.len());
-        self.lower_ends.push(self.lower.len());
+        self.name_ends.push(end(self.names.len()));
+        self.lower_ends.push(end(self.lower.len()));
         self.size.push(e.size);
         self.time.push(e.time);
         self.kind.push(if e.folder { FOLDER } else { 0 } | if e.unsure { UNSURE } else { 0 });
@@ -139,9 +144,11 @@ impl Index {
     /// Adds what is in one folder and returns the number of the first entry.
     pub fn add(&mut self, parent: u32, new: &List) -> u32 {
         let first = self.len();
-        let (names, lower) = (self.list.names.len(), self.list.lower.len());
+        let (names, lower) = (end(self.list.names.len()), end(self.list.lower.len()));
         self.list.names.push_str(&new.names);
         self.list.lower.push_str(&new.lower);
+        // If the last one fits, so do all before it.
+        let _ = (end(self.list.names.len()), end(self.list.lower.len()));
         self.list.name_ends.extend(new.name_ends.iter().map(|end| end + names));
         self.list.lower_ends.extend(new.lower_ends.iter().map(|end| end + lower));
         self.list.size.extend_from_slice(&new.size);
@@ -367,8 +374,8 @@ impl Index {
             moved[i] = list.len() as u32;
             list.names.push_str(old.name(i));
             list.lower.push_str(Self::part(&old.lower, &old.lower_ends, i));
-            list.name_ends.push(list.names.len());
-            list.lower_ends.push(list.lower.len());
+            list.name_ends.push(end(list.names.len()));
+            list.lower_ends.push(end(list.lower.len()));
             list.size.push(old.size[i]);
             list.time.push(old.time[i]);
             list.kind.push(old.kind[i]);
@@ -390,7 +397,7 @@ impl Index {
         open.iter().for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
         time.iter().for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
         self.parent.iter().for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
-        name_ends.iter().for_each(|n| out.extend_from_slice(&(*n as u32).to_le_bytes()));
+        name_ends.iter().for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
         out.extend_from_slice(kind);
         out.extend_from_slice(names.as_bytes());
     }
@@ -413,16 +420,16 @@ impl Index {
         let open = words(take(opened, 8)?).into_iter().collect();
         let time = halves(take(n, 4)?);
         let parent = halves(take(n, 4)?);
-        let name_ends: Vec<usize> = halves(take(n, 4)?).into_iter().map(|end| end as usize).collect();
+        let name_ends = halves(take(n, 4)?);
         let mut kind = take(n, 1)?.to_vec();
         let names = String::from_utf8(take(letters, 1)?.to_vec()).ok()?;
 
-        let ordered = name_ends.is_sorted() && name_ends.last() == Some(&names.len());
-        let whole = name_ends.par_iter().all(|end| names.is_char_boundary(*end));
+        let ordered = name_ends.is_sorted() && name_ends.last().is_some_and(|last| *last as usize == names.len());
+        let whole = name_ends.par_iter().all(|end| names.is_char_boundary(*end as usize));
         // What is around something comes before it, and is a folder.
         let nested = parent.first() == Some(&0)
             && (1..n).into_par_iter().all(|i| (parent[i] as usize) < i && kind[parent[i] as usize] & FOLDER != 0);
-        if !ordered || !whole || !nested || names[..name_ends[0]] != *base {
+        if !ordered || !whole || !nested || names[..name_ends[0] as usize] != *base {
             return None;
         }
         // Folders in folders without end would use up the stack later on.
@@ -441,22 +448,22 @@ impl Index {
         }
         // Done in parts at the same time. Each knows where it starts.
         const STEP: usize = 32 << 10;
-        let parts: Vec<(String, Vec<usize>)> = (0..n)
+        let parts: Vec<(String, Vec<u32>)> = (0..n)
             .into_par_iter()
             .step_by(STEP)
             .map(|from| {
                 let to = (from + STEP).min(n);
                 let mut at = if from == 0 { 0 } else { name_ends[from - 1] };
-                let text = &names[at..name_ends[to - 1]];
+                let text = &names[at as usize..name_ends[to - 1] as usize];
                 if text.is_ascii() {
                     let shift = at;
                     return (text.to_ascii_lowercase(), name_ends[from..to].iter().map(|end| end - shift).collect());
                 }
                 let mut lower = String::with_capacity(text.len() + 64);
-                let ends = name_ends[from..to].iter().map(|end| {
-                    lower.push_str(&names[at..*end].to_lowercase());
-                    at = *end;
-                    lower.len()
+                let ends = name_ends[from..to].iter().map(|to| {
+                    lower.push_str(&names[at as usize..*to as usize].to_lowercase());
+                    at = *to;
+                    end(lower.len())
                 });
                 let ends = ends.collect();
                 (lower, ends)
@@ -465,9 +472,10 @@ impl Index {
         let mut lower = String::with_capacity(names.len() + 1024);
         let mut lower_ends = Vec::with_capacity(n);
         for (text, ends) in parts {
-            let start = lower.len();
-            lower_ends.extend(ends.into_iter().map(|end| end + start));
+            let start = end(lower.len());
             lower.push_str(&text);
+            let _ = end(lower.len());
+            lower_ends.extend(ends.into_iter().map(|end| end + start));
         }
         let list = List { names, lower, name_ends, lower_ends, size, time, kind, id };
         Some((Index { base: base.to_string(), watch: None, list, parent, numbered: true }, open))
@@ -537,8 +545,8 @@ impl Index {
         all
     }
 
-    fn part<'a>(text: &'a str, ends: &[usize], i: usize) -> &'a str {
-        &text[if i == 0 { 0 } else { ends[i - 1] }..ends[i]]
+    fn part<'a>(text: &'a str, ends: &[u32], i: usize) -> &'a str {
+        &text[if i == 0 { 0 } else { ends[i - 1] as usize }..ends[i] as usize]
     }
     pub fn name(&self, i: usize) -> &str {
         Self::part(&self.list.names, &self.list.name_ends, i)
@@ -571,18 +579,18 @@ impl Index {
     pub fn containing(&self, part: &memchr::memmem::Finder, range: Range<usize>, mut each: impl FnMut(usize)) {
         let ends = &self.list.lower_ends;
         let mut i = range.start;
-        let mut at = if i == 0 { 0 } else { ends[i - 1] };
+        let mut at = if i == 0 { 0 } else { ends[i - 1] as usize };
         while i < range.end {
-            let text = &self.list.lower.as_bytes()[at..ends[range.end - 1]];
+            let text = &self.list.lower.as_bytes()[at..ends[range.end - 1] as usize];
             let Some(found) = part.find(text) else { return };
             at += found;
-            i += ends[i..range.end].partition_point(|end| *end <= at);
+            i += ends[i..range.end].partition_point(|end| *end as usize <= at);
             if i >= range.end {
                 return;
             }
-            if at + part.needle().len() <= ends[i] {
+            if at + part.needle().len() <= ends[i] as usize {
                 each(i);
-                at = ends[i];
+                at = ends[i] as usize;
                 i += 1;
             } else {
                 // It runs from one name into the next.

@@ -4,7 +4,7 @@ use std::{env, fs, path::Path};
 
 fn main() {
     println!("cargo:rerun-if-changed=explanations");
-    println!("cargo:rerun-if-changed=assets");
+    println!("cargo:rerun-if-changed=assets/stowaway.ico");
     let root = env::var("CARGO_MANIFEST_DIR").unwrap();
     let mut files: Vec<_> = fs::read_dir(Path::new(&root).join("explanations"))
         .unwrap()

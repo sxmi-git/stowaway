@@ -43,7 +43,7 @@ pub struct Explanation {
     pub if_deleted: String,
     #[serde(default)]
     pub how: String,
-    /// One of the pictures in `ui/icons.js`.
+    /// One of the pictures in `page/icons.rs`.
     pub icon: String,
     /// Which of Stowaway's own tools deals with this.
     #[serde(default)]
@@ -72,7 +72,7 @@ pub fn load() -> Vec<Explanation> {
         .collect()
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Item {
     pub name: String,
     pub verdict: Verdict,
@@ -599,8 +599,7 @@ mod tests {
             assert!((e.each && e.group.is_empty()) || names.insert(name.clone()), "{name} is there twice");
             assert!(e.each || e.group.is_empty(), "{name} has a group but no parts");
             assert!(!e.paths.is_empty(), "{} has no paths", e.name);
-            let icons = include_str!("../ui/icons.js");
-            assert!(icons.contains(&format!("\n  {}: ", e.icon)), "{} has no picture called {}", e.name, e.icon);
+            assert!(e.icon == "folder" || crate::page::icons::named(&e.icon) != crate::page::icons::FOLDER, "{} has no picture called {}", e.name, e.icon);
             for p in &e.paths {
                 assert!(p.starts_with('{') || p.starts_with("**/"), "{}: {p}", e.name);
                 assert!(!p.contains('\\'), "{}: use / in {p}", e.name);

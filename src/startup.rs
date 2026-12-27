@@ -12,6 +12,8 @@ use windows_sys::Win32::System::Registry::*;
 
 /// Followed by the folder or drive to look through.
 pub const LOOK: &str = "--look";
+/// To install a newer version, after a press on its notification.
+pub const UPDATE: &str = "--update";
 
 const NAME: &str = "Stowaway";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -92,6 +94,14 @@ pub fn set(start: Start) -> io::Result<()> {
     gone(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(SWITCHED).as_ptr(), name.as_ptr()) })
 }
 
+/// A number that Windows keeps about the person who is signed in.
+pub fn read_number(key: &str, name: &str) -> Option<u32> {
+    let (key, name) = (wide(key), wide(name));
+    let (mut number, mut size) = (0u32, 4);
+    let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &raw mut number as _, &mut size) };
+    (found == 0).then_some(number)
+}
+
 /// Whether folders have Stowaway in their right-click menu.
 pub fn in_menu() -> bool {
     MENUS.iter().all(|key| text(&format!(r"{key}\command"), None).is_some())
@@ -117,6 +127,11 @@ pub fn forget() {
         let _ = set(Start::Nothing);
         let _ = set_menu(false);
     });
+}
+
+/// Whether this was opened to install a newer version, from a notification.
+pub fn to_update(mut words: impl Iterator<Item = String>) -> bool {
+    words.any(|word| word == UPDATE)
 }
 
 /// The folder or drive that this was opened for.
@@ -161,5 +176,7 @@ mod tests {
         assert_eq!(line(&["stowaway.exe", LOOK, &windows]).map(|p| p.to_lowercase()), Some(windows.to_lowercase()));
         assert_eq!(line(&["stowaway.exe", &windows]), None);
         assert_eq!(line(&["stowaway.exe", LOOK]), None);
+        let update = |words: &[&str]| to_update(words.iter().map(|w| w.to_string()));
+        assert!(update(&["stowaway.exe", UPDATE]) && !update(&["stowaway.exe"]) && !update(&["stowaway.exe", LOOK, "C:"]));
     }
 }

@@ -1,0 +1,7 @@
+name = "Go build cache"
+verdict = "safe"
+paths = ["{local}/go-build"]
+what = "Parts of Go programs that were built before, kept so that the next build is quick."
+if_deleted = "They are made again. The next build takes longer."
+how = "In Terminal run: go clean -cache"
+icon = "code"

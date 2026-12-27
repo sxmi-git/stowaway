@@ -22,7 +22,7 @@ struct Snapshot {
     folders: BTreeMap<String, u64>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Change {
     pub path: String,
     pub was: u64,

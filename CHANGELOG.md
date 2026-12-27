@@ -1,5 +1,18 @@
 # Changes
 
+## 0.5.0
+
+- Stowaway draws its own window now. Microsoft Edge no longer runs inside it, so it
+  opens sooner and uses less memory. It looks the same as before.
+- When a new version is out, Windows shows a notification. Press it to install. Settings
+  can turn that off.
+- "Scan again", or F5, looks through the same place once more.
+- Drop a folder or drive on the window to look through it.
+- The taskbar shows how far a scan, a move or anything else that takes a while is, and
+  lights up when it is done and you are busy elsewhere.
+- Left open for days, it still notices new versions.
+- Two more explanations: Yarn's cache and Go's build cache.
+
 ## 0.4.0
 
 - Stowaway can start with Windows, if you want: as an icon beside the clock that opens

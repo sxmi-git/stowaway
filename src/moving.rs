@@ -38,7 +38,7 @@ pub struct Plan {
     pub to: PathBuf,
 }
 
-#[derive(serde::Serialize, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Moved {
     pub files: u64,
     pub bytes: u64,

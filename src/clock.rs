@@ -1,16 +1,16 @@
 //! Waits beside the clock, for whoever wants Stowaway to be there from the
 //! start. This is the program with nothing but an icon: a press opens the
-//! window, and it can say when a drive is almost full. It never scans.
+//! window, and it can say when a drive is almost full or a newer version is
+//! out. It never scans.
 
 use crate::once::{self, Which};
 use crate::scan::{self, Drive, wide};
 use crate::settings::Settings;
-use crate::startup;
+use crate::{notice, startup, update};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::*;
@@ -21,16 +21,26 @@ pub const FLAG: &str = "--beside-clock";
 const QUIT: &str = "quit";
 
 const PRESSED: u32 = WM_APP + 1;
+/// There is a newer version.
+const NEWER: u32 = WM_APP + 2;
 const OPEN: usize = 1;
 const CLOSE: usize = 2;
 const GB: u64 = 1 << 30;
 
+/// What a notification can be about.
+#[derive(Clone)]
+enum Said {
+    Full(String),
+    Newer,
+}
+
 #[derive(Default)]
 struct Clock {
     data: Option<PathBuf>,
-    /// The drives it has mentioned, and the last one.
+    /// The drives it has mentioned.
     told: HashSet<String>,
-    last: Option<String>,
+    /// What the last notification was about.
+    last: Option<Said>,
     shown: bool,
 }
 
@@ -87,9 +97,6 @@ pub fn run(data: Option<PathBuf>) {
 }
 
 unsafe extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    static TASKBAR: OnceLock<u32> = OnceLock::new();
-    // Sent when File Explorer has started again and has forgotten all icons.
-    let taskbar = *TASKBAR.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
     match message {
         PRESSED => match l as u32 & 0xFFFF {
             NIN_SELECT | NIN_KEYSELECT => open(None),
@@ -97,6 +104,10 @@ unsafe extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_CONTEXTMENU => menu(window, w as i16 as i32, (w >> 16) as i16 as i32),
             _ => {}
         },
+        NEWER => {
+            notice::say_update(window, &update::written([(w >> 16) as u32, w as u32 & 0xFFFF, l as u32]));
+            CLOCK.with_borrow_mut(|clock| clock.last = Some(Said::Newer));
+        }
         WM_TIMER => {
             look(window);
             mention(window);
@@ -110,10 +121,10 @@ unsafe extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             DestroyWindow(window);
         },
         WM_DESTROY => unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &about(window));
+            notice::hide(window);
             PostQuitMessage(0);
         },
-        _ if message == taskbar => {
+        _ if message == notice::forgotten() => {
             CLOCK.with_borrow_mut(|clock| clock.shown = false);
             look(window);
         }
@@ -124,53 +135,12 @@ unsafe extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM)
 
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
-fn about(window: HWND) -> NOTIFYICONDATAW {
-    let mut icon: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-    icon.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-    (icon.hWnd, icon.uID, icon.uCallbackMessage) = (window, 1, PRESSED);
-    icon
-}
-
-/// As much of a text as there is room for, and an end.
-fn fill(room: &mut [u16], text: &str) {
-    let most = room.len() - 1;
-    let mut at = 0;
-    for c in text.chars() {
-        let mut two = [0; 2];
-        let c = c.encode_utf16(&mut two);
-        if at + c.len() > most {
-            break;
-        }
-        room[at..at + c.len()].copy_from_slice(c);
-        at += c.len();
-    }
-    room[at..].fill(0);
-}
-
-/// Shows the icon, or brings what it says up to date.
+/// Shows the icon, or brings what it says up to date. If there is no place for
+/// it yet, the timer or the taskbar brings this back here.
 fn look(window: HWND) {
-    static ICON: OnceLock<isize> = OnceLock::new();
-    let picture = *ICON.get_or_init(|| unsafe {
-        let (wide, high) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-        // The program's own icon has number 1.
-        LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, wide, high, 0) as isize
-    });
-    let mut icon = about(window);
-    icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-    icon.hIcon = picture as HICON;
-    fill(&mut icon.szTip, &tip(&scan::drives()));
     let shown = CLOCK.with_borrow(|clock| clock.shown);
-    unsafe {
-        if shown && Shell_NotifyIconW(NIM_MODIFY, &icon) != 0 {
-            return;
-        }
-        // While Windows is starting there may be no place for it yet. Then
-        // the timer or the taskbar brings this back here.
-        let shown = Shell_NotifyIconW(NIM_ADD, &icon) != 0;
-        icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, &icon);
-        CLOCK.with_borrow_mut(|clock| clock.shown = shown);
-    }
+    let shown = notice::show(window, PRESSED, &tip(&scan::drives()), shown);
+    CLOCK.with_borrow_mut(|clock| clock.shown = shown);
 }
 
 fn tip(drives: &[Drive]) -> String {
@@ -195,28 +165,37 @@ fn news(told: &mut HashSet<String>, drives: Vec<Drive>) -> Option<Drive> {
     drives.into_iter().filter(|d| d.fixed && d.free < too_little(d.total)).find(|d| told.insert(d.letter.clone()))
 }
 
-/// Says that a drive is almost full, if the person wants to hear that.
+/// Says that a drive is almost full, or that there is a newer version, if the
+/// person wants to hear that.
 fn mention(window: HWND) {
-    let wanted = CLOCK.with_borrow(|clock| clock.data.as_deref().map(Settings::load).unwrap_or_default().full);
-    if !wanted {
+    let data = CLOCK.with_borrow(|clock| clock.data.clone());
+    let settings = data.as_deref().map(Settings::load).unwrap_or_default();
+    let full = settings.full.then(|| CLOCK.with_borrow_mut(|clock| news(&mut clock.told, scan::drives()))).flatten();
+    if let Some(drive) = full {
+        let text = format!("There is {} left. Press here to see what can go.", written(drive.free));
+        notice::say(window, &format!("{} is almost full", drive.letter), &text, true);
+        CLOCK.with_borrow_mut(|clock| clock.last = Some(Said::Full(drive.letter)));
+        // One at a time.
         return;
     }
-    let Some(drive) = CLOCK.with_borrow_mut(|clock| news(&mut clock.told, scan::drives())) else { return };
-    let mut icon = about(window);
-    icon.uFlags = NIF_INFO;
-    icon.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
-    fill(&mut icon.szInfoTitle, &format!("{} is almost full", drive.letter));
-    fill(&mut icon.szInfo, &format!("There is {} left. Press here to see what can go.", written(drive.free)));
-    CLOCK.with_borrow_mut(|clock| clock.last = Some(drive.letter));
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
+    let Some(data) = data.filter(|_| settings.updates && settings.notify) else { return };
+    let there = window as isize;
+    // GitHub can take a while to answer, and the icon must not.
+    std::thread::spawn(move || {
+        let _ = update::look(&data, false);
+        if let Some([a, b, c]) = update::to_mention(&data) {
+            unsafe { PostMessageW(there as HWND, NEWER, (a as usize) << 16 | b as usize, c as isize) };
+        }
+    });
 }
 
-fn open(drive: Option<String>) {
+fn open(said: Option<Said>) {
     // Windows let this one come to the front because it was pressed. That goes
     // on to the window, whichever program that turns out to be.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    match &drive {
-        Some(drive) => open_me(&[startup::LOOK, drive]),
+    match &said {
+        Some(Said::Full(drive)) => open_me(&[startup::LOOK, drive]),
+        Some(Said::Newer) => open_me(&[startup::UPDATE]),
         None => open_me(&[]),
     }
 }
@@ -269,15 +248,10 @@ mod tests {
     }
 
     #[test]
-    fn texts_fit() {
+    fn says_how_much_is_free() {
         let all: Vec<Drive> = (b'A'..=b'Z').map(|l| drive(&format!("{}:", l as char), 4000, 1024, true)).collect();
-        let mut room = [1u16; 128];
-        fill(&mut room, &tip(&all));
-        let text = String::from_utf16(&room[..room.iter().position(|c| *c == 0).unwrap()]).unwrap();
-        assert!(text.starts_with("Stowaway\nA: 1.0 TB free\nB:") && text.len() <= 127, "{text}");
-        let mut room = [1u16; 4];
-        fill(&mut room, "ab😀");
-        assert_eq!(room, [b'a' as u16, b'b' as u16, 0, 0]);
+        let text = tip(&all);
+        assert!(text.starts_with("Stowaway\nA: 1.0 TB free\nB:"), "{text}");
         assert_eq!((written(8 * GB + GB / 4), written(331 * GB)), ("8.2 GB".into(), "331 GB".into()));
     }
 }

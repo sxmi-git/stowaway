@@ -5,7 +5,7 @@
 //! with fixed arguments.
 
 use crate::scan::{drive, wide};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{fs, io};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
@@ -23,7 +23,7 @@ const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
 const AUTOMATIC: &str = r"?:\pagefile.sys";
 const GB: u64 = 1 << 30;
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Status {
     /// The drive Windows is on. The other two files are there.
     pub drive: String,
@@ -38,7 +38,7 @@ pub struct Status {
     pub memory: u64,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Hibernation {
     Off,
@@ -46,7 +46,7 @@ pub enum Hibernation {
     Full,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Page {
     /// Windows picks the size.
@@ -386,6 +386,18 @@ pub fn words(key: &str, name: &str) -> Option<String> {
 /// Free space on the Windows drive.
 pub fn free() -> u64 {
     drive(&windows_folder()[..2]).map_or(0, |d| d.free)
+}
+
+/// Gives Windows back memory that isn't needed any more. Otherwise much of what
+/// a scan took stays set aside for the next one.
+pub fn give_back() {
+    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::SystemServices::*;
+    let how = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    unsafe {
+        HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, &raw const how as _, size_of_val(&how));
+        HeapCompact(GetProcessHeap(), 0);
+    }
 }
 
 #[cfg(test)]

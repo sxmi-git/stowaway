@@ -1,8 +1,7 @@
 //! Reads drives with administrator rights, on behalf of the window.
 //!
-//! The window never has those rights: Microsoft Edge draws it and gives them
-//! up when it starts, and other programs of the same person can reach into it.
-//! So a second copy of this program gets them, once Windows has asked. All it
+//! The window never has those rights, because other programs of the same person
+//! can press its buttons. So a second copy of this program gets them, once Windows has asked. All it
 //! can do is read a drive's own table of files and hand over the names, sizes
 //! and dates. It writes, deletes and starts nothing, and ends when the window
 //! does.

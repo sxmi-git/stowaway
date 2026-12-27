@@ -18,6 +18,8 @@ pub struct Settings {
     pub remember: bool,
     /// Look for a new version once a day.
     pub updates: bool,
+    /// Say so with a notification when there is one.
+    pub notify: bool,
     /// The drive to scan as soon as the window opens.
     pub first: Option<char>,
     /// Say when a drive is almost full, while waiting beside the clock.
@@ -45,6 +47,7 @@ impl Default for Settings {
             admin: false,
             remember: true,
             updates: true,
+            notify: true,
             first: None,
             full: true,
         }

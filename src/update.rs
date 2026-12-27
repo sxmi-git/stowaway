@@ -35,6 +35,7 @@ const TRY: Option<&str> = option_env!("STOWAWAY_TRY_UPDATES_FROM");
 const LARGEST: u64 = 200 << 20;
 const DAY: u64 = 86400;
 const SETUP: &str = "Stowaway Setup.exe";
+const ASKED: &str = "updates.json";
 
 pub type Version = [u32; 3];
 
@@ -263,29 +264,55 @@ pub fn tidy(folder: &Path) {
 }
 
 /// When GitHub was last asked, and what it said.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+#[serde(default)]
 pub struct Asked {
     time: u64,
     version: Version,
+    /// The version that the person has heard about.
+    told: Version,
 }
 
 impl Asked {
-    pub fn load(file: &Path) -> Asked {
-        guard::read(file, 4096).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    pub fn load(data: &Path) -> Asked {
+        guard::read(&data.join(ASKED), 4096).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
-    pub fn save(file: &Path, version: Version) {
-        let asked = Asked { time: crate::query::now(), version };
-        let _ = guard::write(file, &serde_json::to_vec(&asked).unwrap_or_default());
+    fn save(&self, data: &Path) {
+        let _ = guard::as_user(|| guard::write(&data.join(ASKED), &serde_json::to_vec(self).unwrap_or_default()));
     }
 
-    pub fn long_ago(&self) -> bool {
+    fn long_ago(&self) -> bool {
         crate::query::now().abs_diff(self.time) >= DAY
     }
 
     pub fn newer(&self) -> Option<Version> {
         Some(self.version).filter(|v| *v > mine())
     }
+}
+
+/// Looks for a newer version and remembers the answer: at once if somebody is
+/// waiting for it, and otherwise once a day. Nothing if it wasn't time yet.
+pub fn look(data: &Path, now: bool) -> Option<Result<Release, String>> {
+    let asked = Asked::load(data);
+    if !now && !asked.long_ago() {
+        return None;
+    }
+    let release = newest(now);
+    if let Ok(release) = &release {
+        // Whoever asks sees the answer.
+        let told = if now { release.version } else { asked.told };
+        Asked { time: crate::query::now(), version: release.version, told }.save(data);
+    }
+    Some(release)
+}
+
+/// A newer version that nobody has been told about, only once for each.
+pub fn to_mention(data: &Path) -> Option<Version> {
+    let asked = Asked::load(data);
+    let version = asked.newer().filter(|version| *version != asked.told)?;
+    Asked { told: version, ..asked }.save(data);
+    Some(version)
 }
 
 /// For tests: the checksum of a file as it is written down.
@@ -414,6 +441,24 @@ mod tests {
         }
         assert!(mine() >= [0, 3, 0]);
         assert_eq!(written(mine()), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn each_newer_version_is_mentioned_once() {
+        let folder = std::env::temp_dir().join("stowaway-mention-test");
+        std::fs::create_dir_all(&folder).unwrap();
+        let hears = |version: Version| {
+            Asked { version, ..Asked::load(&folder) }.save(&folder);
+            to_mention(&folder)
+        };
+        let [a, b, c] = mine();
+        assert_eq!(hears([a, b, c]), None);
+        let (next, after) = ([a, b, c + 1], [a, b + 1, 0]);
+        assert_eq!((hears(next), hears(next), to_mention(&folder)), (Some(next), None, None));
+        assert_eq!((hears(after), hears(after)), (Some(after), None));
+        // Once it is installed there is nothing to say.
+        assert_eq!(hears(mine()), None);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

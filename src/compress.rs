@@ -39,7 +39,7 @@ const POINTLESS: &[&str] = &[
     "vhd", "vhdx", "vmdk", "webm", "webp", "wma", "wmv", "xlsx", "xz", "zip", "zst",
 ];
 
-#[derive(serde::Serialize, Default, Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub before: u64,
     pub after: u64,

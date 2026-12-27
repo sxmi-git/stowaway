@@ -1,0 +1,914 @@
+//! Pressing something in the list makes it pop out, with everything that is in
+//! it and how much each part takes up: as another stack, or as a list if that is
+//! what Settings says. Folders in there open in the same place.
+
+use super::bits::{size as size_of, *};
+use super::map::{colour_of_type, type_of};
+use super::pieces::{self, LINE as TEXT, Piece, Pieces, Tint, Way};
+use super::storage::{place_of, row_of, tag_item, together, verdict};
+use super::tags::Tagged;
+use super::told::{Away, How, Inside, Kids, Node};
+use super::{At, Page, icons};
+use crate::app::{Ask, Thing};
+use crate::explain::{Item, Tool, Verdict};
+use crate::settings;
+use crate::ui::clipboard;
+use crate::ui::colour::Colour;
+use crate::ui::el::{Act, El, Id, Place, Poke, canvas, col, drawn, icon, id, layers, row, space, text};
+use crate::ui::gfx::Gfx;
+use crate::ui::motion::{Curve, LONG, Play, Pose, QUICK, SOON};
+use crate::ui::shape::Rect;
+use crate::ui::text::{Font, Wrap};
+use crate::ui::{Fresh, Key, Mods, Pointer};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A folder that was opened on the way in.
+#[derive(Clone)]
+struct Step {
+    key: String,
+    name: String,
+    path: String,
+    node: Node,
+    size: u64,
+    files: u64,
+    /// Not a folder but the slab of smaller things: the same folder without its
+    /// so many largest parts.
+    skip: usize,
+}
+
+/// Something in what is open.
+#[derive(Clone)]
+pub struct Line {
+    key: String,
+    name: String,
+    size: u64,
+    files: u64,
+    node: Node,
+    path: String,
+    /// Where it is, when they are all somewhere else.
+    about: Option<String>,
+    picture: &'static str,
+    file: bool,
+    open: bool,
+    kind: Is,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Thing,
+    /// Everything too small to be named.
+    Small,
+    /// Everything after so many.
+    Rest(usize),
+}
+
+/// Something was deleted, so the figures have to be brought up to date.
+struct Again {
+    trail: Vec<Step>,
+    cuts: Vec<Away>,
+    told: Option<Inside>,
+}
+
+pub struct Pop {
+    item: Item,
+    pub i: usize,
+    told: Inside,
+    /// The way in.
+    trail: Vec<Step>,
+    /// What is in the last folder of that.
+    kids: Option<Kids>,
+    /// Where to go once it is known what is there, whether that is further in,
+    /// and what to go through.
+    wait: Option<(Vec<Step>, bool, Option<String>)>,
+    again: Option<Again>,
+    /// On its way back into its row.
+    going: bool,
+    lines: Rc<Vec<Line>>,
+    stack: Option<Rc<RefCell<Pieces>>>,
+    /// How large that is.
+    size: (f32, f32),
+    /// Which line the pointer is on, here or in the stack.
+    over: Option<usize>,
+    /// The blank explanation was copied, or couldn't be.
+    copied: Option<bool>,
+}
+
+/// The folder that is open. Nothing while that is the item itself.
+fn folder_in(trail: &[Step]) -> Option<&Step> {
+    trail.iter().rfind(|step| step.skip == 0)
+}
+
+impl Pop {
+    /// Whether there is anything in it to show.
+    fn has_parts(&self) -> bool {
+        self.told.parts.len() > 1 || self.told.kids.as_ref().is_some_and(|k| !k.shown.is_empty() || k.rest > 0)
+    }
+
+    /// Everything in what is open, the largest first.
+    fn parts(&self) -> Vec<Line> {
+        let open = folder_in(&self.trail);
+        let (from, inside) = match (open, &self.told.parts[..]) {
+            (Some(step), _) => (Some((&step.node, &step.path)), self.kids.as_ref()),
+            (None, [only]) => (Some((&only.node, &only.path)), self.told.kids.as_ref()),
+            _ => (None, None),
+        };
+        let mut all: Vec<Line> = match (from, inside) {
+            (Some((node, path)), Some(kids)) => kids
+                .shown
+                .iter()
+                .map(|k| {
+                    let path = format!("{path}\\{}", k.name);
+                    let picture = if k.file { icons::DOC } else { icons::FOLDER };
+                    let node = [&node[..], &[k.at]].concat();
+                    Line { key: path.clone(), name: k.name.clone(), size: k.size, files: k.files, node, path, about: None, picture, file: k.file, open: k.open, kind: Is::Thing }
+                })
+                .collect(),
+            _ => {
+                // One of many places, such as each game of a launcher.
+                let apart = !together(&self.item);
+                let line = |k: &super::told::Part| Line {
+                    key: k.path.clone(),
+                    name: k.name.clone(),
+                    size: k.size,
+                    files: k.files,
+                    node: k.node.clone(),
+                    path: k.path.clone(),
+                    about: apart.then(|| around(&k.path).to_string()),
+                    picture: if k.file { icons::DOC } else { icons::named(&self.item.icon) },
+                    file: k.file,
+                    open: k.open,
+                    kind: Is::Thing,
+                };
+                self.told.parts.iter().map(line).collect()
+            }
+        };
+        if let Some(kids) = inside.filter(|k| k.rest > 0) {
+            all.push(bundle("small".into(), "Smaller files".into(), kids.rest, kids.rest_files, Is::Small));
+        }
+        all.drain(..self.trail.last().map_or(0, |s| s.skip).min(all.len()));
+        all
+    }
+
+    /// Works out what is shown, and makes a stack of it. `way` says how the last
+    /// one goes over into it, if it does.
+    fn fill(&mut self, stacked: bool, size: (f32, f32), way: impl Fn(&[Line]) -> Option<Way>, wait: f32) {
+        let mut parts = self.parts();
+        if let Some(step) = self.trail.last_mut().filter(|s| s.skip > 0) {
+            (step.size, step.files) = sum(&parts);
+        }
+        let most = if stacked { pieces::most(size.1) } else { usize::MAX };
+        if parts.len() > most {
+            let rest = parts.split_off(most - 1);
+            let skip = self.trail.last().map_or(0, |s| s.skip) + most - 1;
+            let (bytes, files) = sum(&rest);
+            parts.push(bundle(format!("more {skip}"), count(rest.len() as u64, "smaller thing"), bytes, files, Is::Rest(skip)));
+        }
+        self.lines = Rc::new(parts);
+        self.size = size;
+        self.over = None;
+        if !stacked || self.lines.is_empty() {
+            self.stack = None;
+            return;
+        }
+        // Slabs of the same colour are told apart by being lighter or darker.
+        const TONES: [f32; 5] = [1.0, 0.86, 1.12, 0.93, 1.05];
+        let layers = self.lines.iter().enumerate().map(|(n, k)| Piece {
+            key: k.key.clone(),
+            size: k.size,
+            tint: match k.kind {
+                Is::Thing if k.file => Tint::Own(colour_of_type(&type_of(&k.name))),
+                Is::Thing => Tint::Tone(Some(self.item.verdict), TONES[n % 5]),
+                _ => Tint::Tone(Some(Verdict::Unknown), TONES[n % 5]),
+            },
+        });
+        let layers: Vec<Piece> = layers.collect();
+        let way = way(&self.lines);
+        let still = way.is_none() && wait == 0.0;
+        match &self.stack {
+            Some(stack) => {
+                let was = stack.replace(Pieces::new(vec![], size, None, 0.0, true));
+                stack.replace(Pieces::new(layers, size, way.map(|way| (was, way)), wait, still));
+            }
+            None => self.stack = Some(Rc::new(RefCell::new(Pieces::new(layers, size, None, wait, still)))),
+        }
+    }
+
+    fn whole(&self) -> (u64, u64) {
+        (self.told.parts.iter().map(|k| k.size).sum(), self.told.parts.iter().map(|k| k.files).sum())
+    }
+}
+
+fn sum(parts: &[Line]) -> (u64, u64) {
+    (parts.iter().map(|k| k.size).sum(), parts.iter().map(|k| k.files).sum())
+}
+
+fn bundle(key: String, name: String, size: u64, files: u64, kind: Is) -> Line {
+    Line { key, name, size, files, node: vec![], path: String::new(), about: None, picture: icons::LAYERS, file: false, open: kind != Is::Small, kind }
+}
+
+/// Between the edge of the box and where that of its row would be.
+const INSET: f32 = 11.0;
+/// Nothing cut off, and room for the shadow.
+const OUT: Pose = Pose { cut: Some(([-90.0; 4], 12.0)), ..Pose::STILL };
+
+/// How the box has to be moved and cut to lie exactly on its row, and how far
+/// the size in it is from its place then.
+fn folded(row: Rect, pop: Rect) -> (Pose, f32) {
+    let (right, bottom) = ((pop.w - INSET - row.w).max(0.0), (pop.h - INSET - row.h).max(0.0));
+    let pose = Pose { cut: Some(([INSET, right, bottom, INSET], 8.0)), ..Pose::moved(row.x - pop.x - INSET, row.y - pop.y - INSET) };
+    (pose, (41.0 - right).min(0.0))
+}
+
+fn line_id(line: &Line) -> Id {
+    id(("piece", &line.key))
+}
+
+fn tag_line(line: &Line) -> Tagged {
+    Tagged { name: line.name.clone(), paths: vec![line.path.clone()], what: Thing::Node(line.node.clone()) }
+}
+
+impl Page {
+    fn stacked(&self) -> bool {
+        matches!(self.settings.inside, settings::Inside::Stack)
+    }
+
+    pub(super) fn open_item(&mut self, i: usize) {
+        let Some(f) = self.found.clone().filter(|_| self.pop.is_none()) else { return };
+        let Some(item) = f.items.get(i) else { return };
+        if self.cut.filter_hides(item.verdict) {
+            self.cut.show_all();
+            self.ui.glide(id("list"), Fresh::Appear);
+        }
+        self.ui.reveal(row_of(item));
+        self.cut.open = Some(i);
+        // It pops out once it is known what is in it, so that it has its full
+        // size.
+        self.ask(Ask::Inside { item: i });
+    }
+
+    pub(super) fn got_inside(&mut self, told: Inside) {
+        if self.pop.as_ref().is_some_and(|pop| pop.again.is_some()) {
+            return self.pop_again(told);
+        }
+        let Some(f) = self.found.clone().filter(|_| self.at == At::Storage && self.pop.is_none()) else { return };
+        let Some(item) = f.items.get(told.item).filter(|_| self.cut.open == Some(told.item)) else { return };
+        let mut pop = Pop {
+            item: item.clone(),
+            i: told.item,
+            told,
+            trail: vec![],
+            kids: None,
+            wait: None,
+            again: None,
+            going: false,
+            lines: Rc::default(),
+            stack: None,
+            size: (0.0, 0.0),
+            over: None,
+            copied: None,
+        };
+        let stacked = self.stacked();
+        pop.fill(stacked, self.list_size(), |_| None, SOON);
+        let first = pop.lines.iter().find(|l| l.open).map_or(id(("small", "shut")), line_id);
+        let bare = !pop.has_parts();
+        self.pop = Some(pop);
+        self.ui.focus(first);
+        self.ui.settle(id("pop"));
+        self.ui.after(move |page| {
+            let Some(pop) = &page.pop else { return };
+            let row = row_of(&pop.item);
+            // It grows out of its row, whose place is empty for as long as it is
+            // out.
+            match page.folded_onto(row) {
+                Some((pose, figure)) => {
+                    page.ui.play(id("pop"), Play::new(pose, OUT).time(LONG).curve(Curve::Travel));
+                    page.ui.play(id("pop figure"), Play::new(Pose::moved(figure, 0.0), Pose::STILL).time(LONG).curve(Curve::Travel));
+                    for part in ["within", "aside", "shut"] {
+                        page.ui.play(id(("pop", part)), Play::appear().wait(QUICK));
+                    }
+                }
+                None => page.ui.play(id("pop"), Play::appear()),
+            }
+            page.ui.play(id("pop shade"), Play::appear().time(LONG));
+            if bare {
+                return;
+            }
+            if stacked { page.show_lines(SOON + 60.0) } else { page.grow_bars(QUICK) }
+        });
+    }
+
+    /// Where the box is when it lies on its row, if that can be seen.
+    fn folded_onto(&self, row: Id) -> Option<(Pose, f32)> {
+        let (row, list, pop) = (self.ui.rect(row)?, self.ui.rect(id("list"))?, self.ui.rect(id("pop"))?);
+        (row.bottom() > list.y && row.y < list.bottom()).then(|| folded(row, pop))
+    }
+
+    /// Back into its row.
+    fn pop_back(&mut self) {
+        let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going) else { return };
+        pop.going = true;
+        // The row shows the thing itself, not a folder in it.
+        let row = row_of(&pop.item);
+        self.close_tagger();
+        self.ui.stale();
+        let mut time = SOON;
+        match self.folded_onto(row) {
+            Some((pose, figure)) => {
+                for part in ["body", "shut"] {
+                    self.ui.play(id(("pop", part)), Play::new(Pose::STILL, Pose::GONE).time(QUICK).curve(Curve::Out).holds());
+                }
+                self.ui.play(id("pop figure"), Play::new(Pose::STILL, Pose::moved(figure, 0.0)).curve(Curve::Travel).holds());
+                self.ui.play(id("pop shade"), Play::new(Pose::STILL, Pose::GONE).curve(Curve::Out).holds());
+                self.ui.play(id("pop"), Play::new(OUT, pose).curve(Curve::Travel).holds());
+            }
+            None => {
+                time = QUICK;
+                self.ui.play(id("pop shade"), Play::new(Pose::STILL, Pose::GONE).time(QUICK).curve(Curve::Travel).holds());
+                self.ui.play(id("pop"), Play::new(Pose::STILL, Pose::GONE).time(QUICK).curve(Curve::Travel).holds());
+            }
+        }
+        let gone: Act = Rc::new(move |page: &mut Page| {
+            if page.pop.as_ref().is_some_and(|pop| pop.going) {
+                page.pop_done();
+                page.ui.focus(row);
+            }
+        });
+        if self.ui.calm { gone(self) } else { self.ui.later(time, gone) }
+    }
+
+    fn pop_done(&mut self) {
+        (self.pop, self.cut.open) = (None, None);
+        for part in ["pop", "pop figure", "pop shade"] {
+            self.ui.settle(id(part));
+        }
+        for part in ["body", "shut", "within", "aside"] {
+            self.ui.settle(id(("pop", part)));
+        }
+        self.ui.stale();
+    }
+
+    fn pop_keys(&mut self, key: Key, mods: Mods) -> bool {
+        let Some(pop) = self.pop.as_ref().filter(|pop| !pop.going) else { return false };
+        let deep = pop.trail.len();
+        match key {
+            Key::Escape if deep == 0 => self.pop_back(),
+            Key::Escape | Key::Backspace if deep > 0 => self.pop_to(deep - 1),
+            Key::Up | Key::Down if !mods.ctrl && !mods.alt && !pop.lines.is_empty() => {
+                let lines = pop.lines.clone();
+                let at = lines.iter().position(|l| self.ui.focused().is_some_and(|f| f == line_id(l) || self.ui.within(f, line_id(l))));
+                let next = match (at, key) {
+                    (None, _) => 0,
+                    (Some(at), Key::Up) => at.saturating_sub(1),
+                    (Some(at), _) => (at + 1).min(lines.len() - 1),
+                };
+                self.ui.focus_seen(line_id(&lines[next]));
+                if !self.stacked() {
+                    let high = line_height(&lines[next]);
+                    self.ui.reveal_part(id("parts"), (next as f32 * high, (next + 1) as f32 * high), 0.0);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // ---- Further in, and back out ---------------------------------------------
+
+    /// Opens something in there. It is shown once its contents have arrived.
+    fn pop_into(&mut self, line: &Line) {
+        let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going && pop.wait.is_none()) else { return };
+        let skip = if let Is::Rest(skip) = line.kind { skip } else { 0 };
+        let step = Step { key: line.key.clone(), name: line.name.clone(), path: line.path.clone(), node: line.node.clone(), size: line.size, files: line.files, skip };
+        let mut trail = pop.trail.clone();
+        trail.push(step);
+        pop.wait = Some((trail, true, Some(line.key.clone())));
+        if skip > 0 {
+            let kids = pop.kids.clone();
+            self.turn_pop(kids);
+        } else {
+            self.ask(Ask::Kids { node: line.node.clone() });
+        }
+    }
+
+    /// Back out, to so many folders deep.
+    fn pop_to(&mut self, deep: usize) {
+        let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going && pop.wait.is_none()) else { return };
+        let Some(through) = pop.trail.get(deep).map(|step| step.key.clone()) else { return };
+        let trail = pop.trail[..deep].to_vec();
+        let folder = folder_in(&trail).map(|step| step.node.clone());
+        pop.wait = Some((trail, false, Some(through)));
+        match folder {
+            Some(node) => self.ask(Ask::Kids { node }),
+            None => self.turn_pop(None),
+        }
+    }
+
+    /// Takes what is in a folder if that is what this waits for.
+    pub(super) fn pop_kids(&mut self, node: &Node, kids: Kids) -> Option<Kids> {
+        let same = |trail: &[Step]| folder_in(trail).is_some_and(|step| step.node == *node);
+        let Some(pop) = &mut self.pop else { return Some(kids) };
+        if pop.again.as_ref().is_some_and(|again| again.told.is_some() && same(&again.trail)) {
+            self.pop_shows(Some(kids));
+        } else if pop.wait.as_ref().is_some_and(|wait| same(&wait.0)) {
+            self.turn_pop(Some(kids));
+        } else {
+            return Some(kids);
+        }
+        None
+    }
+
+    /// Puts what has arrived in the place of what was there.
+    fn turn_pop(&mut self, kids: Option<Kids>) {
+        let (stacked, size) = (self.stacked(), self.list_size());
+        let Some(pop) = &mut self.pop else { return };
+        let Some((trail, into, through)) = pop.wait.take() else { return };
+        let before = pop.lines.clone();
+        (pop.trail, pop.kids) = (trail, kids);
+        let find = |lines: &[Line]| lines.iter().position(|l| Some(&l.key) == through.as_ref());
+        let from = find(&before);
+        pop.fill(stacked, size, |lines| if into { from.map(Way::In) } else { find(lines).map(Way::Out) }, 0.0);
+        let back = (!into).then(|| find(&pop.lines)).flatten();
+        let to = back.or_else(|| pop.lines.iter().position(|l| l.open)).map(|n| line_id(&pop.lines[n]));
+        let to = to.unwrap_or(id(("crumb", "pop", 0)));
+        let side = if into { 1.0 } else { -1.0 };
+        self.ui.leave(id("lines"), id("parts"), Play::new(Pose::STILL, Pose::moved(side * -26.0, 0.0).a(0.0)).time(QUICK).curve(Curve::Travel));
+        self.ui.scroll_to(id("parts"), 0.0);
+        self.ui.focus(to);
+        self.ui.settle(id(("pop", "aside")));
+        self.ui.play(id(("pop", "aside")), Play::appear());
+        if stacked {
+            self.show_lines(QUICK);
+        } else {
+            self.ui.play(id("lines"), Play::new(Pose::moved(side * 32.0, 0.0).a(0.0), Pose::STILL));
+            self.grow_bars(0.0);
+        }
+    }
+
+    /// The text beside the slabs comes in once those are nearly there.
+    fn show_lines(&mut self, wait: f32) {
+        let Some(lines) = self.pop.as_ref().map(|pop| pop.lines.clone()) else { return };
+        for (n, line) in lines.iter().enumerate() {
+            let play = Play::new(Pose::moved(-10.0, 0.0).a(0.0), Pose::STILL).wait(wait + n as f32 * 18.0);
+            self.ui.settle(line_id(line));
+            self.ui.play(line_id(line), play);
+        }
+    }
+
+    /// The bars fill one after the other, the largest first.
+    fn grow_bars(&mut self, wait: f32) {
+        let Some(lines) = self.pop.as_ref().map(|pop| pop.lines.clone()) else { return };
+        for (n, line) in lines.iter().take(14).enumerate() {
+            let play = Play::new(Pose { wide: 0.0, ..Pose::STILL }, Pose::STILL).time(LONG + 60.0).wait(wait + n as f32 * 22.0);
+            self.ui.play(id(("bar", &line.key)), play);
+        }
+    }
+
+    /// After something was deleted: shows what is left, if it still is in the
+    /// list.
+    pub(super) fn pop_after(&mut self, cuts: &[Away]) {
+        let (Some(f), Some(pop)) = (self.found.clone(), self.pop.as_mut().filter(|pop| !pop.going)) else { return };
+        let Some(i) = f.items.iter().position(|it| it.name == pop.item.name && it.paths.iter().any(|p| pop.item.paths.contains(p))) else {
+            return self.pop_done();
+        };
+        let gone = |step: &Step| step.skip == 0 && cuts.iter().any(|c| c.how != How::Less && step.node.starts_with(&c.node));
+        let left = pop.trail.iter().position(gone).unwrap_or(pop.trail.len());
+        (pop.item, pop.i, pop.wait) = (f.items[i].clone(), i, None);
+        pop.again = Some(Again { trail: pop.trail[..left].to_vec(), cuts: cuts.to_vec(), told: None });
+        self.cut.open = Some(i);
+        self.ask(Ask::Inside { item: i });
+    }
+
+    /// The new figures of the folders on the way in, then what is in the last
+    /// one.
+    fn pop_again(&mut self, told: Inside) {
+        let Some(again) = self.pop.as_mut().and_then(|pop| pop.again.as_mut()) else { return };
+        for step in again.trail.iter_mut().filter(|step| step.skip == 0) {
+            for cut in again.cuts.iter().filter(|cut| cut.node.starts_with(&step.node)) {
+                if let Some(at) = cut.trail.get(step.node.len()) {
+                    (step.size, step.files) = *at;
+                }
+            }
+        }
+        again.told = Some(told);
+        match folder_in(&again.trail).map(|step| step.node.clone()) {
+            Some(node) => self.ask(Ask::Kids { node }),
+            None => self.pop_shows(None),
+        }
+    }
+
+    fn pop_shows(&mut self, kids: Option<Kids>) {
+        let (stacked, size) = (self.stacked(), self.list_size());
+        let Some(pop) = &mut self.pop else { return };
+        let Some(Again { trail, told: Some(told), .. }) = pop.again.take() else { return };
+        (pop.trail, pop.told, pop.kids) = (trail, told, kids);
+        // Not the slab of smaller things when there are none left.
+        while pop.trail.last().is_some_and(|s| s.skip > 0) && pop.parts().is_empty() {
+            pop.trail.pop();
+        }
+        pop.fill(stacked, size, |_| Some(Way::Same), 0.0);
+        self.ui.glide(id("lines"), Fresh::Appear);
+    }
+
+    // ---- What it looks like -----------------------------------------------------
+
+    /// How wide the box is, and how much of that is for the text beside it.
+    fn pop_size(&self) -> (f32, f32) {
+        let (w, _) = self.ui.size;
+        ((w - 56.0).min(940.0), if w <= 960.0 { 236.0 } else { 286.0 })
+    }
+
+    /// How much room there is for a stack.
+    fn list_size(&self) -> (f32, f32) {
+        let (w, aside) = self.pop_size();
+        (w - 2.0 - aside, (self.ui.size.1 - 214.0).min(452.0).max(120.0))
+    }
+
+    pub(super) fn pop(&mut self) -> Option<El> {
+        let (stacked, size) = (self.stacked(), self.list_size());
+        let c = self.ui.c;
+        let pop = self.pop.as_mut()?;
+        // A smaller window has room for fewer slabs.
+        if pop.size != size && !pop.going {
+            pop.fill(stacked, size, |_| None, 0.0);
+        }
+        let (item, i, trail, going) = (pop.item.clone(), pop.i, pop.trail.clone(), pop.going);
+        let (whole, told_files) = pop.whole();
+        let bare = !pop.has_parts();
+        let here = trail.last();
+        let folder = folder_in(&trail).cloned();
+
+        let place = folder.as_ref().map_or_else(|| place_of(&item), |step| step.path.clone());
+        let tags = self.tags_for(&item.paths);
+        let shown = here.filter(|_| !going).map_or(item.size, |step| step.size);
+        let badge = self.badge(&item);
+        let shut = self.small("shut", icons::CLOSE, (34.0, 34.0, 18.0), c.ink, c.ink.a(0.08)).radius(8.0).tip("Close").press(|page| page.pop_back());
+        let tagged = item.clone();
+        let head = row((
+            badge,
+            col((
+                row((one(item.name.as_str(), Font { weight: 600, ..Font::new(17.0, 22.0) }, c.ink), tags)).gap(8.0).across(Place::Middle),
+                one(place, Font::new(12.5, 17.0), c.soft),
+            ))
+            .grow(),
+            col(text(size_of(shown), figure(24.0, 29.0), c.ink)).id(id("pop figure")),
+            col(shut).id(id(("pop", "shut"))),
+        ))
+        .gap(12.0)
+        .across(Place::Middle)
+        .pads(18.0, 16.0, 16.0, 18.0)
+        .menu(move |page, at| page.open_tagger(tag_item(&tagged, i), at));
+
+        let note = (!self.message.is_empty()).then(|| {
+            p(self.message.as_str(), c.ink).margins(0.0, 18.0, 14.0, 18.0).pads(8.0, 12.0, 8.0, 12.0).border(c.edge).left_strip(4.0, c.yours).radius(7.0)
+        });
+
+        let (width, beside) = self.pop_size();
+        let width = if bare { width.min(560.0) } else { width };
+        let apart = whole.saturating_sub(item.size);
+        let about = match &folder {
+            Some(step) => self.about_folder(step),
+            None => self.about(&item, i, if apart > whole / 100 { apart } else { 0 }, bare),
+        };
+        let aside = if bare { col(about).pads(14.0, 20.0, 20.0, 20.0) } else {
+            let pad = if beside < 286.0 { [12.0, 14.0, 16.0, 14.0] } else { [14.0, 20.0, 20.0, 20.0] };
+            let mut el = col(about).back(c.raised.mix(c.panel, 0.6));
+            el.s.pad = pad;
+            el
+        };
+        let aside = aside.scrolls().id(id(("pop", "aside")));
+        let body = if bare {
+            col(aside)
+        } else {
+            let files = here.map_or(told_files, |step| step.files);
+            let steps: Vec<String> = std::iter::once(item.name.clone()).chain(trail.iter().map(|s| s.name.clone())).collect();
+            let crumbs = if trail.is_empty() {
+                text("What's in it", SMALL, c.soft).pads(2.0, 6.0, 2.0, 6.0)
+            } else {
+                self.crumbs("pop", steps, |page, n| page.pop_to(n))
+            };
+            let head = row((crumbs.margins(0.0, 0.0, 0.0, -6.0).shrink(), text(count(files, "file"), SMALL, c.soft).wrap(Wrap::Cut)))
+                .gap(16.0)
+                .along(Place::Apart)
+                .across(Place::Middle)
+                .pads(11.0, 20.0, 7.0, 20.0);
+            let parts = if stacked { self.stacked_parts(size) } else { self.listed_parts() };
+            let within = col((head, parts)).w(size.0).clips().id(id(("pop", "within")));
+            row((within, col(()).w(1.0).back(c.edge), aside.grow()))
+        };
+        let body = col((col(()).h(1.0).back(c.edge), body.shrink())).id(id(("pop", "body"))).whole().shrink();
+        let most = (self.ui.size.1 - 48.0).min(690.0);
+        let mut el = col((head, note, body)).back(c.raised).border(c.edge).radius(12.0).clips();
+        el = el.shadow(4.0, 12.0, Colour::hex(0).a(0.16)).shadow(22.0, 60.0, Colour::hex(0).a(0.3));
+        el = self.grown(id(("pop high", i, bare)), el, width, most).id(id("pop")).whole().own(Place::Middle);
+        let shade = col(()).back(Colour::hex(0x0c1218).a(0.38)).id(id("pop shade")).down(|page| page.pop_back());
+        Some(layers((shade, el)).modal().id(id("pop layer")).keys(|page, key, mods| page.pop_keys(key, mods)))
+    }
+
+    fn portion(&self, line: &Line) -> String {
+        let pop = self.pop.as_ref();
+        let all = pop.map_or(0, |pop| pop.trail.last().map_or(pop.whole().0, |step| step.size));
+        percent(line.size, all)
+    }
+
+    /// The buttons on a line, which are there while the pointer is.
+    fn does(&mut self, n: usize, line: &Line, shown: f32) -> Option<El> {
+        let c = self.ui.c;
+        if line.kind != Is::Thing {
+            return None;
+        }
+        let (a, b) = (line.node.clone(), line.node.clone());
+        let show = self.small(("show", n), icons::FOLDER, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.ink, 0.14)).tip("Show in File Explorer");
+        let toss = self.small(("toss", n), icons::BIN, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.keep, 0.3)).tip("Delete this one");
+        let both = row((show.press(move |page| page.ask(Ask::OpenNode { node: a.clone() })), toss.press(move |page| page.ask(Ask::DeleteNode { node: b.clone() }))));
+        Some(both.gap(3.0).across(Place::Middle).alpha(shown))
+    }
+
+    /// Whether somebody is at a line, with the pointer or the keyboard.
+    fn near(&mut self, n: usize, line: &Line) -> bool {
+        let of = line_id(line);
+        let by_key = self.ui.lit_within(of);
+        self.ui.on(of) || by_key || self.pop.as_ref().is_some_and(|pop| pop.over == Some(n))
+    }
+
+    /// As a stack: the text of each slab goes beside it.
+    fn stacked_parts(&mut self, (w, h): (f32, f32)) -> El {
+        let c = self.ui.c;
+        let Some(pop) = &self.pop else { return col(()) };
+        let (lines, stack, more) = (pop.lines.clone(), pop.stack.clone(), pop.told.more);
+        let more = if pop.trail.is_empty() { more } else { 0 };
+        let narrow = self.ui.size.0 <= 960.0;
+        let mut texts = vec![];
+        let mut lit = None;
+        if let Some(stack) = &stack {
+            let left = stack.borrow().left;
+            for (n, line) in lines.iter().enumerate() {
+                let near = self.near(n, line);
+                if near {
+                    lit = Some(n);
+                }
+                let seen = near as u8 as f32;
+                let mut name = one(line.name.as_str(), Font { weight: if near { 600 } else { 500 }, ..BODY }, c.ink);
+                if line.kind == Is::Small && !near {
+                    name = name.weight(400);
+                }
+                let tags = if line.path.is_empty() { None } else { self.tags_for(std::slice::from_ref(&line.path)) };
+                let portion = (!narrow).then(|| {
+                    let hide = if line.kind == Is::Thing { 1.0 - seen } else { 1.0 };
+                    text(self.portion(line), SMALL, c.soft).right().w(44.0).alpha(hide)
+                });
+                let does = self.does(n, line, seen).map(|el| el.pin(Some(5.0), Some(if narrow { 78.0 } else { 88.0 }), Some(5.0), None).when(narrow, |el| el.back(c.raised)));
+                let size = text(size_of(line.size), figure(14.5, 21.0), c.ink).right().w(if narrow { 66.0 } else { 72.0 });
+                let at = stack.borrow().say(n) - TEXT / 2.0;
+                let el = row((row((name, tags)).gap(8.0).across(Place::Middle).grow(), portion, size, does))
+                    .gap(10.0)
+                    .across(Place::Middle)
+                    .pads(0.0, 10.0, 0.0, 10.0)
+                    .back(c.ink.a(0.06 * seen))
+                    .pin(Some(at), Some(10.0), None, Some(left))
+                    .h(TEXT);
+                texts.push(self.line_does(el, n, line));
+            }
+        }
+        if let Some(stack) = &stack {
+            stack.borrow_mut().point(lit);
+        }
+        let of = id("pieces");
+        let slabs = stack.map(|stack| {
+            let (poked, menus) = (stack.clone(), stack.clone());
+            let (pressed, tagged) = (lines.clone(), lines.clone());
+            canvas(stack)
+                .id(of)
+                .size(w, h)
+                .poke(move |page, how, at| {
+                    let slab = poked.borrow().at(at).filter(|_| how != Poke::Out);
+                    let Some(pop) = &mut page.pop else { return };
+                    if std::mem::replace(&mut pop.over, slab) != slab {
+                        page.ui.stale();
+                    }
+                    let Some(line) = slab.and_then(|n| pressed.get(n)) else { return };
+                    if line.open {
+                        page.ui.pointer = Pointer::Hand;
+                    }
+                    if how == Poke::Press {
+                        if line.open { page.pop_into(line) } else { page.ui.focus_seen(line_id(line)) }
+                    }
+                })
+                .menu(move |page, at| {
+                    let Some(r) = page.ui.rect(of) else { return };
+                    let slab = menus.borrow().at((at.0 - r.x, at.1 - r.y));
+                    if let Some(line) = slab.and_then(|n| tagged.get(n)).filter(|l| l.kind == Is::Thing) {
+                        page.open_tagger(tag_line(line), at);
+                    }
+                })
+        });
+        let none = lines.is_empty().then(|| text("There is nothing in here.", LINE, c.soft).pad(14.0));
+        let more = (more > 0).then(|| text(format!("And {}.", count(more as u64, "smaller one")), LINE, c.soft).pad(14.0).pin(None, Some(0.0), Some(0.0), None));
+        let texts = layers(texts).id(id("lines")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        layers((slabs, texts, none, more)).id(id("parts")).size(w, h).clips()
+    }
+
+    /// What a line does when somebody presses it, wherever it is.
+    fn line_does(&mut self, el: El, n: usize, line: &Line) -> El {
+        let (all, tagged) = (self.pop.as_ref().map(|pop| pop.lines.clone()).unwrap_or_default(), line.clone());
+        let el = el.id(line_id(line)).radius(8.0).ring(-2.0);
+        let el = if line.open {
+            el.press(move |page| {
+                if let Some(line) = all.get(n) {
+                    page.pop_into(line);
+                }
+            })
+        } else {
+            el
+        };
+        if line.kind == Is::Thing { el.menu(move |page, at| page.open_tagger(tag_line(&tagged), at)) } else { el }
+    }
+
+    /// As a list, with a bar for each.
+    fn listed_parts(&mut self) -> El {
+        let c = self.ui.c;
+        let Some(pop) = &self.pop else { return col(()) };
+        let (lines, more) = (pop.lines.clone(), if pop.trail.is_empty() { pop.told.more } else { 0 });
+        let kind = super::stack::colour_of(Some(pop.item.verdict), &c);
+        let top = lines.iter().map(|l| l.size).max().unwrap_or(0).max(1);
+        let high = lines.first().map_or(48.0, line_height);
+        let seen = self.ui.seen(id("parts"), 0.0, high, lines.len());
+        let mut rows = vec![];
+        for n in seen.start.saturating_sub(4)..(seen.end + 4).min(lines.len()) {
+            let line = &lines[n];
+            let near = self.near(n, line);
+            let shown = near as u8 as f32;
+            let tags = if line.path.is_empty() { None } else { self.tags_for(std::slice::from_ref(&line.path)) };
+            let small = line.kind == Is::Small;
+            let name = col((
+                row((one(line.name.as_str(), Font { weight: if small { 400 } else { 500 }, ..BODY }, c.ink), tags)).gap(8.0).across(Place::Middle),
+                line.about.as_ref().map(|about| one(about.as_str(), Font::new(12.5, 17.0), c.soft)),
+            ));
+            let part = line.size as f32 / top as f32;
+            let fill = if line.file { colour_of_type(&type_of(&line.name)) } else { kind };
+            let full = col(()).h(5.0).back(fill).radius(2.5).grows(part).least(2.0, 0.0).id(id(("bar", &line.key)));
+            let track = row((full, space().grows((1.0 - part).max(1e-4)))).h(5.0).radius(2.5).back(c.ink.a(0.08));
+            let hide = if line.kind == Is::Thing { 1.0 - shown } else { 1.0 };
+            let does = self.does(n, line, shown).map(|el| el.pin(Some(7.0), Some(96.0), Some(19.0), None));
+            let el = row((
+                icon(line.picture, 20.0, c.soft),
+                col((
+                    row((name.grow(), text(self.portion(line), SMALL, c.soft).right().w(60.0).alpha(hide), text(size_of(line.size), figure(14.5, 21.0), c.ink).right().w(74.0)))
+                        .gap(10.0)
+                        .across(Place::Middle),
+                    track,
+                ))
+                .gap(5.0)
+                .grow(),
+                does,
+            ))
+            .gap(12.0)
+            .across(Place::Middle)
+            .pads(7.0, 12.0, 9.0, 12.0)
+            .back(c.ink.a(if small { 0.0 } else { 0.06 * shown }))
+            .pin(Some(n as f32 * high), Some(0.0), None, Some(0.0))
+            .h(high);
+            rows.push(self.line_does(el, n, line));
+        }
+        let none = lines.is_empty().then(|| text("There is nothing in here.", LINE, c.soft).pad(14.0));
+        let more = (more > 0).then(|| text(format!("And {}.", count(more as u64, "smaller one")), LINE, c.soft).pad(14.0));
+        let rows = col(rows).id(id("lines")).h(high * lines.len() as f32);
+        let all = col((rows, none, more)).scrolls().pads(0.0, 8.0, 10.0, 8.0).id(id("parts")).shrink();
+        all.least(0.0, 250.0)
+    }
+
+    /// What stands beside the contents of an item. `apart` is how much of its
+    /// folder has a line of its own in the list.
+    fn about(&mut self, item: &Item, i: usize, apart: u64, bare: bool) -> Vec<El> {
+        let c = self.ui.c;
+        let what = match item.what.as_str() {
+            "" => "Nobody has written an explanation for this yet. Look at what's in it before you decide, and right-click it to add a tag.",
+            what => what,
+        };
+        let mut all = vec![part(verdict(item.verdict), what, c)];
+        for (term, words) in [("If you delete it", &item.if_deleted), ("How to do it", &item.how)] {
+            if !words.is_empty() {
+                all.push(part(term, words, c));
+            }
+        }
+        if apart > 0 {
+            all.push(part("Listed by itself", &format!("{} in here has its own line in the list, so it isn't counted twice.", size_of(apart)), c));
+        }
+        let mut some = vec![];
+        if item.delete {
+            let look = if item.verdict == Verdict::Safe { Look::Main } else { Look::Plain };
+            let words = if item.paths.len() > 1 { "Delete all of these" } else { "Delete" };
+            some.push(self.button("pop delete", look, Some(icons::BIN), words).press(move |page| page.ask(Ask::DeleteItem { item: i, path: None })));
+        }
+        some.push(self.button("pop show", Look::Plain, Some(icons::FOLDER), "Show in File Explorer").press(move |page| page.ask(Ask::OpenItem { item: i, path: 0 })));
+        if item.compress {
+            some.push(self.button("pop shrink", Look::Plain, Some(icons::SQUEEZE), "Shrink in place").press(move |page| page.aim(Ask::CompressItem { item: i })));
+        }
+        if item.compress && item.paths.len() == 1 {
+            some.push(self.button("pop move", Look::Plain, Some(icons::MOVE), "Move to another drive").press(move |page| page.shift(Ask::MoveItem { item: i })));
+        }
+        if let Some(tool) = item.tool {
+            let words = match tool {
+                Tool::RecycleBin => "Empty it in Free up space",
+                Tool::PageFile => "Limit it in Free up space",
+                Tool::Hibernation => "Change it in Free up space",
+            };
+            some.push(self.button("pop tool", Look::Plain, Some(icons::SQUEEZE), words).press(|page| page.go(At::Space)));
+        }
+        if !item.pattern.is_empty() {
+            let words = match self.pop.as_ref().and_then(|pop| pop.copied) {
+                Some(true) => "Copied",
+                Some(false) => "Couldn't copy",
+                None => "Copy a blank explanation",
+            };
+            let file = starter(item);
+            some.push(self.quiet("pop starter", words).tip("A starter file for adding this folder to Stowaway").press(move |page| {
+                let done = clipboard::copy(&file);
+                if let Some(pop) = &mut page.pop {
+                    pop.copied = Some(done);
+                }
+                page.ui.stale();
+            }));
+        }
+        vec![col(all).gap(12.0), if bare { buttons(some).above(18.0) } else { below_each_other(some) }]
+    }
+
+    fn about_folder(&mut self, step: &Step) -> Vec<El> {
+        let c = self.ui.c;
+        let nodes: [Node; 4] = std::array::from_fn(|_| step.node.clone());
+        let [show, shrink, shift, delete] = nodes;
+        let some = vec![
+            self.button("pop show", Look::Plain, Some(icons::FOLDER), "Show in File Explorer").press(move |page| page.ask(Ask::OpenNode { node: show.clone() })),
+            self.button("pop shrink", Look::Plain, Some(icons::SQUEEZE), "Shrink in place").press(move |page| page.aim(Ask::CompressNode { node: shrink.clone() })),
+            self.button("pop move", Look::Plain, Some(icons::MOVE), "Move to another drive").press(move |page| page.shift(Ask::MoveNode { node: shift.clone() })),
+            self.button("pop delete", Look::Risk, Some(icons::BIN), "Delete").press(move |page| page.ask(Ask::DeleteNode { node: delete.clone() })),
+        ];
+        let folder = col((
+            text("This folder", SMALL, c.soft),
+            path(step.name.as_str(), BOLD, c.ink).selectable(),
+            path(step.path.as_str(), BODY, c.soft).selectable(),
+        ));
+        vec![col((folder, part("Files", &number(step.files), c))).gap(12.0), below_each_other(some)]
+    }
+
+    /// The way to a folder, with a button for each one before it.
+    pub(super) fn crumbs(&mut self, whose: &'static str, steps: Vec<String>, act: impl Fn(&mut Page, usize) + Clone + 'static) -> El {
+        let c = self.ui.c;
+        let last = steps.len() - 1;
+        let mut all = vec![];
+        for (n, name) in steps.into_iter().enumerate() {
+            if n > 0 {
+                all.push(chevron(c.soft, 0.0).margins(0.0, 3.0, 0.0, 1.0));
+            }
+            let of = id(("crumb", whose, n));
+            let words = |ink| text(name.as_str(), SMALL, ink).wrap(Wrap::Cut).pads(2.0, 6.0, 2.0, 6.0).radius(5.0).id(of);
+            if n == last {
+                all.push(words(c.ink).weight(600));
+                continue;
+            }
+            let over = self.ui.over(of);
+            let act = act.clone();
+            all.push(words(c.soft.mix(c.ink, over)).back(c.raised.mix(c.ink, 0.05).a(over)).ring(-2.0).press(move |page| act(page, n)));
+        }
+        row(all).tail().across(Place::Middle)
+    }
+}
+
+/// An arrow that says there is more, pointing right or, at 1, down.
+pub fn chevron(c: Colour, down: f32) -> El {
+    drawn(6.0, 12.0, move |g: &mut Gfx, r: Rect| {
+        let turn = down * std::f32::consts::FRAC_PI_2;
+        let (x, y) = r.middle();
+        let at = |dx: f32, dy: f32| (x + dx * turn.cos() - dy * turn.sin(), y + dx * turn.sin() + dy * turn.cos());
+        g.lines(&[at(-1.8, -3.6), at(1.8, 0.0), at(-1.8, 3.6)], 1.5, c);
+    })
+}
+
+/// How high a line is when they are in a list.
+fn line_height(line: &Line) -> f32 {
+    if line.about.is_some() { 64.0 } else { 48.0 }
+}
+
+fn part(term: &str, words: &str, c: crate::ui::colour::Slate) -> El {
+    col((text(term, SMALL, c.soft), path(words, BODY, c.ink).selectable()))
+}
+
+fn below_each_other(some: Vec<El>) -> El {
+    col(some).gap(8.0).above(18.0)
+}
+
+/// A file ready to be filled in and sent to the project.
+fn starter(item: &Item) -> String {
+    let quoted = |text: &str| serde_json::to_string(text).unwrap_or_default();
+    [
+        format!("name = {}", quoted(&item.name)),
+        "verdict = \"yours\" # safe, yours or keep".into(),
+        format!("paths = [{}]", quoted(&item.pattern)),
+        "what = \"\"".into(),
+        "if_deleted = \"\"".into(),
+        "how = \"\"".into(),
+        "icon = \"folder\"".into(),
+        String::new(),
+    ]
+    .join("\n")
+}

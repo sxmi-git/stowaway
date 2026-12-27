@@ -418,8 +418,7 @@ fn fits(pattern: &[char], length: usize, name: impl Fn(usize) -> char) -> bool {
     pattern[p..].iter().all(|c| *c == '*')
 }
 
-#[derive(serde::Deserialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Order {
     Name,
     Size,
