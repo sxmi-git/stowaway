@@ -348,7 +348,8 @@ pub fn shared_browser() -> Option<std::path::PathBuf> {
     (program.is_file() && !guard::unsafe_to_elevate(&program)).then_some(folder)
 }
 
-fn words(key: &str, name: &str) -> Option<String> {
+/// A text that was put in the registry for everybody on this PC.
+pub fn words(key: &str, name: &str) -> Option<String> {
     let mut buffer = [0u16; 1024];
     let mut size = size_of_val(&buffer) as u32;
     let result = unsafe {

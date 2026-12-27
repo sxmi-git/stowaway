@@ -11,6 +11,7 @@ mod compress;
 mod delete;
 mod dupes;
 mod explain;
+mod git;
 mod guard;
 mod history;
 mod index;
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 use tags::Tags;
 use std::borrow::Cow;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -46,12 +47,15 @@ use tao::platform::windows::{IconExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::raw_window_handle as rwh;
-use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 /// Where Windows serves the built-in page from. No server is involved.
 const HOME: &str = "http://stowaway.localhost/";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Held by whoever is using the folder for updates.
+static UPDATE: Mutex<()> = Mutex::new(());
 
 /// Everything the page can ask for.
 #[derive(Deserialize)]
@@ -64,6 +68,8 @@ enum Ask {
     OpenItem { item: usize, path: usize },
     OpenNode { node: Vec<usize> },
     Kids { node: Vec<usize> },
+    /// What an explained item is made of.
+    Inside { item: usize },
     Map { node: Vec<usize> },
     Tools,
     EmptyBin,
@@ -124,8 +130,9 @@ enum Thing {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-
     look: Look,
+    /// How something shows what is in it.
+    inside: Inside,
     colour: Colour,
     motion: Motion,
     /// Always open as administrator.
@@ -136,9 +143,31 @@ struct Settings {
     updates: bool,
 }
 
+impl Settings {
+    fn load(data: &Path) -> Settings {
+        guard::read(&data.join("settings.json"), 64 << 10).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, data: &Path) {
+        let text = serde_json::to_string(self).unwrap_or_default();
+        let _ = guard::as_user(|| {
+            let _ = std::fs::create_dir_all(data);
+            std::fs::write(data.join("settings.json"), text)
+        });
+    }
+
+    /// Without this, somebody who always opens Stowaway as administrator could
+    /// never open it again when that doesn't work.
+    fn not_as_admin(self, data: Option<&Path>) {
+        if let Some(data) = data.filter(|_| self.admin) {
+            Settings { admin: false, ..self }.save(data);
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { look: Look::default(), colour: Colour::default(), motion: Motion::default(), admin: false, remember: true, updates: true }
+        Settings { look: Look::default(), inside: Inside::default(), colour: Colour::default(), motion: Motion::default(), admin: false, remember: true, updates: true }
     }
 }
 
@@ -148,6 +177,15 @@ enum Look {
     #[default]
     Explained,
     Tree,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Inside {
+    /// As another stack.
+    #[default]
+    Stack,
+    List,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
@@ -191,7 +229,7 @@ struct Found {
 
 type Stamp = (u64, std::time::SystemTime);
 
-fn stamp(path: &std::path::Path) -> Option<Stamp> {
+fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     Some((meta.len(), meta.modified().ok()?))
 }
@@ -397,6 +435,12 @@ impl App {
                     self.tell("kids", json!({ "node": node, "kids": kids(at) }));
                 }
             }
+            Ask::Inside { item } => self.aside(move |app| {
+                let found = app.found.lock().unwrap();
+                if let Some(told) = found.as_ref().and_then(|f| f.inside(item)) {
+                    app.tell("inside", told);
+                }
+            }),
             Ask::Map { node } => {
                 let found = self.found.lock().unwrap();
                 if let Some(at) = found.as_ref().and_then(|f| follow(&f.root, &node)) {
@@ -627,11 +671,7 @@ impl App {
                     });
                 }
                 if let Some(data) = &self.data {
-                    let text = serde_json::to_string(&settings).unwrap_or_default();
-                    let _ = guard::as_user(|| {
-                        let _ = std::fs::create_dir_all(data);
-                        std::fs::write(data.join("settings.json"), text)
-                    });
+                    settings.save(data);
                 }
             }
             Ask::Look { dark } => {
@@ -730,7 +770,7 @@ impl App {
                 return;
             }
         }
-        match update::newest() {
+        match update::newest(now) {
             Ok(release) => {
                 let _ = guard::as_user(|| {
                     let _ = std::fs::create_dir_all(data);
@@ -748,8 +788,9 @@ impl App {
     /// Downloads and installs the newest version.
     fn update(&self, p: &Progress) {
         let Some(safe) = &self.safe else { return };
+        let _mine = UPDATE.lock();
         let all = || {
-            let release = update::newest()?;
+            let release = update::newest(true)?;
             if release.version <= update::mine() {
                 return Err("This is the newest version already.".to_string());
             }
@@ -1162,6 +1203,48 @@ impl Found {
         (self.items, self.small) = (report.items, report.small_size);
     }
 
+    /// Where a path is in the tree.
+    fn node_of(&self, path: &str) -> Option<Vec<usize>> {
+        let below = path.get(self.base.len()..)?;
+        let mut at = &self.root;
+        let mut node = vec![];
+        for name in below.split('\\').filter(|n| !n.is_empty()) {
+            // Of two with this name, one deleted earlier, the last one counts.
+            let i = at.kids.iter().rposition(|k| !k.gone && k.name == name)?;
+            at = &at.kids[i];
+            node.push(i);
+        }
+        Some(node)
+    }
+
+    /// The folders and files that an item is about, largest first, and what is
+    /// in it when that is a single folder. Nothing for one that is gone.
+    fn inside(&self, item: usize) -> Option<Value> {
+        const MOST: usize = 500;
+        let this = self.items.get(item)?;
+        let parts: Vec<(Vec<usize>, &Node, &String)> = this
+            .paths
+            .iter()
+            .take(MOST)
+            .filter_map(|path| {
+                let node = self.node_of(path)?;
+                Some((node.clone(), follow(&self.root, &node)?, path))
+            })
+            .collect();
+        let shown: Vec<Value> = parts
+            .iter()
+            .map(|(node, k, path)| {
+                json!({ "node": node, "path": path, "name": k.name, "size": k.size, "files": k.files,
+                        "file": k.is_file, "open": !k.kids.is_empty() })
+            })
+            .collect();
+        let kids = match &parts[..] {
+            [(_, only, _)] if this.paths.len() == 1 && !only.is_file => Some(kids(only)),
+            _ => None,
+        };
+        Some(json!({ "item": item, "parts": shown, "more": this.paths.len() - shown.len(), "kids": kids }))
+    }
+
     /// What the page needs to know.
     fn told(&self) -> Value {
         let types: Vec<Value> = self
@@ -1288,9 +1371,11 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/delete.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/delete.js")),
         "/update.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/update.js")),
         "/tags.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/tags.js")),
+        "/inside.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/inside.js")),
         "/start.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/start.js")),
         "/map.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
         "/stack.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/stack.js")),
+        "/pieces.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/pieces.js")),
         "/motion.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/motion.js")),
         "/icons.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/icons.js")),
         _ => {
@@ -1347,6 +1432,12 @@ fn remove_data(data: Option<PathBuf>) {
     }
 }
 
+/// Edge normally gives up administrator rights when it starts. Then it can't
+/// open the private folder, and any program could reach into the window of one
+/// that has these rights. The rest is what `wry` says when it isn't told
+/// anything.
+const EDGE_AS_ADMIN: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --do-not-de-elevate";
+
 fn main() {
     // Not from the folder this was started in, which could be anybody's.
     unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(scan::wide("").as_ptr()) };
@@ -1355,6 +1446,13 @@ fn main() {
         return remove_data(data);
     }
     let admin = guard::elevated();
+    let settings = data.as_deref().map(Settings::load).unwrap_or_default();
+    let refuse = |text: &str| {
+        if admin {
+            settings.not_as_admin(data.as_deref());
+        }
+        complain(text);
+    };
     let safe = if admin {
         // These could make the window load something else with these rights.
         for (name, _) in std::env::vars_os() {
@@ -1364,13 +1462,13 @@ fn main() {
             }
         }
         let Some(browser) = system::shared_browser() else {
-            return complain("Running as administrator needs the Microsoft Edge WebView2 Runtime installed for everybody who uses this PC.");
+            return refuse("Running as administrator needs the Microsoft Edge WebView2 Runtime installed for everybody who uses this PC.");
         };
         unsafe { std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser) };
         match guard::private() {
             Ok(folder) => Some(folder),
             Err(e) => {
-                return complain(&format!(
+                return refuse(&format!(
                     "Stowaway couldn't make a folder that only administrators can change, so it didn't start as one. \
                      Look at what is in C:\\ProgramData\\Stowaway.\n\n{e}"
                 ));
@@ -1386,11 +1484,6 @@ fn main() {
             history::forget(&data.join("Sizes"), " admin");
         });
     }
-    let settings: Settings = data
-        .as_ref()
-        .and_then(|d| guard::read(&d.join("settings.json"), 64 << 10))
-        .and_then(|text| serde_json::from_slice(&text).ok())
-        .unwrap_or_default();
     // Tried once only: on some PCs asking doesn't change anything.
     let again = std::env::args_os().any(|a| a == system::AGAIN);
     if settings.admin && !admin && !again && system::restart_as_admin().is_ok() {
@@ -1399,8 +1492,20 @@ fn main() {
 
     let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
 
-    if let Some(safe) = &safe {
-        update::tidy(&safe.join("Update"));
+    if let Some(folder) = safe.as_ref().map(|safe| safe.join("Update")) {
+        update::tidy(&folder);
+        // Just after an update its setup is still busy for a moment.
+        std::thread::spawn(move || {
+            for wait in [5, 20, 60] {
+                if !folder.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(wait));
+                // Not while a new one is being fetched, which tidies up as well.
+                let Ok(_mine) = UPDATE.try_lock() else { break };
+                update::tidy(&folder);
+            }
+        });
     }
 
     let events = EventLoopBuilder::<Tell>::with_user_event().build();
@@ -1435,14 +1540,18 @@ fn main() {
         tags: Mutex::default(),
         admin,
         remember: AtomicBool::new(settings.remember),
-        data,
+        data: data.clone(),
         safe: safe.clone(),
     });
 
     let mut context = WebContext::new(safe);
     let known = json!({ "settings": settings, "admin": admin, "version": env!("CARGO_PKG_VERSION") });
     let ears = app.clone();
-    let view = WebViewBuilder::new_with_web_context(&mut context)
+    let mut builder = WebViewBuilder::new_with_web_context(&mut context);
+    if admin {
+        builder = builder.with_additional_browser_args(EDGE_AS_ADMIN);
+    }
+    let view = builder
         .with_initialization_script(format!("window.known = {known};"))
         .with_custom_protocol("stowaway".into(), |_, request| serve(&request))
         .with_ipc_handler(move |request: Request<String>| {
@@ -1464,8 +1573,14 @@ fn main() {
         .build(&window);
     let view = match view {
         Ok(view) => view,
+        Err(e) if admin => {
+            return refuse(&format!(
+                "Stowaway couldn't open its window as administrator. Open it again without those rights: \
+                 everything works except scanning the folders Windows keeps private.\n\n{e}"
+            ));
+        }
         Err(e) => {
-            return complain(&format!(
+            return refuse(&format!(
                 "Stowaway needs the Microsoft Edge WebView2 Runtime, which normally comes with \
                  Windows. Install it from Microsoft's website and try again.\n\n{e}"
             ));
@@ -1518,6 +1633,22 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn a_failed_start_as_administrator_happens_only_once() {
+        let data = std::env::temp_dir().join(format!("stowaway-settings-{}", std::process::id()));
+        // Settings from before there was a choice of how things open.
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("settings.json"), r#"{"look":"tree","motion":"off","admin":true,"remember":false,"updates":true}"#).unwrap();
+        let settings = Settings::load(&data);
+        assert!(settings.admin && matches!(settings.inside, Inside::Stack));
+        settings.not_as_admin(Some(&data));
+        let settings = Settings::load(&data);
+        assert!(!settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));
+        Settings { inside: Inside::List, ..settings }.save(&data);
+        assert!(matches!(Settings::load(&data).inside, Inside::List));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
     fn the_page_can_name_things_to_tag() {
         for text in [
             r#"{"ask":"tag","what":{"item":[3,null]},"tag":"Keep","on":true}"#,
@@ -1531,6 +1662,39 @@ mod tests {
         }
         // Never by path.
         assert!(serde_json::from_str::<Ask>(r#"{"ask":"tag","what":{"path":"C:\\a"},"tag":"a","on":true}"#).is_err());
+    }
+
+    #[test]
+    fn an_thisshows_what_is_in_it() {
+        let leaf = |name: &str, size: u64| Node { name: name.into(), size, files: 1, is_file: true, ..Default::default() };
+        let folder = |name: &str, kids: Vec<Node>| Node {
+            name: name.into(),
+            size: kids.iter().map(|k| k.size).sum(),
+            files: kids.iter().map(|k| k.files).sum(),
+            kids,
+            ..Default::default()
+        };
+        const GB: u64 = 1 << 30;
+        let games = folder("Xbox Games", vec![folder("Farming", vec![leaf("a", GB)]), folder("Racing", vec![leaf("b", 3 * GB)])]);
+        let photos = folder("Photos", vec![leaf("one.tif", GB), leaf("two.tif", 2 * GB)]);
+        let root = folder("", vec![games, photos]);
+        let mut found = Found { base: "C:".into(), root, items: vec![], small: 0, types: vec![] };
+        found.explain();
+        let at = |name: &str| found.items.iter().position(|i| i.name == name).unwrap_or_else(|| panic!("no {name}"));
+
+        let told = found.inside(at("Xbox games")).unwrap();
+        let names = |list: &Value| -> Vec<(String, u64)> {
+            list.as_array().unwrap().iter().map(|k| (k["name"].as_str().unwrap().to_string(), k["size"].as_u64().unwrap() / GB)).collect()
+        };
+        assert_eq!(names(&told["parts"]), [("Racing".to_string(), 3), ("Farming".to_string(), 1)]);
+        assert_eq!(told["parts"][0]["node"], json!([0, 1]));
+        assert!(told["kids"].is_null());
+
+        let told = found.inside(at("Photos")).unwrap();
+        assert_eq!(names(&told["kids"]["shown"]), [("two.tif".to_string(), 2), ("one.tif".to_string(), 1)]);
+        assert_eq!(told["parts"][0]["node"], json!([1]));
+        assert!(found.inside(99).is_none());
+        assert_eq!(found.node_of(r"C:\Photos\three.tif"), None);
     }
 
     #[test]

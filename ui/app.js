@@ -34,7 +34,7 @@ const state = {
 
 // What the program passes along at the start: settings, admin and version.
 const known = window.known || { settings: {}, admin: false, version: "" };
-const settings = { look: "explained", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, ...known.settings };
+const settings = { look: "explained", inside: "stack", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -66,6 +66,8 @@ const count = (n, one, many = one + "s") => `${n.toLocaleString("en-GB")} ${n ==
 function say(text) {
   if (messageBox.textContent === (text || "") && messageBox.hidden === !text) return;
   const top = main.getBoundingClientRect().top;
+  // What has popped out covers the page, so it says it as well.
+  if (pop) { pop.note.textContent = text || ""; pop.note.hidden = !text; }
   messageBox.textContent = text || "";
   messageBox.hidden = !text;
   // The page makes room for it, or moves back up.
@@ -203,7 +205,6 @@ function drawCut(was) {
     state.stack?.pick(state.open < 0 ? null : state.open);
     was = null;
   };
-  state.fill = fill;
 
   const holder = el("div.stack");
   main.replaceChildren(
@@ -221,7 +222,7 @@ function drawCut(was) {
     was,
     onPick: (i) => {
       if (state.filter !== "all" && state.filter !== f.items[i].verdict) { state.filter = "all"; fill(); }
-      toggle(i, true);
+      openItem(i);
     },
   });
   taggable(state.stack.canvas, (e) => {
@@ -246,19 +247,23 @@ function recut() {
   for (const row of fresh) appear(row);
 }
 
+// Where an item is: its folder, or the one that holds all of its folders.
+const around = (path) => path.slice(0, path.lastIndexOf("\\"));
+const together = (item) => item.paths.length > 1 && item.paths.every((path) => around(path) === around(item.paths[0]));
+const placeOf = (item) => together(item) ? around(item.paths[0])
+  : item.paths.length > 1 ? `${item.paths[0]} and ${count(item.paths.length - 1, "more place")}` : item.paths[0];
+
 function row(item, i) {
-  const open = state.open === i;
   const button = el("button", {
-    "aria-expanded": String(open),
-    onclick: () => toggle(i),
+    "aria-haspopup": "dialog",
+    onclick: () => openItem(i),
     onmouseenter: () => state.stack?.point(state.stack.layers.find((l) => l.id === i) || null),
     onmouseleave: () => state.stack?.point(null),
   },
     el("span.badge", null, icon(item.icon)),
-    el("span.name", null, el("span.titled", null, el("b", null, item.name), tagsFor(item.paths[0])), el("span", null, item.paths[0])),
+    el("span.name", null, el("span.titled", null, el("b", null, item.name), tagsFor(...item.paths)), el("span", null, placeOf(item))),
     el("span.figure", null, size(item.size)));
   const box = el(`div.item.${item.verdict}`, { "data-item": i, "data-key": `${item.name}|${item.paths[0]}` }, button);
-  if (open) { box.classList.add("open"); box.append(about(item, i)); }
   return taggable(box, () => tagItem(item, i));
 }
 
@@ -268,59 +273,21 @@ const tagItem = (item, i, n = null) => ({
 
 const itemOf = (node) => node.dataset.item ?? "end";
 
-function toggle(i, scroll) {
-  const last = state.open;
-  state.open = last === i && !scroll ? -1 : i;
-  const list = main.querySelector(".list");
-  const shut = list.querySelector(".item.open > .about");
-  const [deep, high] = shut ? [shut.offsetHeight, shut.offsetTop] : [0, 0];
-  glide(list, list, itemOf, () => {
-    for (const at of new Set([last, i])) {
-      const old = main.querySelector(`.item[data-item="${at}"]`);
-      if (!old) continue;
-      const had = old.contains(document.activeElement);
-      const now = row(state.found.items[at], at);
-      old.replaceWith(now);
-      if (had) now.firstChild.focus();
-      if (at === state.open) now.scrollIntoView({ block: "nearest" });
-    }
-  });
-  // Covered and uncovered by the rows below, at the pace at which those move.
-  const cover = (high, extra = 0) => `inset(0 0 ${high + extra}px round 8px)`;
-  const box = list.querySelector(".item.open");
-  if (box && last !== i) {
-    move(box, [{ clipPath: cover(box.lastChild.offsetHeight) }, { clipPath: cover(0) }], LONG, { easing: TRAVEL });
-    appear(box.lastChild, { duration: LONG });
-  }
-  const from = shut && list.querySelector(`.item[data-item="${last}"]`);
-  if (from && !from.contains(shut) && !from.classList.contains("open")) {
-    shut.classList.add("leaving");
-    shut.inert = true;
-    shut.style.top = `${high}px`;
-    from.append(shut);
-    part(shut, [{ clipPath: `inset(0 0 0 0)`, opacity: 1 }, { clipPath: `inset(0 0 ${deep}px 0)`, opacity: 0 }], LONG, () => shut.remove());
-  }
-  state.stack?.pick(state.open < 0 ? null : state.open);
-}
-
-function about(item, i) {
+// What stands beside the contents of an item that has popped out. `apart` is
+// how much of its folder has a line of its own in the list.
+function about(item, i, apart) {
   const tools = {
     "recycle-bin": "Empty it in Free up space",
     "page-file": "Limit it in Free up space",
     hibernation: "Change it in Free up space",
   };
-  const PATHS = 5;
   const part = (term, text) => text && [el("div", null, el("dt", null, term), el("dd", null, text))];
-  return el("div.about", null,
+  return [
     el("dl", null,
-      part(VERDICTS[item.verdict], item.what || "Nobody has written an explanation for this yet. Look inside before you decide, and right-click it to add a tag of your own."),
+      part(VERDICTS[item.verdict], item.what || "Nobody has written an explanation for this yet. Look at what's in it before you decide, and right-click it to add a tag."),
       part("If you delete it", item.if_deleted),
-      part("How to do it", item.how)),
-    item.paths.length > 1 && el("ul.paths", null,
-      item.paths.slice(0, PATHS).map((path, n) => taggable(el("li", null,
-        el("button", { title: "Show in File Explorer", onclick: () => ask("open_item", { item: i, path: n }) }, path), tagsFor(path),
-        item.delete && toss(path, () => ask("delete_item", { item: i, path: n }))), () => tagItem(item, i, n))),
-      item.paths.length > PATHS && el("li.soft", null, `and ${item.paths.length - PATHS} more`)),
+      part("How to do it", item.how),
+      apart > 0 && part("Listed by itself", `${size(apart)} in here has its own line in the list, so it isn't counted twice.`)),
     el("div.row-of-buttons", null,
       item.delete && el("button.button" + (item.verdict === "safe" ? ".main" : ""), { onclick: () => ask("delete_item", { item: i }) },
         icon("bin"), item.paths.length > 1 ? "Delete all of these" : "Delete"),
@@ -331,7 +298,7 @@ function about(item, i) {
       item.pattern && el("button.quiet", {
         title: "A starter file for adding this folder to Stowaway",
         onclick: (e) => copy(starter(item), e.target),
-      }, "Copy a blank explanation")));
+      }, "Copy a blank explanation"))];
 }
 
 // The small bin beside a path.
@@ -963,6 +930,30 @@ function smallMap() {
   return canvas;
 }
 
+function smallList() {
+  const canvas = el("canvas", { "aria-hidden": "true" });
+  canvas.paint = () => {
+    const g = sharpen(canvas, 250, 130);
+    const [ink, bar] = [colourFor("ink"), colourFor("yours")];
+    const line = (x, y, w, h, colour, seen) => {
+      g.globalAlpha = seen;
+      g.fillStyle = colour;
+      g.beginPath();
+      g.roundRect(x, y, w, h, h / 2);
+      g.fill();
+    };
+    [[92, 1], [70, 0.55], [104, 0.34], [58, 0.2]].forEach(([name, share], i) => {
+      const y = 10 + i * 31;
+      line(0, y, name, 6, ink, 0.55);
+      line(218, y, 32, 6, ink, 0.4);
+      line(0, y + 13, 250, 5, ink, 0.1);
+      line(0, y + 13, 250 * share, 5, bar, 1);
+    });
+  };
+  canvas.paint();
+  return canvas;
+}
+
 function drawSettings() {
   const pick = (key, value) => el("input", {
     type: "radio", name: key, value, checked: settings[key] === value,
@@ -972,7 +963,7 @@ function drawSettings() {
       paint(true);
     },
   });
-  const look = (value, name, note, picture) => el("label.choice.panel", null, pick("look", value),
+  const look = (key, value, name, note, picture) => el("label.choice.panel", null, pick(key, value),
     el("div.picture", null, picture), el("b", null, name), el("span.soft", null, note));
   const moving = (value, name) => el("label.choice.swatch.panel", null, pick("motion", value), name);
   const colour = (value, name, swatch) => el("label.choice.swatch.panel", null, pick("colour", value), el(`i.${swatch}`), name);
@@ -981,9 +972,13 @@ function drawSettings() {
   ask("room");
   main.replaceChildren(el("div.page", null, el("h1", null, "Settings"),
     el("fieldset", null, el("legend", null, "How to show a scan"), el("div.looks", null,
-      look("explained", "Explained", "What each thing is and whether it can go, beside the drive as a stack.",
+      look("look", "explained", "Explained", "What each thing is and whether it can go, beside the drive as a stack.",
         pile(190, 160, [["keep", 17], ["yours", 34], ["yours", 14], ["unknown", 7], ["safe", 11]], 78)),
-      look("tree", "Folder tree and map", "Every folder with its size, and a block map underneath. Good if you know your way around.", smallMap()))),
+      look("look", "tree", "Folder tree and map", "Every folder with its size, and a block map underneath. Good if you know your way around.", smallMap()))),
+    el("fieldset", null, el("legend", null, "When you press something in the list"), el("div.looks", null,
+      look("inside", "stack", "Another stack", "It opens into a stack of its own, with a slab for each thing in it.",
+        pile(190, 160, [["yours", 38], ["yours", 21], ["yours", 13], ["yours", 7], ["unknown", 6]], 78)),
+      look("inside", "list", "A list", "Everything in it from large to small, with a bar for how much of it each takes up.", smallList()))),
     el("fieldset", null, el("legend", null, "Colours"), el("div.colours", null,
       colour("windows", "Same as Windows", "windows"), colour("light", "Light", "light"), colour("dark", "Dark", "dark-one"))),
     el("fieldset", null, el("legend", null, "Animations"), el("div.colours", null,
@@ -1016,6 +1011,7 @@ function paint(slowly) {
     page.classList.toggle("dark", dark);
     state.tree?.map.draw();
     state.stack?.repaint();
+    pop?.stack?.repaint();
     for (const canvas of main.querySelectorAll("canvas")) canvas.paint?.();
   };
   const turned = page.classList.contains("dark") !== dark;
@@ -1120,6 +1116,7 @@ window.receive = (message) => hear[message.tell]?.(message);
 function go(page) {
   const place = (name) => [...document.querySelectorAll("nav button")].findIndex((b) => b.dataset.page === name);
   const way = Math.sign(place(page) - place(state.page));
+  pop?.box.close();
   state.page = page;
   if (page === "space") ask("tools");
   say();

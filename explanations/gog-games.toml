@@ -1,0 +1,13 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+group = "GOG games"
+paths = [
+    "{programs86}/GOG Galaxy/Games/*",
+    "**/GOG Galaxy/Games/*",
+    "**/GOG Games/*",
+]
+what = "Installed from GOG."
+if_deleted = "You download it again to play. Some games keep their saves in this folder."
+how = "In GOG Galaxy, open the menu on the game, then Manage installation > Uninstall."
+icon = "game"

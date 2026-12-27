@@ -15,14 +15,14 @@ let page = null; // the parts of the search page that change
 const CHIPS = [
   ["Largest", ""], ["Over 1 GB", "size:>1gb"], ["Not changed for a year", "old:1y size:>100mb"],
   ["Changed this week", "dm:week"], ["Videos", "video:"], ["Pictures", "pic:"], ["Music", "audio:"],
-  ["Documents", "doc:"], ["ZIP and disc files", "zip:"], ["Programs", "exe:"], ["Tagged", "tag:"],
+  ["Documents", "doc:"], ["ZIP and disc files", "zip:"], ["Programs", "exe:"],
 ];
 const HELP = [
   ["beach 2024", "both words, in any order"], ["\"beach 2024\"", "exactly that"], ["cat|dog", "either one"],
   ["!draft", "without that word"], ["*.psd", "* is any letters, ? is one"], ["ext:mp4;mkv", "these file types"],
   ["size:>1gb", "or size:10mb..50mb"], ["dm:week", "or dm:2024, dm:<2023-06"], ["old:6m", "not changed for 6 months"],
   ["path:downloads", "anywhere in the full path"], ["folder:", "only folders, or file: for only files"],
-  ["tag:keep", "tagged by you, with a right-click"],
+  ["tag:games", "tagged by you, with a right-click"],
 ];
 
 const day = (time) => time ? new Date(time * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
@@ -47,16 +47,18 @@ function drawSearch() {
   } }, "How to search");
   const chips = el("div.chips", null, CHIPS.map(([name, text]) =>
     el("button.chip", { "data-text": text, onclick: () => use(text) }, name)));
+  const mine = el("div.chips.mine", { role: "group", "aria-label": "Your tags" });
   const heads = el("div.hit.head");
   const rows = el("div", { role: "listbox", "aria-label": "Found", "aria-multiselectable": "true", onkeydown: hitKeys });
   const status = el("span.soft", { role: "status" });
   const buttons = el("div.row-of-buttons");
   main.className = "fixed";
   main.replaceChildren(
-    el("div.finder.panel", null, icon("search"), box, helper), chips, help,
+    el("div.finder.panel", null, icon("search"), box, helper), chips, mine, help,
     el("div.hits.panel", null, heads, rows),
     el("div.under", null, status, buttons));
-  page = { box, chips, heads, rows, status, buttons };
+  page = { box, chips, mine, use, heads, rows, status, buttons };
+  drawTagChips();
   find.shown = page.asked = "";
   drawHeads();
   if (find.result) gotHits(find.result, true);
@@ -86,9 +88,29 @@ function seek(again = false) {
   find.waiting = Date.now();
   find.asked = JSON.stringify([find.text, find.order, find.back]);
   ask("search", { id: find.id, text: find.text, order: find.order, back: find.back, again });
-  for (const chip of page?.chips.children || []) {
+  pressChips();
+}
+
+function pressChips() {
+  for (const chip of page?.box.isConnected ? main.querySelectorAll(".chip") : []) {
     chip.setAttribute("aria-pressed", String(chip.dataset.text === find.text.trim()));
   }
+}
+
+// One for each tag that something has, with how many things that is.
+function drawTagChips() {
+  const uses = new Map();
+  for (const words of tags.values()) for (const tag of words) uses.set(tag, (uses.get(tag) ?? 0) + 1);
+  const order = Object.keys(READY);
+  const place = (tag) => (order.indexOf(readyOf(tag)) + order.length + 1) % (order.length + 1);
+  const all = [...uses].sort((a, b) => place(a[0]) - place(b[0]) || b[1] - a[1]).slice(0, 14);
+  page.mine.replaceChildren(...all.map(([tag, n]) => {
+    const text = /\s/.test(tag) ? `tag:"${tag.toLowerCase()}"` : `tag:${tag.toLowerCase()}`;
+    const ready = readyOf(tag);
+    return el(`button.chip.hue-${hueOf(tag)}`, { "data-text": text, onclick: () => page.use(text) },
+      ready ? icon(READY[ready][0]) : el("i.dot"), tag, el("span.soft", null, String(n)));
+  }));
+  pressChips();
 }
 
 // Files come and go, so the same search is repeated while it is on screen.
@@ -99,7 +121,7 @@ setInterval(() => {
 }, 2000);
 
 // The words of a search that stand for part of a name.
-const plain = () => (find.text.match(/"[^"]*"|[^\s|]+/g) || [])
+const plain = () => (find.text.match(/(?:\w+:)?"[^"]*"|[^\s|]+/g) || [])
   .filter((w) => !/^!|[*?\\]/.test(w) && (w[0] === '"' || !w.includes(":")))
   .map((w) => w.replaceAll('"', "").toLowerCase()).filter(Boolean);
 

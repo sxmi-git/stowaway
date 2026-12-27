@@ -223,6 +223,21 @@ function pile(width, height, slabs, a = width * 0.42) {
   return canvas;
 }
 
+// Brings a slab further out of its stack, or back, and says whether it still
+// moves. A spring that doesn't swing, in small steps so that it is the same at
+// any rate.
+function lean(l, goal, passed) {
+  for (let left = passed; left > 0 && !calm(); left -= 0.004) {
+    const step = Math.min(left, 0.004);
+    l.speed += ((goal - l.out) * 520 - l.speed * 45.6) * step;
+    l.out += l.speed * step;
+  }
+  if (!calm() && Math.abs(goal - l.out) + Math.abs(l.speed) * 0.02 > 0.004) return true;
+  l.out = goal;
+  l.speed = 0;
+  return false;
+}
+
 class Stack {
   // layers, top first: { kind, name, size, note, id }. id is null when it
   // can't be opened.
@@ -361,17 +376,9 @@ class Stack {
       const kind = !this.only || l.kind === this.only;
       const goal = l === this.hover || (l.id != null && l.id === this.picked) ? 1 : this.only && kind ? 0.4 : 0;
       const dull = kind ? 0 : 1;
-      if (calm()) { l.out = goal; l.dull = dull; continue; }
-      // A spring that doesn't swing, in small steps so that it is the same at
-      // any rate.
-      for (let left = passed; left > 0; left -= 0.004) {
-        const step = Math.min(left, 0.004);
-        l.speed += ((goal - l.out) * 520 - l.speed * 45.6) * step;
-        l.out += l.speed * step;
-      }
+      if (lean(l, goal, passed)) moving = true;
+      if (calm()) { l.dull = dull; continue; }
       l.dull += (dull - l.dull) * (1 - Math.exp(-passed * 14));
-      if (Math.abs(goal - l.out) + Math.abs(l.speed) * 0.02 > 0.004) moving = true;
-      else { l.out = goal; l.speed = 0; }
       if (Math.abs(dull - l.dull) > 0.01) moving = true; else l.dull = dull;
     }
     shadow(g, x, y, a);

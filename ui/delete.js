@@ -141,6 +141,7 @@ Object.assign(hear, {
       Object.assign(state.found, r.found);
       state.open = -1;
       if (state.page === "storage" && !state.scan) state.tree ? prune(r.cuts) : recut();
+      popAgain(r.cuts);
     }
     if (state.page === "search" && page) seek();
     if (state.page === "copies" && r.copies.length) drawCopies();

@@ -2,7 +2,7 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
-  window.known = { settings: {}, admin: false, version: "0.3.0" };
+  window.known = { settings: {}, admin: false, version: "0.3.2" };
   const GB = 2 ** 30, MB = 2 ** 20;
   const FILES = 1076; // in every GB, so that all counts add up
   let moving;
@@ -10,6 +10,7 @@
     ({ name, verdict, size: gb * GB, files: Math.round(gb * FILES), paths: [path], what, if_deleted, how, pattern: "", tool: null, compress: verdict === "yours", delete: verdict === "safe" || verdict === "unknown", ...more });
   const items = [
     item("Baldur's Gate 3", "yours", 146, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Baldurs Gate 3", "A game installed through Steam.", "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder.", "In Steam, right-click the game, then Manage > Uninstall."),
+    item("Xbox games", "yours", 212, "C:\\XboxGames\\Forza Horizon 5", "Installed through the Xbox app.", "The game breaks and Windows still thinks it is installed.", "Uninstall games in the Xbox app.", { paths: ["Forza Horizon 5", "Halo Infinite", "Sea of Thieves", "Grounded", "Minecraft for Windows"].map((n) => `C:\\XboxGames\\${n}`) }),
     item("Videos", "yours", 61.2, "C:\\Users\\sam\\Videos", "Your videos. Screen and game recordings usually land here.", "This may be the only copy.", "Old recordings are often the largest. Moving them to another drive frees the same space."),
     item("iPhone and iPad backups", "yours", 38.4, "C:\\Users\\sam\\Apple\\MobileSync\\Backup", "Full backups of an iPhone or iPad made on this PC.", "You can't restore a device from them. This may be the only copy of older photos and messages."),
     item("Windows", "keep", 24.1, "C:\\Windows", "Windows itself. Parts with their own explanation, such as downloaded updates, are listed separately.", "The PC stops working."),
@@ -24,7 +25,7 @@
     item("Recycle Bin", "yours", 3.1, "C:\\$Recycle.Bin", "Files you have deleted but can still get back.", "They are gone for good.", "", { tool: "recycle-bin", compress: false }),
     item("Discord's saved pictures", "safe", 0.9, "C:\\Users\\sam\\AppData\\Roaming\\discord\\Cache", "Pictures and videos you have scrolled past in Discord.", "Discord loads them again when you see them."),
   ];
-  const icons = { "Baldur's Gate 3": "game", "Capture": "folder", "Discord's saved pictures": "chat", "Downloaded Windows updates": "system", "Downloads": "down", "Hibernation file": "memory", "NVIDIA shader cache": "game", "Page file": "memory", "Recycle Bin": "bin", "Temporary files": "temp", "Videos": "film", "Windows": "system", "Windows Installer files": "system", "iPhone and iPad backups": "phone" };
+  const icons = { "Baldur's Gate 3": "game", "Xbox games": "game", "Capture": "folder", "Discord's saved pictures": "chat", "Downloaded Windows updates": "system", "Downloads": "down", "Hibernation file": "memory", "NVIDIA shader cache": "game", "Page file": "memory", "Recycle Bin": "bin", "Temporary files": "temp", "Videos": "film", "Windows": "system", "Windows Installer files": "system", "iPhone and iPad backups": "phone" };
   for (const i of items) i.icon = icons[i.name];
   items.find((i) => i.name === "iPhone and iPad backups").delete = true;
   const file = (name, gb) => ({ name, size: gb * GB, files: 1, file: true, kids: [] });
@@ -42,6 +43,12 @@
   const root = dir("",
     dir("Program Files (x86)", dir("Steam", dir("steamapps", dir("common", dir("Baldurs Gate 3", dir("Data", ...many(24, "Textures", "pak", 145)), dir("bin", file("bg3.exe", 0.5), file("engine.dll", 0.3))))))),
     dir("Program Files", ...many(6, "library", "dll", 7.6)),
+    dir("XboxGames",
+      dir("Forza Horizon 5", dir("Content", dir("media", ...many(16, "Tracks", "zip", 96)), dir("audio", ...many(9, "Radio", "bank", 14.5)), file("ForzaHorizon5.exe", 0.4))),
+      dir("Halo Infinite", dir("Content", dir("deploy", ...many(18, "module", "bin", 46)), file("HaloInfinite.exe", 0.2))),
+      dir("Sea of Thieves", dir("Content", ...many(12, "Athena", "pak", 38.4))),
+      dir("Grounded", dir("Content", ...many(7, "Maine", "pak", 11.6))),
+      dir("Minecraft for Windows", dir("Content", ...many(6, "data", "bin", 1.7)))),
     dir("Users", dir("sam",
       dir("Videos", ...many(14, "Recording", "mp4", 61.16)),
       dir("Apple", dir("MobileSync", dir("Backup", ...many(8, "Backup", "zip", 38.32)))),
@@ -57,10 +64,18 @@
     dir("$Recycle.Bin", ...many(3, "old", "zip", 3)),
     file("pagefile.sys", 14), file("hiberfil.sys", 12.7));
   const at = (node) => node.reduce((n, i) => n.kids[i], root);
+  const xbox = items.find((i) => i.name === "Xbox games");
+  Object.assign(xbox, { size: root.kids.find((k) => k.name === "XboxGames").kids.reduce((all, k) => all + k.size, 0) });
+  items.sort((a, b) => b.size - a.size);
+  const nodeOf = (path) => {
+    let n = root;
+    return path.split("\\").slice(1).map((name) => { const i = n.kids.findIndex((k) => k.name === name && !k.gone); n = n.kids[i]; return i; });
+  };
+  const kidsOf = (n) => ({ shown: n.kids.map((k, i) => ({ ...k, at: i, kids: undefined, open: k.kids.length > 0 })).filter((k) => !k.gone), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 });
   const map = (n, i) => [i, n.name, n.size, n.file, n.kids.map(map)];
   const drives = [
-    { letter: "C:", label: "Windows", total: 476 * GB, free: 88 * GB },
-    { letter: "D:", label: "Games", total: 931 * GB, free: 402 * GB },
+    { letter: "C:", label: "Windows", total: 931 * GB, free: 331 * GB },
+    { letter: "D:", label: "Archive", total: 1863 * GB, free: 1204 * GB },
   ];
   const status = { drive: "C:", bin_size: 3.1 * GB, bin_items: 214, hibernation: "full", hibernation_size: 12.7 * GB, page: "automatic", page_size: 14 * GB, page_limit: 6, memory: 32 * GB };
   const tell = (what, data = {}, wait = 30) => setTimeout(() => window.receive(JSON.parse(JSON.stringify({ tell: what, ...data }))), wait);
@@ -78,12 +93,13 @@
   const groups = [["Panorama 4.tif", ["Pictures", "Downloads\\phone"]], ["Recording 6.mp4", ["Videos", "Desktop\\to edit"]], ["setup 3.exe", ["Downloads", "Downloads\\old", "Desktop"]]]
     .map(([name, places]) => ({ size: sizeOf(name), paths: places.map((p) => `C:\\Users\\sam\\${p}\\${name}`) }))
     .sort((a, b) => b.size * b.paths.length - a.size * a.paths.length);
-  const types = [["pak", 145, 812], ["mp4", 61.1, 96], ["zip", 41.3, 214], ["sys", 27.2, 940], ["dll", 21.9, 30211], ["wav", 17.7, 58], ["cab", 14.6, 1630], ["bin", 12, 8044], ["exe", 10, 2210], ["", 3, 40122]]
+  const types = [["pak", 195, 1012], ["zip", 137.3, 230], ["mp4", 61.1, 96], ["bin", 59.7, 8062], ["sys", 27.2, 940], ["dll", 21.9, 30211], ["wav", 17.7, 58], ["cab", 14.6, 1630], ["bank", 14.5, 9], ["exe", 10.6, 2212], ["", 3, 40122]]
     .map(([name, gb, files]) => ({ name, size: gb * GB, files }));
   const found = () => ({ base: "C:", drive: drives[0], whole: true, items, small: 14 * GB, counted: items.reduce((s, i) => s + i.size, 0) + 14 * GB, files: 402118, types });
   const tags = {
-    "c:\\users\\sam\\capture": ["Band practice"], "c:\\users\\sam\\videos": ["Check later"],
-    "c:\\users\\sam\\downloads": ["Can go"], "c:\\users\\sam\\pictures": ["Keep"],
+    "c:\\users\\sam\\capture": ["Music", "Band practice"], "c:\\users\\sam\\videos": ["Check later"],
+    "c:\\users\\sam\\downloads": ["Can go"], "c:\\users\\sam\\pictures": ["Photos", "Keep"],
+    "c:\\xboxgames\\grounded": ["Can go"], "c:\\users\\sam\\apple\\mobilesync\\backup": ["Backups"],
   };
   // What is being asked about: its paths, its size, and what to do when it goes.
   let doomed = null;
@@ -112,7 +128,18 @@
     },
     delete_node({ node }) {
       const path = ["C:", ...node.map((_, i) => at(node.slice(0, i + 1)).name)].join("\\");
-      doom([path], at(node).size, () => ({ cuts: [cut(node)], found: found() }));
+      doom([path], at(node).size, () => {
+        const { size } = at(node);
+        const i = items.findIndex((it) => it.paths.some((p) => `${path}\\`.startsWith(`${p}\\`)));
+        const cuts = [cut(node)];
+        if (i >= 0) {
+          items[i].size -= size;
+          items[i].paths = items[i].paths.filter((p) => p !== path);
+          if (!items[i].paths.length) items.splice(i, 1);
+          items.sort((a, b) => b.size - a.size);
+        }
+        return { cuts, found: found() };
+      });
     },
     delete_hits({ at: list }) {
       const hits = everything.filter((h) => list.some((a) => String(a) === String(h.at)));
@@ -162,9 +189,12 @@
     index_all() { tell("indexing", { base: "C:" }); tell("indexed", {}, 400); },
     // Only plain words and video: work here; the real thing is in src/query.rs.
     search({ id, text, order, back }) {
+      const [, quoted, bare] = text.toLowerCase().match(/tag:(?:"([^"]*)"|(\S*))/) ?? [];
+      const wanted = quoted ?? bare ?? "";
+      text = text.replace(/tag:"[^"]*"/i, "tag:");
       const words = text.toLowerCase().split(/\s+/).filter((w) => w && !w.includes(":"));
       const hits = everything.filter((h) => words.every((w) => h.name.toLowerCase().includes(w)) && (words.length || text.includes("tag:") || !h.folder) && (!text.includes("video:") || h.name.endsWith("mp4"))
-        && (!text.includes("tag:") || tags[`${h.place}\\${h.name}`.toLowerCase()]));
+        && (!text.includes("tag:") || tags[`${h.place}\\${h.name}`.toLowerCase()]?.some((t) => t.toLowerCase().includes(wanted))));
       const key = { name: (h) => h.name.toLowerCase(), size: (h) => h.size, date: (h) => h.time }[order];
       hits.sort((a, b) => (key(a) < key(b) ? -1 : 1) * (back ? -1 : 1));
       tell("hits", { id, hits, total: hits.length, bytes: hits.reduce((s, h) => s + (h.folder ? 0 : h.size), 0), bases: ["C:"], missed: false }, 5);
@@ -178,8 +208,12 @@
       tell("ready", {}, 850);
     },
     kids: ({ node }) => {
-      const n = at(node);
-      tell("kids", { node, kids: { shown: n.kids.map((k, i) => ({ ...k, at: i, kids: undefined, open: k.kids.length > 0 })).filter((k) => !k.gone), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 } });
+      tell("kids", { node, kids: kidsOf(at(node)) });
+    },
+    inside({ item: i }) {
+      const parts = items[i].paths.map((path) => { const node = nodeOf(path); const n = at(node); return { ...n, kids: undefined, node, path, open: n.kids.length > 0 }; });
+      const only = parts.length === 1 && !parts[0].file && at(parts[0].node);
+      tell("inside", { item: i, parts, more: 0, kids: only ? kidsOf(only) : null }, 5);
     },
     map: ({ node }) => tell("map", { node, map: map(at(node), 0) }),
     tools: () => tell("tools", { status, problem: null }),

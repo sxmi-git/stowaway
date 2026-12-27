@@ -1,12 +1,13 @@
-//! Looks for a newer version among the project's releases on GitHub and
-//! installs it if asked to. The only part of Stowaway that uses the internet.
+//! Looks for a newer version of this project on GitHub and installs it if asked
+//! to. Together with `git.rs` the only part of Stowaway that uses the internet.
 //!
-//! Windows' own WinHTTP does the talking. Nothing about the PC is sent. The
-//! file has to come from this project's releases, over HTTPS, and be exactly
-//! what GitHub says was put there. It is kept in a folder that nobody can add
+//! Windows' own WinHTTP does the talking, or Git while the project is private.
+//! Nothing about the PC is sent. The file has to come from this project, over
+//! HTTPS, and be exactly what GitHub says was put there. It is kept in a folder that nobody can add
 //! anything to and held open until it is done, so no other program can swap
 //! it. Then the normal setup takes over, so Windows still asks for permission.
 
+use crate::git::Git;
 use crate::guard;
 use crate::scan::{Progress, long, wide};
 use serde::{Deserialize, Serialize};
@@ -54,12 +55,36 @@ pub struct Release {
     /// What its page says is new. Plain text as far as we are concerned.
     pub notes: String,
     pub size: u64,
-    url: String,
+    from: From,
     sum: [u8; 32],
 }
 
-/// Asks what the newest version is.
-pub fn newest() -> Result<Release, String> {
+/// Where a setup is.
+#[derive(Debug, PartialEq)]
+enum From {
+    Page(String),
+    /// Its name in the project.
+    Git(String),
+}
+
+impl Release {
+    pub fn by_git(version: Version, size: u64, sum: &str, name: &str) -> Option<Release> {
+        let sum = read_sum(sum).filter(|_| (1..=LARGEST).contains(&size))?;
+        Some(Release { version, notes: String::new(), size, from: From::Git(name.into()), sum })
+    }
+
+    #[cfg(test)]
+    pub fn name(&self) -> Option<&str> {
+        match &self.from {
+            From::Git(name) => Some(name),
+            From::Page(_) => None,
+        }
+    }
+}
+
+/// Asks what the newest version is. `ask` is for when somebody is waiting for
+/// it: then Git may ask them to sign in.
+pub fn newest(ask: bool) -> Result<Release, String> {
     let (page, files) = match TRY {
         Some(site) => (format!("{site}newest.json"), site.to_string()),
         None => (NEWEST.to_string(), FILES.to_string()),
@@ -71,7 +96,12 @@ pub fn newest() -> Result<Release, String> {
     })?;
     match status {
         200 => read(&answer, &files).ok_or_else(|| "The newest version has no setup file yet. Try again later.".into()),
-        404 => Err("No other version has been published yet.".into()),
+        // Also what GitHub says about a private project.
+        404 if guard::elevated() => Err("No version has been published for everybody yet. To look for one with Git, open Stowaway without administrator rights.".into()),
+        404 => match Git::here() {
+            Some(git) => git.newest(ask)?.ok_or_else(|| "No other version has been published yet.".into()),
+            None => Err("No version has been published for everybody yet. If you can see this project on GitHub, install Git for Windows and sign in, and Stowaway updates with that.".into()),
+        },
         403 | 429 => Err("GitHub has had too many questions from your connection. Try again in an hour.".into()),
         _ => Err(format!("GitHub can't answer right now ({status}). Try again later.")),
     }
@@ -102,7 +132,17 @@ fn read(answer: &[u8], files: &str) -> Option<Release> {
     if !rest.chars().all(plain) || rest.contains("..") || !(1..=LARGEST).contains(&setup.size) {
         return None;
     }
-    let hex = setup.digest?.strip_prefix("sha256:")?.to_string();
+    let sum = read_sum(setup.digest?.strip_prefix("sha256:")?)?;
+    Some(Release {
+        version: version(&answer.tag_name)?,
+        notes: answer.body.unwrap_or_default().chars().take(2000).collect(),
+        size: setup.size,
+        from: From::Page(setup.browser_download_url),
+        sum,
+    })
+}
+
+fn read_sum(hex: &str) -> Option<[u8; 32]> {
     let mut sum = [0; 32];
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -110,13 +150,7 @@ fn read(answer: &[u8], files: &str) -> Option<Release> {
     for (i, byte) in sum.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
     }
-    Some(Release {
-        version: version(&answer.tag_name)?,
-        notes: answer.body.unwrap_or_default().chars().take(2000).collect(),
-        size: setup.size,
-        url: setup.browser_download_url,
-        sum,
-    })
+    Some(sum)
 }
 
 /// A setup that was downloaded and is what it should be. While this exists
@@ -129,14 +163,26 @@ pub struct Setup {
 
 /// Counts what arrives in `p.bytes`. `folder` is only used for this.
 pub fn download(release: &Release, folder: &Path, p: &Progress) -> Result<Setup, String> {
+    download_with(Git::here().as_ref(), release, folder, p)
+}
+
+pub fn download_with(git: Option<&Git>, release: &Release, folder: &Path, p: &Progress) -> Result<Setup, String> {
     let disk = |e: std::io::Error| format!("The update couldn't be saved. {e}");
     tidy(folder);
     let folder = &long(&folder.to_string_lossy());
     let (place, mut file) = begin(folder).map_err(disk)?;
-    let status = get(&release.url, release.size, &p.stop, &mut |part| {
-        p.bytes.fetch_add(part.len() as u64, Relaxed);
-        file.write_all(part)
-    });
+    let status = match (&release.from, git) {
+        (From::Page(url), _) => get(url, release.size, &p.stop, &mut |part| {
+            p.bytes.fetch_add(part.len() as u64, Relaxed);
+            file.write_all(part)
+        }),
+        (From::Git(name), Some(git)) => {
+            // Beside it, because nothing else may ever be in the folder itself.
+            let beside = PathBuf::from(format!("{} fetch", folder.to_string_lossy()));
+            git.fetch(release, name, &beside, p, |part| file.write_all(part)).map(|()| 200)
+        }
+        (From::Git(_), None) => Err("Git isn't there any more, so the update can't be fetched.".into()),
+    };
     if status.is_err() || p.stop.load(Relaxed) {
         drop((file, place));
         tidy(folder);
@@ -236,6 +282,12 @@ impl Asked {
     pub fn newer(&self) -> Option<Version> {
         Some(self.version).filter(|v| *v > mine())
     }
+}
+
+/// For tests: the checksum of a file as it is written down.
+#[cfg(test)]
+pub fn sum_of(path: &Path) -> std::io::Result<String> {
+    Ok(sum(&File::open(path)?)?.map(|b| format!("{b:02x}")).concat())
 }
 
 fn sum(mut file: &File) -> std::io::Result<[u8; 32]> {
@@ -475,6 +527,6 @@ mod tests {
         assert_eq!(get(&format!("https://{project}/download/nothing"), 9, &never, &mut |_| Ok(())), Ok(404));
         assert!(get("http://example.com/", 1 << 20, &never, &mut |_| Ok(())).is_err());
         assert!(get("https://stowaway.invalid/", 1 << 20, &never, &mut |_| Ok(())).is_err());
-        println!("ours: {:?}", newest());
+        println!("ours: {:?}", newest(false));
     }
 }

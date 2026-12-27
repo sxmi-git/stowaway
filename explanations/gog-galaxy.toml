@@ -1,0 +1,7 @@
+name = "GOG Galaxy"
+verdict = "yours"
+paths = ["**/GOG Galaxy"]
+what = "The GOG Galaxy launcher, together with any games that were put straight into its folder."
+if_deleted = "The launcher breaks, and you download the games in here again to play."
+how = "In GOG Galaxy, open the menu on a game, then Manage installation > Uninstall."
+icon = "game"

@@ -11,6 +11,8 @@ part is, whether you can delete it and what happens if you do.
 
 - **Explains.** Scans a drive or a folder in seconds. Sorts what it finds into *safe to delete*, *your call*,
   *leave alone* and *not explained yet*.
+- **Opens up.** Press anything and it pops out as a stack of its own, with a slab for
+  each game, folder or file in it. Press one of those to go further in.
 - **Shows everything.** Settings has a second view: a folder tree with a map of
   every large file, coloured by type. Double-click a folder in the map to zoom in.
 - **Remembers what you know.** Right-click anything to give it a [tag](#tags).
@@ -26,6 +28,10 @@ part is, whether you can delete it and what happens if you do.
   - empties the Recycle Bin
   - limits the page file and shrinks or turns off hibernation
 
+![Xbox games popped out as a stack of its own, with the size of each game](docs/inside.jpg)
+
+Rather have a list with bars? Settings has that too.
+
 ![The folder tree and map](docs/map.jpg)
 
 | | |
@@ -40,13 +46,15 @@ It follows the light or dark colours of Windows, or whichever you choose.
 ## Tags
 
 Nobody has explained every folder there is, but you may know what one is for.
-Right-click it, in any list, the tree or the map, and pick a tag or type your own.
-From the keyboard, use the menu key.
+Right-click it, in any list, a stack, the tree or the map. Twelve tags are ready to
+use, such as Check later, Can go, Games, Apps and Photos, or type your own. From the
+keyboard, use the menu key.
 
 ![Adding a tag to a folder that isn't explained yet](docs/tags.jpg)
 
-Tags show up everywhere the folder or file does. Search for `tag:` to see all that
-is tagged, or `tag:keep` for one of them. When Stowaway moves something its tags go
+Tags show up everywhere the folder or file does. The search page has a button for
+each tag you use. Typing `tag:` finds all that is tagged, and `tag:games` or
+`tag:"check later"` one of them. When Stowaway moves something its tags go
 along. They are only a note for you: a tag doesn't protect anything from being
 deleted.
 
@@ -138,6 +146,16 @@ asked. If there is one, Update downloads it from this project's releases, checks
 it against GitHub's checksum and starts the setup, for which Windows asks as
 usual. Nothing can change the file in between. The daily question can be turned off.
 
+### Updating with Git
+
+As long as this project is private, GitHub shows its releases to nobody. If you can
+see it and [Git for Windows](https://git-scm.com/download/win) is signed in to
+GitHub, the same Update button gets new versions through Git. Stowaway never sees
+how you sign in. This doesn't work while it runs as administrator.
+
+With a copy of the source, `git pull` gets the newest and [Building](#building)
+says how to make the setup yourself.
+
 ## What to know
 
 - A file with several names counts once.
@@ -199,7 +217,14 @@ The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```
 
 Installed copies find an update once it is a release on GitHub with a tag such as
-`v0.3.0` and the setup attached. The build script refuses a program that has the
+`v0.3.2` and the setup attached. For those that update with Git while the project is
+private, this puts a setup where they look:
+
+```
+.\setup\publish.ps1 -Setup "target\setup\Stowaway Setup 0.3.2.exe"
+```
+
+The build script refuses a program that has the
 names of your own folders in it, and says how to leave them out.
 
 To work on the look without scanning anything, run `dev\serve.ps1` and open

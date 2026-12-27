@@ -35,6 +35,10 @@ pub struct Explanation {
     /// List every matching folder by itself, not as one total.
     #[serde(default)]
     pub each: bool,
+    /// With `each`: the name of one item for all of them together, which opens
+    /// to show each. Only a scan of the very folder they are in splits it.
+    #[serde(default)]
+    pub group: String,
     pub what: String,
     pub if_deleted: String,
     #[serde(default)]
@@ -454,12 +458,14 @@ impl<'a> Sorter<'a> {
 
     fn add(&mut self, i: usize, node: &Node, rest: &Rest, real: &[&str]) {
         let e = &self.explanations[i];
+        // Everything that was scanned as one item would say nothing.
+        let grouped = !e.group.is_empty() && real.len() > self.depth + 1;
         let at = match self.totals.get(&i) {
-            Some(at) if !e.each => *at,
+            Some(at) if !e.each || grouped => *at,
             _ => {
                 let fill = |text: &str| text.replace("{folder}", &node.name);
                 self.items.push(Item {
-                    name: fill(&e.name),
+                    name: if grouped { e.group.clone() } else { fill(&e.name) },
                     verdict: e.verdict,
                     size: 0,
                     files: 0,
@@ -589,7 +595,9 @@ mod tests {
         for e in load() {
             assert!(!e.what.is_empty() && !e.if_deleted.is_empty(), "{} is missing text", e.name);
             assert!(e.verdict != Verdict::Unknown, "{} needs a verdict", e.name);
-            assert!(e.each || names.insert(e.name.clone()), "{} is there twice", e.name);
+            let name = if e.group.is_empty() { &e.name } else { &e.group };
+            assert!((e.each && e.group.is_empty()) || names.insert(name.clone()), "{name} is there twice");
+            assert!(e.each || e.group.is_empty(), "{name} has a group but no parts");
             assert!(!e.paths.is_empty(), "{} has no paths", e.name);
             let icons = include_str!("../ui/icons.js");
             assert!(icons.contains(&format!("\n  {}: ", e.icon)), "{} has no picture called {}", e.name, e.icon);
@@ -725,6 +733,26 @@ mod tests {
         ]);
         assert_eq!(find(&r, "Portal").size, 200 * MB);
         assert_eq!(find(&r, "Hades").size, 300 * MB);
+    }
+
+    #[test]
+    fn a_launchers_games_are_one_item_with_each_inside() {
+        let r = report(&[
+            ("Games/Xbox Games/Racing/Content/a", 300),
+            ("Games/Xbox Games/Farming/a", 500),
+            ("XboxGames/Chess/a", 200),
+            ("Games/GOG Galaxy/GalaxyClient.exe", 150),
+            ("Games/GOG Galaxy/Castle/a", 400),
+            ("Games/GOG Galaxy/Games/Wizards/a", 250),
+        ]);
+        let xbox = find(&r, "Xbox games");
+        assert_eq!(xbox.size, 1000 * MB);
+        assert_eq!(xbox.paths, [r"C:\Games\Xbox Games\Farming", r"C:\Games\Xbox Games\Racing", r"C:\XboxGames\Chess"]);
+        assert_eq!(find(&r, "GOG Galaxy").size, 550 * MB);
+        assert_eq!(find(&r, "GOG games").paths, [r"C:\Games\GOG Galaxy\Games\Wizards"]);
+
+        let r = sort(&tree(&[("Racing/a", 300), ("Farming/a", 500)]), r"C:\Games\Xbox Games", &places(), &load());
+        assert_eq!((find(&r, "Racing").size, find(&r, "Farming").size), (300 * MB, 500 * MB));
     }
 
     #[test]
