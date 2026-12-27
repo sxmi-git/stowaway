@@ -1,4 +1,4 @@
-//! Puts every file in `explanations/` into the program.
+//! Puts every file in `explanations/` into the program, and its icon.
 
 use std::{env, fs, path::Path};
 

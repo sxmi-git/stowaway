@@ -49,7 +49,7 @@ use them, and shrinks folders in place.
 ## More
 
 - [Guide](docs/guide.md): everything it does, in detail
-- [Changes](CHANGELOG.md) in each version
+- [Changes](docs/changes.md) in each version
 - [Explain a folder](.github/CONTRIBUTING.md) that Stowaway doesn't know yet, which needs no programming
 - [Security](.github/SECURITY.md): what it guards against, and what it can't
 

@@ -65,4 +65,4 @@ cargo test pictures_of -- --ignored
 | `src/guard.rs` | opening files so that nothing can be swapped in between |
 | `src/page/` | the pages, and in `demo.rs` the made-up PC |
 | `src/ui/` | layout, drawing and input, which know nothing about Stowaway |
-| `setup/` | the installer |
+| `setup/` | the installer, and `embed.rs`, which puts the explanations and the icon into the program |
