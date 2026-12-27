@@ -58,6 +58,9 @@ const ITEMS: &[Row] = &[
     ("Windows Installer files", "keep", 7.4, "system", "", r"C:\Windows\Installer",
      "Setup files Windows keeps so that installed programs can be updated, repaired and removed.",
      "Some programs can no longer be updated or uninstalled.", ""),
+    ("Old laptop", "unknown", 6.6, "folder", "", r"C:\Users\sam\Old laptop",
+     "",
+     "", ""),
     ("Downloaded Windows updates", "safe", 4.9, "system", "", r"C:\Windows\SoftwareDistribution\Download",
      "Update files that Windows has downloaded. Most have already been installed.",
      "Windows downloads again anything it still needs.", ""),
@@ -134,6 +137,7 @@ fn everything() -> Folder {
             dir("Apple", [dir("MobileSync", [dir("Backup", [many(8, "Backup", "zip", 38.32)])])]),
             dir("Capture", [many(6, "Take", "wav", 17.76)]),
             dir("Downloads", [many(8, "setup", "exe", 9.56)]),
+            dir("Old laptop", [dir("Desktop", [many(40, "Scan", "pdf", 3.2)]), dir("Documents", [many(40, "Notes", "docx", 3.28)])]),
             dir("Pictures", [many(9, "Panorama", "tif", 5.6)]),
             dir("AppData", [
                 dir("Local", [dir("NVIDIA", [dir("DXCache", [many(12, "shaders", "bin", 11.2)])]), dir("Temp", [many(7, "part", "tmp", 8.1)])]),

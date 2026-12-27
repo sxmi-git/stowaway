@@ -1,5 +1,11 @@
 # Changes
 
+## Next version
+
+- Tag something as a game and it looks like the other games: the same colour and picture,
+  in the list, the stack and when it is open. The other tags that say what something is
+  do the same.
+
 ## 0.5.1
 
 - The stack goes from the largest at the top to the smallest at the bottom, like the

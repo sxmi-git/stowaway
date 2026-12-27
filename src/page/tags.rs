@@ -4,6 +4,7 @@
 use super::bits::{BODY, BOLD, Look};
 use super::{Page, icons, told};
 use crate::app::{Ask, Thing};
+use crate::explain::{Item, Verdict};
 use crate::ui::Key;
 use crate::ui::colour::{Colour, Slate};
 use crate::ui::edit::Edit;
@@ -32,6 +33,9 @@ const READY: [(&str, &str, usize); 12] = [
     ("Work", "case", 5),
     ("Backups", "copies", 4),
 ];
+
+/// From here on they say what something is.
+const WHAT: usize = 3;
 
 fn ready(tag: &str) -> Option<usize> {
     READY.iter().position(|r| r.0.to_lowercase() == tag.to_lowercase())
@@ -75,6 +79,26 @@ impl Tags {
         self.of(first).iter().filter(|tag| others.iter().all(|path| self.of(path).contains(tag))).collect()
     }
 
+    /// What somebody says these are: the tag for that, the last one if there are
+    /// several, and its picture.
+    pub fn says(&self, paths: &[String]) -> Option<(&'static str, &'static str)> {
+        let last = self.shared(paths).into_iter().filter_map(|tag| ready(tag)).rfind(|r| *r >= WHAT)?;
+        Some((READY[last].0, icons::named(READY[last].1)))
+    }
+
+    /// The kind and the picture that an item is shown with. One that nothing
+    /// explains is as good as explained once somebody has said what it is, so a
+    /// tagged game looks like every other game. It stays with them to decide:
+    /// no tag makes anything safe to delete.
+    pub fn look(&self, item: &Item) -> (Verdict, &'static str) {
+        let plain = matches!(item.icon.as_str(), "folder" | "app");
+        match (item.verdict, self.says(&item.paths)) {
+            (Verdict::Unknown, Some((_, picture))) => (Verdict::Yours, picture),
+            (Verdict::Yours, Some((_, picture))) if plain => (Verdict::Yours, picture),
+            _ => (item.verdict, icons::named(&item.icon)),
+        }
+    }
+
     /// Every tag that something has, with how many things that is.
     fn uses(&self) -> Vec<(&String, usize)> {
         let mut uses: HashMap<&String, usize> = HashMap::new();
@@ -105,6 +129,8 @@ const WIDE: f32 = 404.0;
 
 impl Page {
     pub(super) fn got_tags(&mut self, all: told::Tags) {
+        let looks = |page: &Page| page.found.iter().flat_map(|f| &f.items).map(|item| page.tags.look(item)).collect::<Vec<_>>();
+        let before = looks(self);
         // A new one comes in beside the name.
         let was = std::mem::replace(&mut self.tags.all, all);
         let fresh = |path: &str, tag: &String| was.get(path).is_none_or(|had| !had.contains(tag));
@@ -115,6 +141,9 @@ impl Page {
             }
         }
         self.mark_map();
+        if looks(self) != before {
+            self.show_kinds();
+        }
     }
 
     /// The tags beside a name.
@@ -335,6 +364,29 @@ mod tests {
         assert!(tags.shared(&words(&[r"C:\A", r"C:\none"])).is_empty() && tags.shared(&[]).is_empty());
         assert_eq!(tags.uses()[0], (&"mine".to_string(), 2));
         assert_eq!(tags.colours(&LIGHT)[r"c:\a"], LIGHT.hues[3]);
+    }
+
+    #[test]
+    fn a_tag_says_what_something_is() {
+        let item = |verdict: &str, icon: &str| -> Item {
+            let of = serde_json::json!({ "name": "a", "verdict": verdict, "size": 1, "files": 1, "paths": [r"C:\A"], "what": "", "if_deleted": "",
+                "how": "", "icon": icon, "tool": null, "pattern": "", "compress": false, "delete": false });
+            serde_json::from_value(of).unwrap()
+        };
+        let look = |words: &[&str], verdict: &str, icon: &str| {
+            let tags = Tags { all: HashMap::from([(r"c:\a".into(), words.iter().map(|w| w.to_string()).collect())]) };
+            tags.look(&item(verdict, icon))
+        };
+        let game = icons::named("game");
+        assert_eq!(look(&["games"], "unknown", "folder"), (Verdict::Yours, game));
+        assert_eq!(look(&["Music", "Check later", "Games"], "unknown", "web"), (Verdict::Yours, game), "the last one that says what it is");
+        assert_eq!(look(&["Games"], "yours", "app"), (Verdict::Yours, game));
+        // What to do with it and made-up words don't say what it is.
+        assert_eq!(look(&["Can go", "Keep", "mine"], "unknown", "folder"), (Verdict::Unknown, icons::FOLDER));
+        // An explanation knows better, and nothing becomes safe or stops being so.
+        assert_eq!(look(&["Games"], "yours", "film"), (Verdict::Yours, icons::named("film")));
+        assert_eq!(look(&["Games"], "keep", "system"), (Verdict::Keep, icons::named("system")));
+        assert_eq!(look(&["Games"], "safe", "app"), (Verdict::Safe, icons::named("app")));
     }
 
     #[test]

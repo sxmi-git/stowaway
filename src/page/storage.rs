@@ -4,7 +4,7 @@
 use super::bits::*;
 use super::slate::Pour;
 use super::stack::{Kind, Layer, Stack, colour_of};
-use super::tags::Tagged;
+use super::tags::{Tagged, Tags};
 use super::told::{Away, Found};
 use super::{At, Page, icons};
 use crate::app::{Ask, Thing};
@@ -105,12 +105,12 @@ pub fn heading(f: &Found) -> (String, Option<String>) {
     }
 }
 
-fn layers_of(f: &Found) -> Vec<Layer> {
+fn layers_of(f: &Found, tags: &Tags) -> Vec<Layer> {
     let mut all: Vec<Layer> = f
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| Layer { kind: Some(item.verdict), name: item.name.clone(), size: item.size, id: Some(i) })
+        .map(|(i, item)| Layer { kind: Some(tags.look(item).0), name: item.name.clone(), size: item.size, id: Some(i) })
         .collect();
     let rest = used(f).saturating_sub(all.iter().map(|l| l.size).sum());
     if rest > 0 {
@@ -299,8 +299,9 @@ impl Page {
 
     pub(super) fn cut_page(&mut self) -> El {
         let Some(f) = self.found.clone() else { return col(()) };
+        let kinds: Vec<Verdict> = f.items.iter().map(|i| self.tags.look(i).0).collect();
         let totals = [Verdict::Safe, Verdict::Yours, Verdict::Keep, Verdict::Unknown]
-            .map(|v| (v, f.items.iter().filter(|i| i.verdict == v).map(|i| i.size).sum::<u64>()));
+            .map(|v| (v, f.items.iter().zip(&kinds).filter(|(_, kind)| **kind == v).map(|(i, _)| i.size).sum::<u64>()));
         let safe = match totals[0].1 {
             0 => "Nothing large here is known to be safe to delete.".to_string(),
             safe => format!("{} of what's here is safe to delete.", size(safe)),
@@ -318,7 +319,7 @@ impl Page {
         let stack = match &self.cut.stack {
             Some(stack) => stack.clone(),
             None => {
-                let stack = Rc::new(RefCell::new(Stack::new(layers_of(f), free(f), self.cut.settle, None)));
+                let stack = Rc::new(RefCell::new(Stack::new(layers_of(f, &self.tags), free(f), self.cut.settle, None)));
                 (self.cut.stack, self.cut.settle) = (Some(stack.clone()), false);
                 stack
             }
@@ -380,7 +381,7 @@ impl Page {
             el.s.lip = None;
             all.push(el);
         }
-        let columns = if self.ui.size.0 <= 960.0 { 2 } else { 4 };
+        let columns = if self.ui.size.0 <= 960.0 { 2 } else { all.len().max(1) };
         col(all).grid(vec![Track::Share(1.0); columns]).gap(10.0).below(14.0)
     }
 
@@ -388,7 +389,7 @@ impl Page {
         let c = self.ui.c;
         let mut all: Vec<El> = vec![];
         for (i, item) in f.items.iter().enumerate() {
-            if self.cut.filter.is_none_or(|v| v == item.verdict) {
+            if !self.cut.filter_hides(self.tags.look(item).0) {
                 let first = all.is_empty();
                 all.push(self.item(f, i, item).above(if first { 0.0 } else { 2.0 }));
             }
@@ -467,8 +468,9 @@ impl Page {
 
     pub(super) fn badge(&self, item: &Item) -> El {
         let c = self.ui.c;
-        let kind = colour_of(Some(item.verdict), &c);
-        layers(icon(icons::named(&item.icon), 20.0, c.ink).own(Place::Middle))
+        let (kind, picture) = self.tags.look(item);
+        let kind = colour_of(Some(kind), &c);
+        layers(icon(picture, 20.0, c.ink).own(Place::Middle))
             .size(38.0, 38.0)
             .radius(8.0)
             .back(c.panel.mix(kind, 0.34))
@@ -478,16 +480,28 @@ impl Page {
     /// Shows the list again without what was deleted.
     pub(super) fn recut(&mut self, f: &Rc<Found>, cuts: &[Away]) {
         self.cut.open = None;
+        self.stack_again(f);
+        self.prune(cuts);
+    }
+
+    fn stack_again(&mut self, f: &Found) {
         self.ui.glide(id("list"), Fresh::Appear);
-        if !f.items.iter().any(|i| Some(i.verdict) == self.cut.filter) {
+        if !f.items.iter().any(|i| Some(self.tags.look(i).0) == self.cut.filter) {
             self.cut.filter = None;
         }
         if let Some(stack) = &self.cut.stack {
             let was = stack.replace(Stack::new(vec![], None, false, None));
             let was = Some(was).filter(|_| !self.ui.calm);
-            stack.replace(Stack::new(layers_of(f), free(f), false, was));
+            stack.replace(Stack::new(layers_of(f, &self.tags), free(f), false, was));
         }
-        self.prune(cuts);
+    }
+
+    /// Shows everything in its colour again, once a tag says what something is.
+    pub(super) fn show_kinds(&mut self) {
+        let Some(f) = self.found.clone() else { return };
+        self.stack_again(&f);
+        self.colour_pop();
+        self.ui.stale();
     }
 }
 

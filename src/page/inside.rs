@@ -72,6 +72,8 @@ struct Again {
 
 pub struct Pop {
     item: Item,
+    /// What it is shown as, which a tag can change.
+    kind: Verdict,
     pub i: usize,
     told: Inside,
     /// The way in.
@@ -180,7 +182,7 @@ impl Pop {
             size: k.size,
             tint: match k.kind {
                 Is::Thing if k.file => Tint::Own(colour_of_type(&type_of(&k.name))),
-                Is::Thing => Tint::Tone(Some(self.item.verdict), TONES[n % 5]),
+                Is::Thing => Tint::Tone(Some(self.kind), TONES[n % 5]),
                 _ => Tint::Tone(Some(Verdict::Unknown), TONES[n % 5]),
             },
         });
@@ -242,7 +244,7 @@ impl Page {
     pub(super) fn open_item(&mut self, i: usize) {
         let Some(f) = self.found.clone().filter(|_| self.pop.is_none()) else { return };
         let Some(item) = f.items.get(i) else { return };
-        if self.cut.filter_hides(item.verdict) {
+        if self.cut.filter_hides(self.tags.look(item).0) {
             self.cut.show_all();
             self.ui.glide(id("list"), Fresh::Appear);
         }
@@ -261,6 +263,7 @@ impl Page {
         let Some(item) = f.items.get(told.item).filter(|_| self.cut.open == Some(told.item)) else { return };
         let mut pop = Pop {
             item: item.clone(),
+            kind: self.tags.look(item).0,
             i: told.item,
             told,
             trail: vec![],
@@ -302,6 +305,16 @@ impl Page {
             }
             if stacked { page.show_lines(SOON + 60.0) } else { page.grow_bars(QUICK) }
         });
+    }
+
+    /// Gives what is open its new colour, if a tag changed that.
+    pub(super) fn colour_pop(&mut self) {
+        let stacked = self.stacked();
+        let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going) else { return };
+        let kind = self.tags.look(&pop.item).0;
+        if std::mem::replace(&mut pop.kind, kind) != kind {
+            pop.fill(stacked, pop.size, |_| Some(Way::Same), 0.0);
+        }
     }
 
     /// Where the box is when it lies on its row, if that can be seen.
@@ -735,7 +748,7 @@ impl Page {
         let c = self.ui.c;
         let Some(pop) = &self.pop else { return col(()) };
         let (lines, more) = (pop.lines.clone(), if pop.trail.is_empty() { pop.told.more } else { 0 });
-        let kind = super::stack::colour_of(Some(pop.item.verdict), &c);
+        let kind = super::stack::colour_of(Some(pop.kind), &c);
         let top = lines.iter().map(|l| l.size).max().unwrap_or(0).max(1);
         let high = lines.first().map_or(48.0, line_height);
         let seen = self.ui.seen(id("parts"), 0.0, high, lines.len());
@@ -787,11 +800,14 @@ impl Page {
     /// folder has a line of its own in the list.
     fn about(&mut self, item: &Item, i: usize, apart: u64, bare: bool) -> Vec<El> {
         let c = self.ui.c;
-        let what = match item.what.as_str() {
-            "" => "Nobody has written an explanation for this yet. Look at what's in it before you decide, and right-click it to add a tag.",
-            what => what,
+        let kind = self.tags.look(item).0;
+        let tagged = self.tags.says(&item.paths).filter(|_| kind != item.verdict);
+        let what = match (item.what.as_str(), tagged) {
+            ("", Some((tag, _))) => &format!("You tagged it {tag}. Nobody has written an explanation for it yet, so look at what's in it before you delete it."),
+            ("", None) => "Nobody has written an explanation for this yet. Look at what's in it before you decide, and right-click it to say what it is.",
+            (what, _) => what,
         };
-        let mut all = vec![part(verdict(item.verdict), what, c)];
+        let mut all = vec![part(verdict(kind), what, c)];
         for (term, words) in [("If you delete it", &item.if_deleted), ("How to do it", &item.how)] {
             if !words.is_empty() {
                 all.push(part(term, words, c));

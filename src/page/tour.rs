@@ -92,6 +92,40 @@ fn a_tag_is_given_and_searched_for() {
     assert!(s.pc.borrow().asked.iter().any(|ask| ask.contains("Search") && ask.contains("not mine")));
 }
 
+/// A game that nothing explains looks like the others once it is tagged.
+#[test]
+fn a_tag_says_what_something_is() {
+    let mut s = scanned();
+    let kind = |s: &Stage, name: &str| {
+        let f = s.page.found.clone().unwrap();
+        s.page.tags.look(f.items.iter().find(|i| i.name == name).unwrap())
+    };
+    assert!(s.says("Not explained yet") && kind(&s, "Old laptop") != kind(&s, "Xbox games"));
+    let give = |s: &mut Stage, on: &str, tag: &str| {
+        s.menu(on);
+        s.run(400.0);
+        s.press(tag);
+        s.run(400.0);
+        s.key(Key::Escape);
+        s.run(700.0);
+    };
+    // With only those in the list, and the last of them on its way out.
+    s.press("Not explained yet");
+    s.run(500.0);
+    give(&mut s, "Old laptop", "Games");
+    assert_eq!(kind(&s, "Old laptop"), kind(&s, "Xbox games"));
+    assert!(!s.says("Not explained yet") && s.says("Xbox games"), "the list is about nothing");
+    const TOLD: &str = "You tagged it Games. Nobody has written an explanation for it yet, so look at what's in it before you delete it.";
+    // It is further down the list than can be seen.
+    let i = s.page.found.as_ref().unwrap().items.iter().position(|i| i.name == "Old laptop").unwrap();
+    s.page.open_item(i);
+    s.run(1200.0);
+    assert!(s.page.pop.is_some() && s.says(TOLD));
+    // Taken off again while it is open.
+    give(&mut s, "Old laptop", "Games");
+    assert!(s.page.pop.is_some() && !s.says(TOLD) && kind(&s, "Old laptop") != kind(&s, "Xbox games"));
+}
+
 #[test]
 fn a_notification_installs_the_newer_version() {
     let mut s = stage();

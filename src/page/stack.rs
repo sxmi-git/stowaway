@@ -150,11 +150,14 @@ impl Stack {
     fn replace(&mut self) {
         let mut under = None;
         for old in std::mem::take(&mut self.was).into_iter().rev() {
-            let same = self.slabs.iter().position(|s| s.is.name == old.is.name && s.is.kind == old.is.kind);
+            let named = |kind: bool| self.slabs.iter().position(|s| s.is.name == old.is.name && if kind { s.is.kind == old.is.kind } else { s.is.id.is_some() && old.is.id.is_some() });
+            // A tag may have changed its colour.
+            let same = named(true).or_else(|| named(false));
             if let Some(i) = same {
                 if self.slabs[i].seed != old.seed {
                     (self.slabs[i].seed, self.slabs[i].plain) = (old.seed, None);
                 }
+                (self.slabs[i].lean, self.slabs[i].dull) = (old.lean, old.dull);
                 let far = self.slabs[i].top + self.slabs[i].thick - old.top - old.thick;
                 self.slabs[i].lift = if far.abs() < 0.5 { 0.0 } else { far };
                 under = Some(i);

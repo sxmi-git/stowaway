@@ -43,6 +43,10 @@ Right-click it, in any list, a stack, the tree or the map. Twelve tags are ready
 use, such as Check later, Can go, Games, Apps and Photos, or type your own. From the
 keyboard, use the menu key.
 
+Tag a folder Games, Apps or anything else that says what it is, and it gets the picture
+for that. If nobody has explained it, it also moves from "Not explained yet" to "Your
+call". A tag never makes anything safe to delete.
+
 Tags show up everywhere the folder or file does. The search page has a button for
 each tag you use. Typing `tag:` finds all that is tagged, and `tag:games` or
 `tag:"check later"` one of them. When Stowaway moves something its tags go
