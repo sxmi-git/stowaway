@@ -5,9 +5,9 @@
 - Pressing something opens it as another stack, with a slab and a size for each thing
   in it. A slab you press unfolds into what is in there. The list with bars from
   0.3.1 is in Settings, under "When you press something in the list".
-- Fixed: running as administrator only showed a warning from Microsoft Edge, "We
-  couldn't create the data directory", since 0.3.0. Edge gave up its rights when it
-  started and then couldn't open the folder that only administrators can open.
+- Known problem: Stowaway can't open as administrator since 0.3.0. Then it only showed
+  a warning from Microsoft Edge, "We couldn't create the data directory". Now it says
+  so itself. Everything else works without those rights.
 - If Stowaway can't open as administrator, "Always open as administrator" turns itself
   off, so that it opens normally the next time.
 
