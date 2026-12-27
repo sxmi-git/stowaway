@@ -290,7 +290,7 @@ impl App {
         let app = self.clone();
         let refuse = |app: &App| {
             let text = "Stowaway is still working on something else. Wait for it or stop it first.";
-            app.tell("message", json!({ "text": text }));
+            app.tell("message", json!({ "text": text, "busy": true }));
         };
         if !self.gives_way.load(SeqCst) {
             return refuse(&app);
@@ -754,12 +754,16 @@ impl App {
                 return Err("This is the newest version already.".to_string());
             }
             self.tell("updating", json!({ "size": release.size }));
-            let setup = self.watched(p, || update::download(&release, &safe.join("Update"), p))?;
+            let folder = safe.join("Update");
+            let setup = self.watched(p, || update::download(&release, &folder, p))?;
             self.tell("updating", json!({ "ready": true }));
-            if setup.run(&p.stop)? {
+            let done = setup.run(&p.stop);
+            if done == Ok(true) {
                 return Ok(update::written(release.version));
             }
-            Err("The update wasn't installed. Stowaway carries on as it was.".to_string())
+            // Nobody needs it any more.
+            update::tidy(&folder);
+            done.and(Err("The update wasn't installed. Stowaway carries on as it was.".to_string()))
         };
         self.tell("updated", match all() {
             Ok(version) => json!({ "version": version }),

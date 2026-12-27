@@ -1096,9 +1096,12 @@ const hear = {
   room({ bytes }) {
     if (state.roomLine) state.roomLine.textContent = bytes ? `Takes up ${size(bytes)}, on this PC only.` : "Nothing is remembered yet.";
   },
-  message({ text }) { say(text); },
+  message({ text, busy }) { say(text); state.waits = busy && text; },
   failed() { state.scan = null; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
   idle() {
+    // It is done now, so there is nothing to wait for.
+    if (state.waits && messageBox.textContent === state.waits) say();
+    state.waits = "";
     if (!state.working) return;
     state.working = "";
     if (["space", "copies"].includes(state.page)) draw();

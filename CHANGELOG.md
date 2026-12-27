@@ -30,8 +30,7 @@ on the PC, and mostly also Stowaway running as administrator.
 
 **Also**
 
-- Sorting what a scan found is quicker. It only follows the explanations that can
-  still fit.
+- Scanning a drive again and moving thousands of small files are quicker.
 - Moving keeps everything about a file: dates of folders, the "downloaded from the
   internet" mark, and permissions. The copy is safely on the drive before the
   original goes.

@@ -7,8 +7,8 @@
 use crate::guard;
 use crate::scan::{drive, wide};
 use serde::Serialize;
-use std::fs;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use std::{fs, io};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
 use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
 use windows_sys::Win32::System::Com::*;
 use windows_sys::Win32::System::ProcessStatus::*;
@@ -268,12 +268,21 @@ impl Drop for Started {
 }
 
 /// Starts a program by its full path, after the Windows administrator prompt
-/// if `ask`. Gives nothing if that was declined.
-pub fn start(program: &str, arguments: &str, ask: bool) -> Option<Started> {
+/// if `ask`.
+pub fn start(program: &str, arguments: &str, ask: bool) -> io::Result<Started> {
     launch(program, arguments, if ask { "runas" } else { "open" }, SW_SHOWNORMAL)
 }
 
-fn launch(program: &str, arguments: &str, verb: &str, show: i32) -> Option<Started> {
+/// What to say when something couldn't be started. Saying no to Windows is
+/// not the same as Windows not managing it.
+pub fn why(what: &str, e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) if code == ERROR_CANCELLED as i32 => format!("{what}, because Windows wasn't given permission."),
+        _ => format!("{what}, because Windows couldn't start it. {e}"),
+    }
+}
+
+pub fn launch(program: &str, arguments: &str, verb: &str, show: i32) -> io::Result<Started> {
     let (verb, file, arguments) = (wide(verb), wide(program), wide(arguments));
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -282,15 +291,17 @@ fn launch(program: &str, arguments: &str, verb: &str, show: i32) -> Option<Start
     info.lpFile = file.as_ptr();
     info.lpParameters = arguments.as_ptr();
     info.nShow = show;
-    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
-    (ok && !info.hProcess.is_null()).then_some(Started(info.hProcess))
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.hProcess.is_null() { Err(io::Error::other("Nothing was started.")) } else { Ok(Started(info.hProcess)) }
 }
 
 /// Runs a program from System32 after the Windows administrator prompt.
 fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
     let program = format!("{}\\System32\\{program}", windows_folder());
     let started = launch(&program, arguments, "runas", SW_HIDE)
-        .ok_or("Nothing was changed, because Windows wasn't given permission.")?;
+        .map_err(|e| why("Nothing was changed", &e))?;
     if started.ended(60_000) == Some(0) { Ok(()) } else { Err("Windows refused the change.".into()) }
 }
 
@@ -305,10 +316,7 @@ pub fn restart_as_admin() -> Result<(), String> {
                     administrator from here. Install it with the setup, which puts it in Program Files."
             .into());
     }
-    match start(&me.to_string_lossy(), AGAIN, true) {
-        Some(_) => Ok(()),
-        None => Err("Windows wasn't given permission, so Stowaway carries on as it was.".into()),
-    }
+    start(&me.to_string_lossy(), AGAIN, true).map(drop).map_err(|e| why("Stowaway carries on as it was", &e))
 }
 
 /// Opens a file or folder the way a double-click would. By what it is and not

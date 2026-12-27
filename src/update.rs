@@ -131,41 +131,57 @@ pub struct Setup {
 pub fn download(release: &Release, folder: &Path, p: &Progress) -> Result<Setup, String> {
     let disk = |e: std::io::Error| format!("The update couldn't be saved. {e}");
     tidy(folder);
-    if let Some(around) = folder.parent() {
-        fs::create_dir_all(around).map_err(disk)?;
-    }
     let folder = &long(&folder.to_string_lossy());
-    // Fails if anything is there already, so it is never somebody else's.
-    guard::make_folder(folder, guard::BEING_FILLED).map_err(disk)?;
-    let place = guard::open(folder, FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC).and_then(guard::not_a_link).map_err(disk)?;
-    let path = folder.join(SETUP);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ).open(&path).map_err(disk)?;
+    let (place, mut file) = begin(folder).map_err(disk)?;
     let status = get(&release.url, release.size, &p.stop, &mut |part| {
         p.bytes.fetch_add(part.len() as u64, Relaxed);
         file.write_all(part)
     });
-    drop(file);
-    let status = status.inspect_err(|_| tidy(folder))?;
-    if p.stop.load(Relaxed) {
+    if status.is_err() || p.stop.load(Relaxed) {
+        drop((file, place));
         tidy(folder);
-        return Err(String::new());
+        return Err(status.err().unwrap_or_default());
     }
-    let locked = guard::set_rules(&place, guard::FINISHED).and_then(|()| {
-        guard::set_rules(&guard::open(&path, READ_CONTROL | WRITE_DAC)?, guard::FINISHED)?;
-        let held = guard::open_shared(&path, FILE_GENERIC_READ, FILE_SHARE_READ)?;
-        // Windows looks for a program's libraries beside it first.
-        let alone = fs::read_dir(folder)?.count() == 1;
-        if alone { Ok(held) } else { Err(std::io::Error::other("Something else was put beside it.")) }
-    });
-    let held = locked.map_err(disk).inspect_err(|_| tidy(folder))?;
-    if status != 200 || sum(&held).map_err(disk)? != release.sum {
+    let held = shut(folder, place, file).map_err(disk).inspect_err(|_| tidy(folder))?;
+    if status != Ok(200) || sum(&held[0]).map_err(disk)? != release.sum {
         drop(held);
-        drop(place);
         tidy(folder);
         return Err("What arrived isn't what GitHub says it should be, so it was thrown away. Try again.".into());
     }
-    let path = PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
-    Ok(Setup { path, _held: [held, place] })
+    let path = PathBuf::from(folder.join(SETUP).to_string_lossy().trim_start_matches(r"\\?\"));
+    Ok(Setup { path, _held: held })
+}
+
+/// Makes the folder and an empty setup in it, and gives both, open.
+fn begin(folder: &Path) -> std::io::Result<(File, File)> {
+    if let Some(around) = folder.parent() {
+        fs::create_dir_all(around)?;
+    }
+    // Fails if anything is there already, so it is never somebody else's.
+    guard::make_folder(folder, guard::BEING_FILLED)?;
+    let place = guard::open(folder, FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC).and_then(guard::not_a_link)?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .access_mode(FILE_GENERIC_WRITE | READ_CONTROL | WRITE_DAC)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(folder.join(SETUP))?;
+    Ok((place, file))
+}
+
+/// Shuts both, so that nobody can change the setup or put anything beside it.
+fn shut(folder: &Path, place: File, file: File) -> std::io::Result<[File; 2]> {
+    // The setup first, and as the very file that was written. Windows hands
+    // the folder's rules down, and then it is too late to change its own.
+    guard::set_rules(&file, guard::FINISHED)?;
+    guard::set_rules(&place, guard::FINISHED)?;
+    drop(file);
+    let held = guard::open_shared(&folder.join(SETUP), FILE_GENERIC_READ, FILE_SHARE_READ)?;
+    // Windows looks for a program's libraries beside it first.
+    if fs::read_dir(folder)?.count() != 1 {
+        return Err(std::io::Error::other("Something else was put beside it."));
+    }
+    Ok([held, place])
 }
 
 impl Setup {
@@ -177,7 +193,7 @@ impl Setup {
         let ask = !guard::elevated() && TRY.is_none();
         let arguments = "/SILENT /CLOSEAPPLICATIONS /NORESTART /UPDATE=yes";
         let setup = crate::system::start(&self.path.to_string_lossy(), arguments, ask)
-            .ok_or("The update wasn't installed, because Windows wasn't given permission.")?;
+            .map_err(|e| crate::system::why("The update wasn't installed", &e))?;
         while !stop.load(Relaxed) {
             if let Some(code) = setup.ended(50) {
                 return Ok(code == 0);
@@ -379,6 +395,51 @@ mod tests {
         fs::remove_file(&path).unwrap();
     }
 
+    /// Held, so nobody can swap it now or put anything beside it.
+    fn nobody_gets_in(folder: &Path) {
+        let setup = folder.join(SETUP);
+        assert!(fs::write(folder.join("version.dll"), "x").is_err());
+        assert!(fs::rename(folder, folder.with_extension("y")).is_err());
+        assert!(fs::write(&setup, "x").is_err());
+        assert!(fs::rename(&setup, folder.join("y")).is_err());
+        assert!(fs::remove_file(&setup).is_err());
+    }
+
+    #[test]
+    fn a_setup_is_shut_away_and_can_be_cleared_up() {
+        let around = fs::canonicalize(std::env::temp_dir()).unwrap().join("stowaway-shut-test");
+        let folder = around.join("Update");
+        // Any small program will do.
+        let program = fs::read(PathBuf::from(crate::system::windows_folder()).join(r"System32\hostname.exe")).unwrap();
+        tidy(&folder);
+        for planted in [false, true] {
+            let (place, mut file) = begin(&folder).unwrap();
+            assert!(begin(&folder).is_err(), "used what was there already");
+            file.write_all(&program).unwrap();
+            if planted {
+                fs::write(folder.join("version.dll"), "x").unwrap();
+            }
+            let held = shut(&folder, place, file);
+            assert_eq!(held.is_err(), planted);
+            if let Ok(held) = held {
+                nobody_gets_in(&folder);
+                assert_eq!(fs::read(folder.join(SETUP)).unwrap(), program);
+                // It can still be started while it is held.
+                let setup = folder.join(SETUP).to_string_lossy().trim_start_matches(r"\\?\").to_string();
+                let hidden = windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+                let started = crate::system::launch(&setup, "", "open", hidden).unwrap();
+                assert_eq!(started.ended(10_000), Some(0));
+                drop(held);
+                // Not even once Stowaway has let go of it.
+                assert!(fs::write(folder.join(SETUP), "x").is_err());
+                assert!(fs::write(folder.join("version.dll"), "x").is_err());
+            }
+            tidy(&folder);
+            assert!(!folder.exists(), "left behind");
+        }
+        fs::remove_dir_all(&around).unwrap();
+    }
+
     /// Uses the internet: a well-known project's release, which is answered
     /// in the same way. cargo test real_release -- --ignored --nocapture
     #[test]
@@ -402,12 +463,7 @@ mod tests {
         let setup = download(&release, &folder, &p).unwrap();
         println!("{} bytes of {}", p.bytes.load(Relaxed), release.size);
         assert_eq!(p.bytes.load(Relaxed), release.size);
-        // Held, so nobody can swap it now or put anything beside it.
-        assert!(fs::write(folder.join("version.dll"), "x").is_err());
-        assert!(fs::rename(&folder, folder.with_extension("y")).is_err());
-        assert!(fs::write(&setup.path, "x").is_err());
-        assert!(fs::rename(&setup.path, folder.join("y")).is_err());
-        assert!(fs::remove_file(&setup.path).is_err());
+        nobody_gets_in(&folder);
         drop(setup);
         release.sum[5] ^= 1;
         assert!(download(&release, &folder, &Progress::default()).is_err());
