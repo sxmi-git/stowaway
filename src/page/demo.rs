@@ -438,7 +438,8 @@ impl Pc {
                     let k = self.at(node);
                     json!({ "node": node, "path": path, "name": k.name, "size": k.size as u64, "files": k.files, "file": k.file, "open": !k.kids.is_empty() })
                 };
-                let parts: Vec<_> = nodes.iter().map(part).collect();
+                let mut parts: Vec<_> = nodes.iter().map(part).collect();
+                parts.sort_by_key(|p| std::cmp::Reverse(p["size"].as_u64()));
                 let only = nodes.len() == 1 && !self.at(&nodes[0].1).file;
                 let kids = if only { self.kids(&nodes[0].1) } else { Value::Null };
                 self.tell_in(5.0, "inside", json!({ "item": item, "parts": parts, "more": 0, "kids": kids }));

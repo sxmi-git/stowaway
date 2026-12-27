@@ -71,6 +71,20 @@ pub struct Tree {
     serial: u32,
 }
 
+/// The largest first, each with what is shown of it below.
+fn by_size(lines: Vec<Line>) -> Vec<Line> {
+    let Some(deep) = lines.first().map(Line::deep) else { return lines };
+    let mut blocks: Vec<(Line, Vec<Line>)> = vec![];
+    for line in lines {
+        match blocks.last_mut() {
+            Some((_, below)) if line.deep() > deep => below.push(line),
+            _ => blocks.push((line, vec![])),
+        }
+    }
+    blocks.sort_by_key(|(line, _)| std::cmp::Reverse(line.size));
+    blocks.into_iter().flat_map(|(line, below)| std::iter::once(line).chain(by_size(below))).collect()
+}
+
 impl Tree {
     fn new(f: &Found) -> Tree {
         let root = Line { node: vec![], small: false, name: f.base.clone(), size: f.counted, files: f.files, file: false, can: true, open: false, share: 1.0 };
@@ -126,6 +140,7 @@ impl Tree {
         if kids.rest > 0 {
             let share = kids.rest as f32 / whole;
             new.push(Line { node: node.clone(), small: true, name: "Smaller files".into(), size: kids.rest, files: kids.rest_files, file: false, can: false, open: false, share });
+            new.sort_by_key(|line| std::cmp::Reverse(line.size));
         }
         self.lines.splice(i + 1..i + 1, new);
         true
@@ -186,6 +201,7 @@ impl Tree {
                 line.share = if all.0 > 0 { line.size as f32 / all.0 as f32 } else { 0.0 };
             }
         }
+        self.lines = by_size(std::mem::take(&mut self.lines));
     }
 
     /// The closest folder to the one on the map that is still there.
@@ -679,14 +695,21 @@ mod tests {
     }
 
     #[test]
+    fn smaller_files_go_where_their_size_puts_them() {
+        let mut tree = tree();
+        assert!(tree.fold(1).len() == 2 && tree.unfold(&vec![3], Kids { shown: vec![kid(0, 20, false), kid(1, 5, false)], rest: 35, rest_files: 9 }));
+        assert_eq!(lines(&tree)[1..5], [("k3".into(), 60), ("Smaller files".into(), 35), ("k0".into(), 20), ("k1".into(), 5)]);
+    }
+
+    #[test]
     fn what_is_deleted_leaves_the_list() {
         let mut tree = tree();
         tree.picked = Some(vec![3, 0]);
         tree.prune(&[Away { node: vec![3, 0], how: How::Gone, trail: vec![(50, 9), (10, 1)] }]);
-        assert_eq!(lines(&tree), [("C:".into(), 50), ("k3".into(), 10), ("Smaller files".into(), 10), ("k1".into(), 30), ("Smaller files".into(), 10)]);
+        assert_eq!(lines(&tree), [("C:".into(), 50), ("k1".into(), 30), ("k3".into(), 10), ("Smaller files".into(), 10), ("Smaller files".into(), 10)]);
         // The next one that is something by itself.
         assert_eq!(tree.picked, Some(vec![3]));
-        assert_eq!(tree.lines[1].share, 0.2);
+        assert_eq!(tree.lines[2].share, 0.2);
         tree.prune(&[Away { node: vec![1], how: How::Gone, trail: vec![(20, 8)] }]);
         assert_eq!(lines(&tree).last(), Some(&("Smaller files".into(), 10)));
     }

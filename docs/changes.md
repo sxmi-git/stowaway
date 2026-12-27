@@ -1,5 +1,13 @@
 # Changes
 
+## Next version
+
+- The stack goes from the largest at the top to the smallest at the bottom, like the
+  list beside it.
+- "Smaller files" and "Everything else" are where their size puts them, in opened
+  stacks, their lists and the folder tree.
+- After something is deleted, the folder tree puts itself in order again.
+
 ## 0.5.0
 
 - Stowaway draws its own window now. Microsoft Edge no longer runs inside it, so it

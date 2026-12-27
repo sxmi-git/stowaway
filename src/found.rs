@@ -42,7 +42,7 @@ impl Found {
     pub fn inside(&self, item: usize) -> Option<Value> {
         const MOST: usize = 500;
         let this = self.items.get(item)?;
-        let parts: Vec<(Vec<usize>, &Node, &String)> = this
+        let mut parts: Vec<(Vec<usize>, &Node, &String)> = this
             .paths
             .iter()
             .take(MOST)
@@ -51,6 +51,9 @@ impl Found {
                 Some((node.clone(), follow(&self.root, &node)?, path))
             })
             .collect();
+        // They come in the order of what is left of them without the parts that
+        // have their own explanation, but all of it is shown here.
+        parts.sort_by_key(|(_, k, _)| std::cmp::Reverse(k.size));
         let shown: Vec<Value> = parts
             .iter()
             .map(|(node, k, path)| {
@@ -199,6 +202,11 @@ mod tests {
         let told = found.inside(at("Photos")).unwrap();
         assert_eq!(names(&told["kids"]["shown"]), [("two.tif".to_string(), 2), ("one.tif".to_string(), 1)]);
         assert_eq!(told["parts"][0]["node"], json!([1]));
+        let games = at("Xbox games");
+        found.items[games].paths.reverse();
+        let told = found.inside(games).unwrap();
+        assert_eq!(names(&told["parts"]), [("Racing".to_string(), 3), ("Farming".to_string(), 1)], "by the size that is shown");
+        assert_eq!((&told["parts"][0]["node"], &told["parts"][0]["path"]), (&json!([0, 1]), &json!(r"C:\Xbox Games\Racing")));
         assert!(found.inside(99).is_none());
         assert_eq!(found.node_of(r"C:\Photos\three.tif"), None);
     }

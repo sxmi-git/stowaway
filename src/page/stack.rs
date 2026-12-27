@@ -8,7 +8,6 @@ use crate::ui::el::{Canvas, Now};
 use crate::ui::gfx::Gfx;
 use crate::ui::shape::{Point, Rect};
 use crate::ui::text::{Font, Letters, Side, Wrap};
-use std::collections::HashSet;
 
 /// What a slab is about. Nothing for everything that isn't in the list.
 pub type Kind = Option<Verdict>;
@@ -41,7 +40,8 @@ struct Slab {
     thick: f32,
     top: f32,
     at: Point,
-    /// How far above its place it is, and from how far it comes down.
+    /// How far above its place it is, and from how far it comes down. Below
+    /// nothing if it comes up, because another one has become smaller.
     up: f32,
     lift: f32,
     plain: Option<Carved>,
@@ -53,8 +53,8 @@ struct Slab {
 struct Gone {
     plain: Option<Carved>,
     at: Point,
-    /// The slab it rested on.
-    on: usize,
+    /// The slab it rested on, if it wasn't the lowest.
+    on: Option<usize>,
 }
 
 pub struct Stack {
@@ -87,7 +87,6 @@ pub struct Stack {
 const AWAY: f32 = 0.24;
 
 impl Stack {
-    /// `layers` come top first.
     pub fn new(layers: Vec<Layer>, free: Option<u64>, settle: bool, was: Option<Stack>) -> Stack {
         let slabs = join(layers, 24)
             .into_iter()
@@ -147,27 +146,26 @@ impl Stack {
         self.roof = b + 10.0;
     }
 
-    /// Works out who left and how far everybody above has to come down.
+    /// Works out who left and how far everybody else is from their new place.
     fn replace(&mut self) {
-        let (mut raised, mut under) = (0.0, None);
-        // From the bottom up. The bottom stays put.
+        let mut under = None;
         for old in std::mem::take(&mut self.was).into_iter().rev() {
             let same = self.slabs.iter().position(|s| s.is.name == old.is.name && s.is.kind == old.is.kind);
             if let Some(i) = same {
                 if self.slabs[i].seed != old.seed {
                     (self.slabs[i].seed, self.slabs[i].plain) = (old.seed, None);
                 }
-                self.slabs[i].lift = raised;
+                let far = self.slabs[i].top + self.slabs[i].thick - old.top - old.thick;
+                self.slabs[i].lift = if far.abs() < 0.5 { 0.0 } else { far };
                 under = Some(i);
-            } else if let Some(on) = under {
+            } else {
                 // Drawn right after the slab it rested on.
-                self.gone.push(Gone { at: (old.at.0, self.slabs[on].top - raised - old.thick), plain: old.plain, on });
-                raised += old.thick;
+                self.gone.push(Gone { at: (old.at.0, old.top), plain: old.plain, on: under });
             }
         }
     }
 
-    fn leave(&self, g: &mut Gfx, on: usize, since: f32) {
+    fn leave(&self, g: &mut Gfx, on: Option<usize>, since: f32) {
         let t = (since / AWAY).min(1.0);
         let out = t * t * self.a * 0.4;
         for gone in self.gone.iter().filter(|o| o.on == on) {
@@ -266,9 +264,10 @@ impl Canvas for Stack {
         let age = ((now.ms - born) / 1000.0) as f32;
         let n = self.slabs.len();
         let mut falling = false;
+        self.leave(g, None, since);
         for i in (0..n).rev() {
             if i + 1 < n {
-                self.leave(g, i + 1, since);
+                self.leave(g, Some(i + 1), since);
             }
             let s = &mut self.slabs[i];
             let mut dice = Dice::new(s.seed);
@@ -312,7 +311,7 @@ impl Canvas for Stack {
                 faint.show(g, to, s.dull);
             }
         }
-        self.leave(g, 0, since);
+        self.leave(g, Some(0), since);
         moving |= !self.gone.is_empty();
         if self.laying && !falling {
             self.laying = false;
@@ -331,33 +330,22 @@ impl Canvas for Stack {
     }
 }
 
-/// Too many thin slabs would not fit, so the smallest of each kind are joined.
-fn join(layers: Vec<Layer>, most: usize) -> Vec<Layer> {
-    let mut order: Vec<usize> = (0..layers.len()).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(layers[*i].size));
-    let large: HashSet<usize> = order.into_iter().take(most).collect();
-    let mut out: Vec<Layer> = vec![];
-    // What is joined goes below the others of its kind.
-    let mut rest: Option<(Layer, usize)> = None;
-    let finish = |rest: &mut Option<(Layer, usize)>, out: &mut Vec<Layer>| {
-        if let Some((layer, n)) = rest.take() {
-            out.push(Layer { name: if n == 1 { "1 smaller thing".into() } else { format!("{n} smaller things") }, ..layer });
+/// The largest on top. Too many thin slabs would not fit, so the smallest of
+/// each kind are joined.
+fn join(mut layers: Vec<Layer>, most: usize) -> Vec<Layer> {
+    layers.sort_by_key(|l| std::cmp::Reverse(l.size));
+    let small = layers.split_off(most.min(layers.len()));
+    let mut joined: Vec<(Layer, usize)> = vec![];
+    for layer in small {
+        match joined.iter_mut().find(|(all, _)| all.kind == layer.kind) {
+            Some((all, n)) => (all.size, *n) = (all.size + layer.size, *n + 1),
+            None => joined.push((Layer { id: None, ..layer }, 1)),
         }
-    };
-    for (i, layer) in layers.into_iter().enumerate() {
-        if rest.as_ref().is_some_and(|(r, _)| r.kind != layer.kind) {
-            finish(&mut rest, &mut out);
-        }
-        if large.contains(&i) {
-            out.push(layer);
-            continue;
-        }
-        let (joined, n) = rest.get_or_insert((Layer { size: 0, id: None, ..layer.clone() }, 0));
-        joined.size += layer.size;
-        *n += 1;
     }
-    finish(&mut rest, &mut out);
-    out
+    let name = |n| if n == 1 { "1 smaller thing".into() } else { format!("{n} smaller things") };
+    layers.extend(joined.into_iter().map(|(all, n)| Layer { name: name(n), ..all }));
+    layers.sort_by_key(|l| std::cmp::Reverse(l.size));
+    layers
 }
 
 #[cfg(test)]
@@ -374,7 +362,35 @@ mod tests {
         assert_eq!(out.iter().map(|l| l.size).sum::<u64>(), all);
         let joined: Vec<(Kind, &str)> = out.iter().filter(|l| l.id.is_none()).map(|l| (l.kind, l.name.as_str())).collect();
         assert_eq!(joined, [(Some(Verdict::Safe), "16 smaller things")]);
-        assert_eq!(out[4].name, "16 smaller things");
+        assert_eq!(out[0].name, "16 smaller things", "together they are the largest");
+        assert!(out.is_sorted_by_key(|l| std::cmp::Reverse(l.size)));
         assert_eq!(out.len(), 25);
+    }
+
+    #[test]
+    fn everybody_goes_to_a_new_place_after_a_deletion() {
+        let layer = |name: &str, size| Layer { kind: Some(Verdict::Yours), name: name.into(), size, id: Some(0) };
+        let stand = |stack: &mut Stack| {
+            stack.arrange((400.0, 700.0));
+            let mut y = stack.roof + stack.gap;
+            for s in &mut stack.slabs {
+                (s.top, y) = (y, y + s.thick);
+            }
+        };
+        let names = |stack: &Stack| stack.slabs.iter().map(|s| s.is.name.clone()).collect::<Vec<_>>();
+        let mut was = Stack::new(vec![layer("c", 100), layer("a", 300), layer("b", 200), layer("d", 50)], Some(350), false, None);
+        stand(&mut was);
+        assert_eq!(names(&was), ["a", "b", "c", "d"]);
+        let old: Vec<f32> = was.slabs.iter().map(|s| s.top + s.thick).collect();
+        // The lowest is gone, and there is less of the first.
+        let mut now = Stack::new(vec![layer("a", 150), layer("b", 200), layer("c", 100)], Some(550), false, Some(was));
+        stand(&mut now);
+        now.replace();
+        assert_eq!(names(&now), ["b", "a", "c"]);
+        let from: Vec<f32> = now.slabs.iter().map(|s| s.top + s.thick - s.lift).collect();
+        for (from, old) in from.iter().zip([old[1], old[0], old[2]]) {
+            assert!((from - old).abs() < 0.6, "{from} instead of {old}");
+        }
+        assert_eq!((now.gone.len(), now.gone[0].on), (1, None));
     }
 }

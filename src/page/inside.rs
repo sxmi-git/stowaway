@@ -145,6 +145,7 @@ impl Pop {
         };
         if let Some(kids) = inside.filter(|k| k.rest > 0) {
             all.push(bundle("small".into(), "Smaller files".into(), kids.rest, kids.rest_files, Is::Small));
+            by_size(&mut all);
         }
         all.drain(..self.trail.last().map_or(0, |s| s.skip).min(all.len()));
         all
@@ -163,6 +164,7 @@ impl Pop {
             let skip = self.trail.last().map_or(0, |s| s.skip) + most - 1;
             let (bytes, files) = sum(&rest);
             parts.push(bundle(format!("more {skip}"), count(rest.len() as u64, "smaller thing"), bytes, files, Is::Rest(skip)));
+            by_size(&mut parts);
         }
         self.lines = Rc::new(parts);
         self.size = size;
@@ -197,6 +199,10 @@ impl Pop {
     fn whole(&self) -> (u64, u64) {
         (self.told.parts.iter().map(|k| k.size).sum(), self.told.parts.iter().map(|k| k.files).sum())
     }
+}
+
+fn by_size(parts: &mut [Line]) {
+    parts.sort_by_key(|k| std::cmp::Reverse(k.size));
 }
 
 fn sum(parts: &[Line]) -> (u64, u64) {

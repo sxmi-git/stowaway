@@ -6,9 +6,9 @@ For Windows 10 and 11. One small program, with no browser inside and no account.
 
 ## Press it and it opens
 
-Stowaway scans a drive in seconds and stacks up what it finds, each slab as thick as the
-space it takes. Press one to see what is in it, what it is for, and what happens if you
-delete it.
+Stowaway scans a drive in seconds and stacks up what it finds, the largest on top, each
+slab as thick as the space it takes. Press one to see what is in it, what it is for, and
+what happens if you delete it.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/open-light.png"><img src="assets/pictures/open-dark.png" alt="Xbox games is pressed in the list and pops out as a stack of its own, with a slab for each game"></picture>
 

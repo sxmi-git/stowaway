@@ -64,9 +64,6 @@ impl Cut {
     }
 }
 
-/// Loose on top, bedrock at the bottom.
-const ORDER: [Verdict; 4] = [Verdict::Safe, Verdict::Unknown, Verdict::Yours, Verdict::Keep];
-
 pub fn verdict(v: Verdict) -> &'static str {
     match v {
         Verdict::Safe => "Safe to delete",
@@ -109,9 +106,10 @@ pub fn heading(f: &Found) -> (String, Option<String>) {
 }
 
 fn layers_of(f: &Found) -> Vec<Layer> {
-    let mut all: Vec<Layer> = ORDER
+    let mut all: Vec<Layer> = f
+        .items
         .iter()
-        .flat_map(|v| f.items.iter().enumerate().filter(move |(_, item)| item.verdict == *v))
+        .enumerate()
         .map(|(i, item)| Layer { kind: Some(item.verdict), name: item.name.clone(), size: item.size, id: Some(i) })
         .collect();
     let rest = used(f).saturating_sub(all.iter().map(|l| l.size).sum());
@@ -301,17 +299,15 @@ impl Page {
 
     pub(super) fn cut_page(&mut self) -> El {
         let Some(f) = self.found.clone() else { return col(()) };
-        let mut totals = [0u64; 4];
-        for item in &f.items {
-            totals[ORDER.iter().position(|v| *v == item.verdict).unwrap_or(0)] += item.size;
-        }
-        let safe = match totals[0] {
+        let totals = [Verdict::Safe, Verdict::Yours, Verdict::Keep, Verdict::Unknown]
+            .map(|v| (v, f.items.iter().filter(|i| i.verdict == v).map(|i| i.size).sum::<u64>()));
+        let safe = match totals[0].1 {
             0 => "Nothing large here is known to be safe to delete.".to_string(),
             safe => format!("{} of what's here is safe to delete.", size(safe)),
         };
         let top = self.top(&f, Some(safe));
         let stack = self.stack_beside(&f);
-        let totals = self.totals([(Verdict::Safe, totals[0]), (Verdict::Yours, totals[2]), (Verdict::Keep, totals[3]), (Verdict::Unknown, totals[1])]);
+        let totals = self.totals(totals);
         let list = self.list(&f);
         let left = (self.room() * 0.41).max(250.0);
         let side = col((totals, list)).id(id("side")).grow();
