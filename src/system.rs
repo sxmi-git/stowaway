@@ -4,9 +4,9 @@
 //! and reg.exe are started through the usual Windows prompt, by full path and
 //! with fixed arguments.
 
-use crate::guard;
 use crate::scan::{drive, wide};
 use serde::Serialize;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{fs, io};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
 use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Shell::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOWNORMAL};
 
 const MEMORY_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
@@ -245,25 +245,20 @@ pub fn set_page_file(limit: bool) -> Result<(), String> {
 }
 
 /// A program that was started from here.
-pub struct Started(HANDLE);
+pub struct Started(OwnedHandle);
 
 impl Started {
     /// Waits this many milliseconds for it to end, and gives its answer.
     pub fn ended(&self, wait: u32) -> Option<u32> {
         let mut code = 1u32;
         unsafe {
-            if WaitForSingleObject(self.0, wait) != 0 {
+            let program = self.0.as_raw_handle() as HANDLE;
+            if WaitForSingleObject(program, wait) != 0 {
                 return None;
             }
-            GetExitCodeProcess(self.0, &mut code);
+            GetExitCodeProcess(program, &mut code);
         }
         Some(code)
-    }
-}
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
     }
 }
 
@@ -294,7 +289,10 @@ pub fn launch(program: &str, arguments: &str, verb: &str, show: i32) -> io::Resu
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    if info.hProcess.is_null() { Err(io::Error::other("Nothing was started.")) } else { Ok(Started(info.hProcess)) }
+    if info.hProcess.is_null() {
+        return Err(io::Error::other("Nothing was started."));
+    }
+    Ok(Started(unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) }))
 }
 
 /// Runs a program from System32 after the Windows administrator prompt.
@@ -305,18 +303,52 @@ fn as_administrator(program: &str, arguments: &str) -> Result<(), String> {
     if started.ended(60_000) == Some(0) { Ok(()) } else { Err("Windows refused the change.".into()) }
 }
 
-/// Tells a copy started by `restart_as_admin` not to ask again.
+/// Tells a copy started by `step_down` not to try that again.
 pub const AGAIN: &str = "--asked";
 
-/// Opens this program again with administrator rights. Windows asks first.
-pub fn restart_as_admin() -> Result<(), String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    if guard::unsafe_to_elevate(&me) {
-        return Err("Any program could change the folder that Stowaway is in, so it isn't safe to run it as \
-                    administrator from here. Install it with the setup, which puts it in Program Files."
-            .into());
+/// Opens this program again with the rights that the desktop has, which are
+/// the person's ordinary ones.
+pub fn step_down() -> io::Result<()> {
+    let done = |ok: i32| if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    let me = std::env::current_exe()?;
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut id);
+        if id == 0 {
+            return Err(io::Error::other("There is no desktop."));
+        }
+        let desktop = OpenProcess(PROCESS_CREATE_PROCESS, 0, id);
+        done((!desktop.is_null()) as i32)?;
+        let desktop = OwnedHandle::from_raw_handle(desktop as _);
+        let parent = desktop.as_raw_handle() as HANDLE;
+        // A program gets its rights from the one it says it was started by.
+        let mut room = [0u64; 16];
+        let mut size = size_of_val(&room);
+        let list = room.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        done(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
+        let by = PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize;
+        done(UpdateProcThreadAttribute(list, 0, by, &parent as *const HANDLE as _, size_of::<HANDLE>(), std::ptr::null_mut(), std::ptr::null()))?;
+        let mut how: STARTUPINFOEXW = std::mem::zeroed();
+        how.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        how.lpAttributeList = list;
+        let (program, mut line) = (wide(&me.to_string_lossy()), wide(&format!("\"{}\" {AGAIN}", me.display())));
+        let mut new: PROCESS_INFORMATION = std::mem::zeroed();
+        done(CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            EXTENDED_STARTUPINFO_PRESENT,
+            std::ptr::null(),
+            std::ptr::null(),
+            &how.StartupInfo,
+            &mut new,
+        ))?;
+        CloseHandle(new.hThread);
+        CloseHandle(new.hProcess);
     }
-    start(&me.to_string_lossy(), AGAIN, true).map(drop).map_err(|e| why("Stowaway carries on as it was", &e))
+    Ok(())
 }
 
 /// Opens a file or folder the way a double-click would. By what it is and not
@@ -337,15 +369,6 @@ pub fn open(path: &str) {
         }
         CoUninitialize();
     }
-}
-
-/// The WebView2 that was installed for everybody, which only administrators
-/// can change. One that was installed for one person isn't safe to use as one.
-pub fn shared_browser() -> Option<std::path::PathBuf> {
-    const KEY: &str = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-    let folder = std::path::Path::new(&words(KEY, "location")?).join(words(KEY, "pv")?);
-    let program = folder.join("msedgewebview2.exe");
-    (program.is_file() && !guard::unsafe_to_elevate(&program)).then_some(folder)
 }
 
 /// A text that was put in the registry for everybody on this PC.

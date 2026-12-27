@@ -114,23 +114,22 @@ duplicate, one copy always stays: the contents are compared again first.
 Windows deletes for good, without a word, whatever is too large for the Recycle
 Bin. Stowaway checks how much the bin holds and tells you instead.
 
-## Running as administrator
+## Scanning as administrator
 
-Optional, from the start page or Settings. Stowaway then reads an NTFS drive's
-own table of files, as WizTree does, instead of opening every folder. That
-includes the folders Windows keeps private and makes a first scan faster.
-Nothing is remembered then, because other
-programs could read what only an administrator may see. Settings can make it
-always start this way; Windows still asks each time.
+Optional, from the start page, below a scan or in Settings. Windows asks first, once
+each time you open Stowaway. It then reads an NTFS drive's own table of files, as
+WizTree does, instead of opening every folder. That includes the folders Windows
+keeps private and makes a first scan faster.
 
-While running like this it is careful with what it is allowed to do:
+The window itself never gets these rights. A second copy of the program does, and
+all it can do is read a drive's table and hand over names, sizes and dates. It
+can't open, change or delete anything, and it ends when you close the window.
+Deleting and moving happen with your ordinary rights, as always.
 
-- It shows files in File Explorer but won't open them, because whatever it opened
-  would run as administrator too.
-- It keeps its own files in `C:\ProgramData\Stowaway`, which only administrators can
-  open.
-- It won't start as administrator from a folder that other programs can change, such
-  as Downloads. The setup puts it in Program Files.
+- Nothing from such a scan is remembered, because other programs could read what
+  only an administrator may see. So there is no list of what grew since last time.
+- It isn't possible from a folder that other programs can change, such as
+  Downloads. The setup puts Stowaway in Program Files.
 
 [SECURITY.md](SECURITY.md) says what it guards against and what it can't.
 
@@ -151,7 +150,7 @@ usual. Nothing can change the file in between. The daily question can be turned 
 As long as this project is private, GitHub shows its releases to nobody. If you can
 see it and [Git for Windows](https://git-scm.com/download/win) is signed in to
 GitHub, the same Update button gets new versions through Git. Stowaway never sees
-how you sign in. This doesn't work while it runs as administrator.
+how you sign in.
 
 With a copy of the source, `git pull` gets the newest and [Building](#building)
 says how to make the setup yourself.
@@ -166,8 +165,8 @@ says how to make the setup yourself.
 - To show what grew, it also remembers the names and sizes of folders over 10 MB
   from up to 12 scans per drive. That, the drives, your tags and the settings are in
   `%LOCALAPPDATA%\Stowaway` and go when you uninstall.
-- Without administrator rights, other accounts and a few Windows folders can't be
-  measured. It says how much that is.
+- Unless you scan as administrator, other accounts and a few Windows folders can't
+  be measured. It says how much that is.
 - Looking for duplicates reads the files that could be the same. Online-only
   files are left alone.
 - Page file and hibernation changes go through Windows' own `reg.exe` and

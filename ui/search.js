@@ -246,7 +246,7 @@ function pickHit(i, focus, how = "") {
   const several = chosen.size > 1;
   buttons.append(...[
     el("button.button", { title: "Or press Delete", onclick: deleteHits }, icon("bin"), several ? `Delete ${chosen.size} things` : "Delete"),
-    !several && !known.admin && el("button.button", { onclick: () => openHit(i) }, "Open"),
+    !several && el("button.button", { onclick: () => openHit(i) }, "Open"),
     !several && el("button.button", { onclick: () => openHit(i, true) }, "Show in File Explorer"),
     el("button.button.copier", { onclick: (e) => copy(chosenHits().map((h) => `${h.place}\\${h.name}`).join("\r\n"), e.target) }, several ? "Copy paths" : "Copy path"),
     save].filter(Boolean));
@@ -350,6 +350,8 @@ function drawChanges() {
     body.push(el("p.soft", null, "See which folders grew or shrank since the last time you scanned a drive."),
       el("div.wide.panel.gap", null, el("div", null, el("h2", null, "Scan a whole drive first"),
         el("p.soft", null, "Folder sizes are remembered once a day, on this PC only.")), button));
+  } else if (f.all) {
+    body.push(el("p.soft", null, "What a scan as administrator finds isn't remembered, because other programs could read it. So there is nothing to compare it with."));
   } else if (!f.since) {
     body.push(el("p.soft", null, `This is the first scan of ${f.base} that Stowaway remembers. Scan it again another day to see what has grown.`));
   } else {

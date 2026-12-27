@@ -13,7 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -24,6 +24,7 @@ use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::*;
 
@@ -163,6 +164,18 @@ fn reach(folder: &File, name: &[u16], access: u32, share: u32, what: u32, how: u
 pub fn elevated() -> bool {
     static YES: OnceLock<bool> = OnceLock::new();
     *YES.get_or_init(|| unsafe { IsUserAnAdmin() != 0 })
+}
+
+/// Whether this has more rights than the person's other programs. With the
+/// prompts of Windows turned off, all of them have the same.
+pub fn raised() -> bool {
+    let (mut mine, mut kind, mut size) = (null_mut(), 0i32, 0u32);
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut mine) } == 0 {
+        return elevated();
+    }
+    let mine = unsafe { OwnedHandle::from_raw_handle(mine as _) };
+    let ok = unsafe { GetTokenInformation(mine.as_raw_handle() as _, TokenElevationType, &mut kind as *mut i32 as _, 4, &mut size) };
+    ok != 0 && kind == TokenElevationTypeFull
 }
 
 /// What this person's programs may do when Windows hasn't been asked for more.
@@ -366,41 +379,48 @@ pub fn make_folder(path: &Path, rules: &str) -> io::Result<()> {
     done(unsafe { CreateDirectoryW(wide(&path.to_string_lossy()).as_ptr(), &about) })
 }
 
-const ADMINISTRATORS_ONLY: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-
-/// A folder that only administrators can look into or change, for what this
-/// program keeps while it runs as one.
-pub fn private() -> io::Result<PathBuf> {
-    let around = known(&FOLDERID_ProgramData).ok_or(io::ErrorKind::NotFound)?;
-    private_in(Path::new(&around), ADMINISTRATORS_ONLY)
-}
-
-/// Deletes that folder. Says whether it is gone.
+/// Deletes the folder that versions 0.3.0 to 0.3.2 made for running as
+/// administrator. Says whether it is gone.
 pub fn forget_private() -> bool {
     let Some(around) = known(&FOLDERID_ProgramData) else { return true };
     let path = crate::scan::long(&format!("{around}\\Stowaway"));
     fs::symlink_metadata(&path).is_err() || crate::delete::remove(&path).is_ok()
 }
 
-fn private_in(around: &Path, wanted: &str) -> io::Result<PathBuf> {
-    let path = around.join("Stowaway");
-    let long = crate::scan::long(&path.to_string_lossy());
-    let mut problem = io::Error::other("somebody else keeps making it");
-    for _ in 0..3 {
-        match make_folder(&long, wanted) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) => {}
-            Err(e) => return Err(e),
-        }
-        let is_ours = open(&long, READ_CONTROL).and_then(not_a_link).and_then(|f| rules(&f, true));
-        if is_ours.is_ok_and(|found| found.replacen("D:PAI(", "D:P(", 1) == wanted) {
-            return Ok(path);
-        }
-        // Anybody may add a folder there, so this one was made by somebody
-        // else and can't be trusted, not even once its rules are changed.
-        problem = crate::delete::remove(&long).err().unwrap_or(problem);
+/// Makes a pipe for one other program on this PC, chosen by these rules. Fails
+/// if there is one with that name.
+pub fn make_pipe(name: &str, rules: &str) -> io::Result<File> {
+    const ROOM: u32 = 1 << 20;
+    let rules = Rules::read(rules)?;
+    let about = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: rules.0,
+        bInheritHandle: 0,
+    };
+    let kind = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    let open = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE;
+    let pipe = unsafe { CreateNamedPipeW(wide(name).as_ptr(), open, kind, 1, ROOM, ROOM, 0, &about) };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
     }
-    Err(problem)
+    Ok(unsafe { File::from_raw_handle(pipe as _) })
+}
+
+/// Whether the other program has opened the pipe. From then on, reading and
+/// writing wait for it.
+pub fn somebody_there(pipe: &File) -> io::Result<bool> {
+    let handle = pipe.as_raw_handle() as HANDLE;
+    let ok = unsafe { ConnectNamedPipe(handle, null_mut()) };
+    let e = io::Error::last_os_error();
+    match e.raw_os_error().map(|code| code as u32) {
+        _ if ok != 0 => Ok(false),
+        Some(ERROR_PIPE_LISTENING) => Ok(false),
+        Some(ERROR_PIPE_CONNECTED) => {
+            let kind = PIPE_READMODE_BYTE | PIPE_WAIT;
+            done(unsafe { SetNamedPipeHandleState(handle, &kind, null(), null()) }).map(|()| true)
+        }
+        _ => Err(e),
+    }
 }
 
 /// The rules for a folder with a program in it that is about to be started
@@ -422,6 +442,7 @@ pub fn silently(program: &str) -> std::process::Command {
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
 
     fn yard(name: &str) -> PathBuf {
         let dir = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("stowaway-guard-{name}"));
@@ -448,41 +469,6 @@ mod tests {
         // Nobody at all, which is a rule too.
         assert_eq!(rules_to_keep("D:P", false).unwrap(), "D:P");
         assert_eq!(rules_to_keep("O:BA", false), None);
-    }
-
-    #[test]
-    fn a_planted_folder_is_never_used() {
-        let dir = yard("planted");
-        let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
-        let precious = dir.join("precious");
-        fs::create_dir(&precious).unwrap();
-        fs::write(precious.join("photo.jpg"), "x").unwrap();
-        // The person's own number, as nobody else may own things here.
-        fs::write(dir.join("mine"), "").unwrap();
-        let mine = rules(&File::open(dir.join("mine")).unwrap(), true).unwrap();
-        let owner = &mine[..mine.find("D:").unwrap()];
-        let wanted = format!("{owner}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)");
-
-        let ours = private_in(&dir, &wanted).unwrap();
-        fs::write(ours.join("kept"), "x").unwrap();
-        assert_eq!(private_in(&dir, &wanted).unwrap(), ours);
-        assert!(ours.join("kept").exists(), "our own was thrown away");
-        fs::remove_dir_all(&ours).unwrap();
-
-        // Made by somebody else, with something in it.
-        fs::create_dir(&ours).unwrap();
-        fs::write(ours.join("trap.dll"), "x").unwrap();
-        assert_eq!(private_in(&dir, &wanted).unwrap(), ours);
-        assert_eq!(fs::read_dir(&ours).unwrap().count(), 0);
-        fs::remove_dir(&ours).unwrap();
-
-        // A link to somewhere else.
-        junction(&ours, &precious);
-        assert_eq!(private_in(&dir, &wanted).unwrap(), ours);
-        assert!(!fs::symlink_metadata(&ours).unwrap().file_type().is_symlink());
-        assert!(precious.join("photo.jpg").exists());
-        assert_eq!(fs::read_dir(&ours).unwrap().count(), 0);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
-  window.known = { settings: {}, admin: false, version: "0.3.2" };
+  window.known = { settings: {}, version: "0.3.3" };
   const GB = 2 ** 30, MB = 2 ** 20;
   const FILES = 1076; // in every GB, so that all counts add up
   let moving;
@@ -120,6 +120,7 @@
     Object.assign(lost, { gone: true, size: 0, files: 0, kids: [] });
     return { node, how: "gone", trail: [...trail, lost].map((n) => [n.size, n.files]) };
   };
+  let admin = false;
   const answers = {
     delete_item({ item: i }) {
       const it = items[i];
@@ -204,9 +205,10 @@
     scan() {
       tell("scanning", { base: "C:", drive: drives[0], whole: true });
       for (let i = 1; i < 6; i++) tell("progress", { bytes: i * 70 * GB, files: i * 61234 }, i * 120);
-      tell("found", { ...found(), denied: 3, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
+      tell("found", { ...found(), all: admin, denied: 3, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
       tell("ready", {}, 850);
     },
+    admin() { admin = true; tell("admin", { on: true }, 400); },
     kids: ({ node }) => {
       tell("kids", { node, kids: kidsOf(at(node)) });
     },

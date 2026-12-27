@@ -101,8 +101,7 @@ function outcome(r) {
   } else if (!r.stopped) parts.push("Nothing was deleted.");
   const some = (n, one, many) => n && parts.push(n === 1 ? one : `${n.toLocaleString("en-GB")} ${many}`);
   some(r.in_use, "One thing is in use, so it stayed. Close the program it belongs to and try again.", "things are in use, so they stayed. Close the programs they belong to and try again.");
-  const admin = known.admin ? "" : " You can restart Stowaway as one in Settings.";
-  some(r.denied, `One thing needs an administrator to delete it.${admin}`, `things need an administrator to delete them.${admin}`);
+  some(r.denied, "One thing can only be deleted by an administrator, so it stayed.", "things can only be deleted by an administrator, so they stayed.");
   some(r.no_bin, "The Recycle Bin had no room for it.", "things didn't fit in the Recycle Bin.");
   some(r.other, "One thing couldn't be deleted.", "things couldn't be deleted.");
   return parts.join(" ");

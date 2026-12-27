@@ -19,6 +19,7 @@ mod memory;
 mod mft;
 mod moving;
 mod query;
+mod reader;
 mod scan;
 mod system;
 mod tags;
@@ -30,6 +31,7 @@ use explain::{Item, Places};
 use index::Index;
 use scan::{Node, Progress};
 use query::{Order, Query};
+use reader::Reader;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,7 +49,7 @@ use tao::platform::windows::{IconExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::raw_window_handle as rwh;
-use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 /// Where Windows serves the built-in page from. No server is involved.
 const HOME: &str = "http://stowaway.localhost/";
@@ -135,7 +137,7 @@ struct Settings {
     inside: Inside,
     colour: Colour,
     motion: Motion,
-    /// Always open as administrator.
+    /// Always ask Windows for administrator rights to scan with.
     admin: bool,
     /// Keep what was on each drive, so that the next scan is quicker.
     remember: bool,
@@ -154,14 +156,6 @@ impl Settings {
             let _ = std::fs::create_dir_all(data);
             std::fs::write(data.join("settings.json"), text)
         });
-    }
-
-    /// Without this, somebody who always opens Stowaway as administrator could
-    /// never open it again when that doesn't work.
-    fn not_as_admin(self, data: Option<&Path>) {
-        if let Some(data) = data.filter(|_| self.admin) {
-            Settings { admin: false, ..self }.save(data);
-        }
     }
 }
 
@@ -212,8 +206,6 @@ enum Tell {
     Look(bool),
     /// Shows the window even if the page hasn't reported in.
     Show,
-    /// Closes the program, once a running job has stopped.
-    Quit,
 }
 
 struct Found {
@@ -274,14 +266,16 @@ struct App {
     doomed: Mutex<Option<Doomed>>,
     changes: Mutex<Vec<history::Change>>,
     tags: Mutex<Tags>,
-    admin: bool,
+    /// The copy of this program that reads drives as administrator, if the
+    /// person wanted one.
+    reader: Mutex<Option<Reader>>,
+    /// Whether to ask for one at the first scan, and whether that was done.
+    always: AtomicBool,
+    asked: AtomicBool,
     remember: AtomicBool,
     /// The program's own folder for settings. Any program of the same person
     /// can change what is in there.
     data: Option<PathBuf>,
-    /// The same folder, or one that only administrators can look into while
-    /// this runs as one.
-    safe: Option<PathBuf>,
 }
 
 /// Marks the app as busy until dropped, even if the work fails.
@@ -576,7 +570,7 @@ impl App {
             Ask::OpenHit { at, show } => self.aside(move |app| {
                 let Some(path) = app.hit(at) else { return };
                 // Opened from here it would run as administrator too.
-                if show || app.admin {
+                if show || guard::elevated() {
                     show_in_explorer(&path);
                 } else {
                     system::open(&path);
@@ -651,16 +645,17 @@ impl App {
                 }
                 app.tell("tags", json!({ "tags": tags }));
             }),
-            Ask::Admin => self.work(|app, _| match system::restart_as_admin() {
-                Ok(()) => {
-                    let _ = app.proxy.lock().unwrap().send_event(Tell::Quit);
+            Ask::Admin => self.work(|app, _| {
+                let mut reader = app.reader.lock().unwrap();
+                if reader.is_none() {
+                    app.start_reader(&mut reader);
                 }
-                Err(text) => app.tell("message", json!({ "text": text })),
             }),
             Ask::Room => self.aside(App::room),
             Ask::Check { now } => self.aside(move |app| app.check(now)),
             Ask::Update => self.work(|app, p| app.update(&p)),
             Ask::Save(settings) => {
+                self.always.store(settings.admin, SeqCst);
                 let was = self.remember.swap(settings.remember, SeqCst);
                 if was && !settings.remember {
                     self.aside(|app| {
@@ -725,14 +720,15 @@ impl App {
         let whole = base.len() == 2;
         let drive = scan::drive(&base[..2]);
         self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
-        let read = self.watched(p, || self.read(&base, p, |index| (index.tree(), index.types())));
-        let Some((root, types)) = read else {
+        let read = self.watched(p, || self.read(&base, p, |index, all| (index.tree(), index.types(), all)));
+        let Some((root, types, all)) = read else {
             return self.tell("stopped", json!({}));
         };
-        let compared = match &self.safe {
-            Some(data) if whole => {
-                // One made as administrator sees more, so those are kept apart.
-                let mut what = format!("{}{}", &base[..1], if self.admin { " admin" } else { "" });
+        let compared = match &self.data {
+            // What only an administrator may see isn't written down where any
+            // program can read it, and so there is nothing to compare it with.
+            Some(data) if whole && !all => {
+                let mut what = base[..1].to_string();
                 // The next drive to be plugged in gets the same letter.
                 if drive.as_ref().is_some_and(|d| !d.fixed) {
                     what += &format!(" {:08X}", scan::volume(&base[..2]).2);
@@ -747,6 +743,7 @@ impl App {
         let mut told = found.told();
         told["denied"] = json!(p.denied.load(Relaxed));
         told["since"] = json!(since);
+        told["all"] = json!(all);
         told["changes"] = json!(changes);
         self.tell("found", told);
         *self.changes.lock().unwrap() = changes;
@@ -787,7 +784,7 @@ impl App {
 
     /// Downloads and installs the newest version.
     fn update(&self, p: &Progress) {
-        let Some(safe) = &self.safe else { return };
+        let Some(data) = &self.data else { return };
         let _mine = UPDATE.lock();
         let all = || {
             let release = update::newest(true)?;
@@ -795,9 +792,14 @@ impl App {
                 return Err("This is the newest version already.".to_string());
             }
             self.tell("updating", json!({ "size": release.size }));
-            let folder = safe.join("Update");
+            let folder = data.join("Update");
             let setup = self.watched(p, || update::download(&release, &folder, p))?;
             self.tell("updating", json!({ "ready": true }));
+            // The setup can't replace a program that is still open.
+            if let Some(reader) = self.reader.lock().unwrap().take() {
+                reader.end();
+                self.tell("admin", json!({ "on": false }));
+            }
             let done = setup.run(&p.stop);
             if done == Ok(true) {
                 return Ok(update::written(release.version));
@@ -828,16 +830,48 @@ impl App {
         self.tell("room", json!({ "bytes": bytes }));
     }
 
+    /// Asks Windows for administrator rights to read drives with.
+    fn start_reader(&self, reader: &mut Option<Reader>) {
+        self.asked.store(true, SeqCst);
+        match Reader::start() {
+            Ok(new) => {
+                *reader = Some(new);
+                self.tell("admin", json!({ "on": true }));
+            }
+            Err(text) => self.tell("admin", json!({ "on": false, "text": text })),
+        }
+    }
+
+    /// Reads a whole drive with administrator rights, if the person wanted
+    /// that. Says no if it has to be read the usual way.
+    fn read_all(&self, base: &str, p: &Progress) -> bool {
+        if base.len() != 2 || scan::volume(base).1 != "NTFS" {
+            return false;
+        }
+        let mut reader = self.reader.lock().unwrap();
+        // Once is enough: somebody who says no means it.
+        if reader.is_none() && self.always.load(SeqCst) && !self.asked.load(SeqCst) {
+            self.start_reader(&mut reader);
+        }
+        let Some(there) = reader.as_mut() else { return false };
+        there.scan(base, p).unwrap_or_else(|_| {
+            *reader = None;
+            self.tell("admin", json!({ "on": false, "text": "The part of Stowaway that had administrator rights has stopped, so it scans without them." }));
+            false
+        })
+    }
+
     /// Reads a drive or folder, shows it to `look` and keeps its names for
-    /// searching. Gives nothing if it was stopped.
-    fn read<T>(&self, base: &str, p: &Progress, look: impl FnOnce(&Index) -> T) -> Option<T> {
+    /// searching. `look` also hears whether that was with administrator
+    /// rights. Gives nothing if it was stopped.
+    fn read<T>(&self, base: &str, p: &Progress, look: impl FnOnce(&Index, bool) -> T) -> Option<T> {
         // Listens from before the start, so nothing falls in between.
         let watch = watch::Watch::start(base);
-        let table = self.admin && base.len() == 2 && scan::volume(base).1 == "NTFS";
+        let all = self.read_all(base, p);
         // What an administrator sees isn't left where any program can read it.
-        let mut memory = if table { None } else { self.memory(base) };
+        let mut memory = if all { None } else { self.memory(base) };
         let recalled = memory.as_mut().is_some_and(|m| m.recall(p).is_some());
-        if !recalled && (!table || mft::scan(base, p).is_err()) {
+        if !all && !recalled {
             for count in [&p.bytes, &p.files, &p.denied] {
                 count.store(0, Relaxed);
             }
@@ -847,7 +881,7 @@ impl App {
             return None;
         }
         let mut index = std::mem::take(&mut *p.index.lock().unwrap());
-        let seen = look(&index);
+        let seen = look(&index, all);
         if let Some(memory) = memory.filter(|_| self.remember.load(Relaxed)) {
             memory.keep(&index, p);
         }
@@ -877,7 +911,7 @@ impl App {
                 continue;
             }
             self.tell("indexing", json!({ "base": drive.letter }));
-            self.watched(p, || self.read(&drive.letter, p, |_| ()));
+            self.watched(p, || self.read(&drive.letter, p, |_, _| ()));
         }
         self.tell("indexed", json!({ "stopped": p.stop.load(Relaxed) }));
     }
@@ -1432,12 +1466,6 @@ fn remove_data(data: Option<PathBuf>) {
     }
 }
 
-/// Edge normally gives up administrator rights when it starts. Then it can't
-/// open the private folder, and any program could reach into the window of one
-/// that has these rights. The rest is what `wry` says when it isn't told
-/// anything.
-const EDGE_AS_ADMIN: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --do-not-de-elevate";
-
 fn main() {
     // Not from the folder this was started in, which could be anybody's.
     unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(scan::wide("").as_ptr()) };
@@ -1445,57 +1473,33 @@ fn main() {
     if std::env::args_os().any(|a| a == "--remove-data") {
         return remove_data(data);
     }
-    let admin = guard::elevated();
-    let settings = data.as_deref().map(Settings::load).unwrap_or_default();
-    let refuse = |text: &str| {
-        if admin {
-            settings.not_as_admin(data.as_deref());
-        }
-        complain(text);
-    };
-    let safe = if admin {
-        // These could make the window load something else with these rights.
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().to_uppercase().starts_with("WEBVIEW2_") {
-                // Nothing else is running yet that could be reading them.
-                unsafe { std::env::remove_var(name) };
-            }
-        }
-        let Some(browser) = system::shared_browser() else {
-            return refuse("Running as administrator needs the Microsoft Edge WebView2 Runtime installed for everybody who uses this PC.");
-        };
-        unsafe { std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser) };
-        match guard::private() {
-            Ok(folder) => Some(folder),
-            Err(e) => {
-                return refuse(&format!(
-                    "Stowaway couldn't make a folder that only administrators can change, so it didn't start as one. \
-                     Look at what is in C:\\ProgramData\\Stowaway.\n\n{e}"
-                ));
-            }
-        }
-    } else {
-        data.clone()
-    };
-    if admin && let Some(data) = &data {
-        // Where earlier versions kept what now is in the safe place.
-        let _ = guard::as_user(|| {
-            let _ = std::fs::remove_dir_all(data.join("Administrator"));
-            history::forget(&data.join("Sizes"), " admin");
-        });
+    let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
+    let mut words = std::env::args().skip_while(|a| a != reader::FLAG).skip(1);
+    if let Some(name) = words.next() {
+        return reader::serve(&name);
     }
-    // Tried once only: on some PCs asking doesn't change anything.
-    let again = std::env::args_os().any(|a| a == system::AGAIN);
-    if settings.admin && !admin && !again && system::restart_as_admin().is_ok() {
+    // Edge gives up administrator rights, and any program could reach into
+    // the window of one that has them. Only the reader needs them.
+    if guard::raised() {
+        let tried = std::env::args_os().any(|a| a == system::AGAIN);
+        if tried || system::step_down().is_err() {
+            complain(
+                "Open Stowaway without administrator rights. It only needs those to scan the folders Windows \
+                 keeps private, and asks for them when you choose to scan as administrator.",
+            );
+        }
         return;
     }
+    let settings = data.as_deref().map(Settings::load).unwrap_or_default();
 
-    let _ = rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global();
-
-    if let Some(folder) = safe.as_ref().map(|safe| safe.join("Update")) {
+    if let Some(data) = data.clone() {
+        let folder = data.join("Update");
         update::tidy(&folder);
         // Just after an update its setup is still busy for a moment.
         std::thread::spawn(move || {
+            // What earlier versions kept of running as administrator.
+            let _ = std::fs::remove_dir_all(data.join("Administrator"));
+            history::forget(&data.join("Sizes"), " admin");
             for wait in [5, 20, 60] {
                 if !folder.exists() {
                     break;
@@ -1510,7 +1514,7 @@ fn main() {
 
     let events = EventLoopBuilder::<Tell>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title(if admin { "Stowaway (administrator)" } else { "Stowaway" })
+        .with_title("Stowaway")
         .with_inner_size(LogicalSize::new(1200.0, 790.0))
         .with_min_inner_size(LogicalSize::new(820.0, 560.0))
         .with_window_icon(Icon::from_resource(1, None).ok())
@@ -1538,20 +1542,17 @@ fn main() {
         doomed: Mutex::default(),
         changes: Mutex::default(),
         tags: Mutex::default(),
-        admin,
+        reader: Mutex::default(),
+        always: AtomicBool::new(settings.admin),
+        asked: AtomicBool::new(false),
         remember: AtomicBool::new(settings.remember),
         data: data.clone(),
-        safe: safe.clone(),
     });
 
-    let mut context = WebContext::new(safe);
-    let known = json!({ "settings": settings, "admin": admin, "version": env!("CARGO_PKG_VERSION") });
+    let mut context = WebContext::new(data);
+    let known = json!({ "settings": settings, "version": env!("CARGO_PKG_VERSION") });
     let ears = app.clone();
-    let mut builder = WebViewBuilder::new_with_web_context(&mut context);
-    if admin {
-        builder = builder.with_additional_browser_args(EDGE_AS_ADMIN);
-    }
-    let view = builder
+    let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_initialization_script(format!("window.known = {known};"))
         .with_custom_protocol("stowaway".into(), |_, request| serve(&request))
         .with_ipc_handler(move |request: Request<String>| {
@@ -1573,14 +1574,8 @@ fn main() {
         .build(&window);
     let view = match view {
         Ok(view) => view,
-        Err(e) if admin => {
-            return refuse(&format!(
-                "Stowaway couldn't open its window as administrator. Open it again without those rights: \
-                 everything works except scanning the folders Windows keeps private.\n\n{e}"
-            ));
-        }
         Err(e) => {
-            return refuse(&format!(
+            return complain(&format!(
                 "Stowaway needs the Microsoft Edge WebView2 Runtime, which normally comes with \
                  Windows. Install it from Microsoft's website and try again.\n\n{e}"
             ));
@@ -1606,8 +1601,7 @@ fn main() {
                 window.set_visible(!closing);
             }
             Event::UserEvent(Tell::Show) => window.set_visible(!closing),
-            Event::UserEvent(Tell::Quit)
-            | Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 // A running job gets to stop tidily, with nothing left half done.
                 app.progress.lock().unwrap().stop.store(true, Relaxed);
                 window.set_visible(false);
@@ -1633,18 +1627,17 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn a_failed_start_as_administrator_happens_only_once() {
+    fn settings_from_before_still_count() {
         let data = std::env::temp_dir().join(format!("stowaway-settings-{}", std::process::id()));
-        // Settings from before there was a choice of how things open.
+        // From before there was a choice of how things open.
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("settings.json"), r#"{"look":"tree","motion":"off","admin":true,"remember":false,"updates":true}"#).unwrap();
         let settings = Settings::load(&data);
         assert!(settings.admin && matches!(settings.inside, Inside::Stack));
-        settings.not_as_admin(Some(&data));
-        let settings = Settings::load(&data);
-        assert!(!settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));
         Settings { inside: Inside::List, ..settings }.save(&data);
-        assert!(matches!(Settings::load(&data).inside, Inside::List));
+        let settings = Settings::load(&data);
+        assert!(settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));
+        assert!(matches!(settings.inside, Inside::List));
         std::fs::remove_dir_all(&data).unwrap();
     }
 

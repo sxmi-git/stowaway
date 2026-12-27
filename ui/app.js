@@ -32,8 +32,8 @@ const state = {
   stack: null,
 };
 
-// What the program passes along at the start: settings, admin and version.
-const known = window.known || { settings: {}, admin: false, version: "" };
+// What the program passes along at the start: settings and version.
+const known = window.known || { settings: {}, version: "" };
 const settings = { look: "explained", inside: "stack", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
@@ -104,6 +104,19 @@ function draw() {
 
 const seen = new Set(); // drives that have been drawn before
 
+// The window itself never has those rights. Windows gives them to a second,
+// smaller part that only reads drives.
+const adminButton = () => state.admin
+  ? el("p.soft", null, "On until you close Stowaway")
+  : el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Turn on");
+
+// Windows asks first, if it hasn't yet, and then the drive is read again.
+function seeAll(drive) {
+  if (state.admin) return ask("scan", { drive });
+  state.again = drive;
+  ask("admin");
+}
+
 function drawStart() {
   const drives = state.drives;
   main.replaceChildren(el("div.start", null,
@@ -120,10 +133,10 @@ function drawStart() {
       el("div", null, el("h2", null, "Just one folder"),
         el("p.soft", null, "See what is taking up space inside any folder.")),
       el("button.button", { onclick: () => ask("scan_folder") }, icon("folder"), "Choose a folder")),
-    !known.admin && el("div.wide.panel.gap", null,
+    el("div.wide.panel.gap", null,
       el("div", null, el("h2", null, "Scan as administrator"),
         el("p.soft", null, "Includes the folders Windows keeps private, and makes a first scan quicker.")),
-      el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))));
+      adminButton())));
   for (const d of drives || []) seen.add(d.letter);
 }
 
@@ -197,7 +210,10 @@ function drawCut(was) {
       list.append(el("p.soft.end", null,
         `Smaller things add up to ${size(f.small)}.`,
         // Rounding and disk blocks always leave a little; only mention a lot.
-        unseen > used * 0.01 && ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.${known.admin ? "" : " Scan as administrator to see those."}`));
+        unseen > used * 0.01 && (f.all
+          ? ` Another ${size(unseen)} isn't in any file, such as the drive's own records.`
+          : ` Another ${size(unseen)} is in places Windows keeps private, such as restore points and other accounts.`)),
+        unseen > used * 0.01 && !f.all && el("button.button.after", { onclick: () => seeAll(f.base) }, icon("shield"), "Scan as administrator"));
     });
     // After a deletion the rows come from where they were in the old list.
     if (!was && !state.settle) for (const item of fresh) appear(item);
@@ -993,12 +1009,12 @@ function drawSettings() {
     el("fieldset", null, el("legend", null, "Updates"), newsPanel(true)),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
-        el("p", null, known.admin ? "Stowaway is running as administrator." : "Counts the folders Windows keeps private too, and makes a first scan quicker."),
+        el("p", null, "Counts the folders Windows keeps private too, and makes a first scan quicker. Only the part of Stowaway that reads drives gets these rights."),
         el("label.tick", null, el("input", {
           type: "checkbox", checked: settings.admin,
           onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
-        }), "Always open as administrator (Windows asks each time)")),
-      !known.admin && el("button.button", { onclick: () => ask("admin") }, icon("shield"), "Restart as administrator"))),
+        }), "Always scan as administrator (Windows asks once each time you open Stowaway)")),
+      adminButton())),
     el("p.soft.end", null, "No ads and no tracking. Looking for updates is the only thing Stowaway uses the internet for.")));
 }
 
@@ -1093,6 +1109,15 @@ const hear = {
     if (state.roomLine) state.roomLine.textContent = bytes ? `Takes up ${size(bytes)}, on this PC only.` : "Nothing is remembered yet.";
   },
   message({ text, busy }) { say(text); state.waits = busy && text; },
+  admin({ on, text }) {
+    state.admin = on;
+    if (text) say(text);
+    if (state.page === "settings" || (state.page === "storage" && !state.found && !state.scan)) draw();
+    // Asked for beside a scan that couldn't see everything.
+    const again = state.again;
+    state.again = null;
+    if (on && again) ask("scan", { drive: again });
+  },
   failed() { state.scan = null; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
   idle() {
     // It is done now, so there is nothing to wait for.

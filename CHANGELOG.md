@@ -1,5 +1,15 @@
 # Changes
 
+## 0.3.3
+
+- Scanning as administrator works again. Stowaway no longer has to restart for it:
+  Windows asks, and the next scan includes the folders Windows keeps private.
+- The window itself never has administrator rights any more. A second copy does,
+  without a window, and all it can do is read the names and sizes on a drive.
+- "Always open as administrator" is now "Always scan as administrator".
+- Opened as administrator, Stowaway opens itself again without those rights instead
+  of failing.
+
 ## 0.3.2
 
 - Pressing something opens it as another stack, with a slab and a size for each thing
