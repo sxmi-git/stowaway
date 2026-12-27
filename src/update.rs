@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -34,6 +35,7 @@ const TRY: Option<&str> = option_env!("STOWAWAY_TRY_UPDATES_FROM");
 /// The setup is about 3 MB.
 const LARGEST: u64 = 200 << 20;
 const DAY: u64 = 86400;
+const HOUR: u64 = 3600;
 const SETUP: &str = "Stowaway Setup.exe";
 const ASKED: &str = "updates.json";
 
@@ -193,7 +195,7 @@ pub fn download_with(git: Option<&Git>, release: &Release, folder: &Path, p: &Pr
         tidy(folder);
         return Err(status.err().unwrap_or_default());
     }
-    let held = shut(folder, place, file).map_err(disk).inspect_err(|_| tidy(folder))?;
+    let held = shut(folder, place, file, Duration::from_secs(30)).map_err(disk).inspect_err(|_| tidy(folder))?;
     if status != Ok(200) || sum(&held[0]).map_err(disk)? != release.sum {
         drop(held);
         tidy(folder);
@@ -203,7 +205,9 @@ pub fn download_with(git: Option<&Git>, release: &Release, folder: &Path, p: &Pr
     Ok(Setup { path, _held: held })
 }
 
-/// Makes the folder and an empty setup in it, and gives both, open.
+/// Makes the folder and an empty setup in it, and gives both, open. From then
+/// on nobody can change the setup or put anything beside it: writing goes on
+/// only through what is open here.
 fn begin(folder: &Path) -> std::io::Result<(File, File)> {
     if let Some(around) = folder.parent() {
         fs::create_dir_all(around)?;
@@ -217,22 +221,32 @@ fn begin(folder: &Path) -> std::io::Result<(File, File)> {
         .create_new(true)
         .share_mode(FILE_SHARE_READ)
         .open(folder.join(SETUP))?;
+    // The setup first, and as the very file that was made. Windows hands the
+    // folder's rules down, and then it is too late to change its own.
+    guard::set_rules(&file, guard::FINISHED)?;
+    guard::set_rules(&place, guard::FINISHED)?;
     Ok((place, file))
 }
 
-/// Shuts both, so that nobody can change the setup or put anything beside it.
-fn shut(folder: &Path, place: File, file: File) -> std::io::Result<[File; 2]> {
-    // The setup first, and as the very file that was written. Windows hands
-    // the folder's rules down, and then it is too late to change its own.
-    guard::set_rules(&file, guard::FINISHED)?;
-    guard::set_rules(&place, guard::FINISHED)?;
+/// Holds both, once everything is there. `patience` is how long another
+/// program may take to let go of them.
+fn shut(folder: &Path, place: File, file: File, patience: Duration) -> std::io::Result<[File; 2]> {
     drop(file);
-    let held = guard::open_shared(&folder.join(SETUP), FILE_GENERIC_READ, FILE_SHARE_READ)?;
+    let held = [guard::open_shared(&folder.join(SETUP), FILE_GENERIC_READ, FILE_SHARE_READ)?, place];
+    // Whoever was quick enough to open one of them before it was locked could
+    // still unlock it. Usually this is only the virus scanner having a look.
+    let start = Instant::now();
+    while held.iter().any(guard::others_have) {
+        if start.elapsed() > patience {
+            return Err(std::io::Error::other("Another program doesn't let go of it."));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // Windows looks for a program's libraries beside it first.
     if fs::read_dir(folder)?.count() != 1 {
         return Err(std::io::Error::other("Something else was put beside it."));
     }
-    Ok([held, place])
+    Ok(held)
 }
 
 impl Setup {
@@ -268,6 +282,8 @@ pub fn tidy(folder: &Path) {
 #[serde(default)]
 pub struct Asked {
     time: u64,
+    /// When it last didn't work out.
+    failed: u64,
     version: Version,
     /// The version that the person has heard about.
     told: Version,
@@ -275,15 +291,26 @@ pub struct Asked {
 
 impl Asked {
     pub fn load(data: &Path) -> Asked {
-        guard::read(&data.join(ASKED), 4096).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        guard::read(&data.join(ASKED), 4096).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
     fn save(&self, data: &Path) {
         let _ = guard::as_user(|| guard::write(&data.join(ASKED), &serde_json::to_vec(self).unwrap_or_default()));
     }
 
+    /// Without an answer, not again and again.
     fn long_ago(&self) -> bool {
-        crate::query::now().abs_diff(self.time) >= DAY
+        let now = crate::query::now();
+        now.abs_diff(self.time) >= DAY && now.abs_diff(self.failed) >= HOUR
+    }
+
+    fn after(self, answer: &Result<Release, String>, now: bool) -> Asked {
+        let time = crate::query::now();
+        match answer {
+            // Whoever asks sees the answer.
+            Ok(release) => Asked { time, failed: 0, version: release.version, told: if now { release.version } else { self.told } },
+            Err(_) => Asked { failed: time, ..self },
+        }
     }
 
     pub fn newer(&self) -> Option<Version> {
@@ -299,11 +326,8 @@ pub fn look(data: &Path, now: bool) -> Option<Result<Release, String>> {
         return None;
     }
     let release = newest(now);
-    if let Ok(release) = &release {
-        // Whoever asks sees the answer.
-        let told = if now { release.version } else { asked.told };
-        Asked { time: crate::query::now(), version: release.version, told }.save(data);
-    }
+    // Again, because that can take a while.
+    Asked::load(data).after(&release, now).save(data);
     Some(release)
 }
 
@@ -462,6 +486,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_question_waits_an_hour() {
+        let never = Asked::default();
+        assert!(never.long_ago());
+        let failed = Asked { version: [9, 0, 0], ..never }.after(&Err(String::new()), false);
+        assert!(!failed.long_ago() && failed.version == [9, 0, 0]);
+        assert!(Asked { failed: failed.failed - HOUR, ..failed }.long_ago());
+        let release = Release::by_git([9, 1, 0], 1, &SUM[7..], "x").unwrap();
+        let answered = failed.after(&Ok(release), false);
+        assert!(!answered.long_ago() && answered.version == [9, 1, 0] && answered.told == [0; 3]);
+        assert!(!Asked { time: answered.time - HOUR, ..answered }.long_ago());
+        assert!(Asked { time: answered.time - DAY, ..answered }.long_ago());
+        // From a version that didn't write that down.
+        assert!(serde_json::from_str::<Asked>(r#"{"time":5,"version":[1,2,3],"told":[0,0,0]}"#).is_ok_and(|a| a.time == 5));
+    }
+
+    #[test]
     fn only_our_own_files_are_taken() {
         let name = "Stowaway.Setup.1.2.0.exe";
         let url = format!("{FILES}v1.2.0/{name}");
@@ -513,15 +553,27 @@ mod tests {
         // Any small program will do.
         let program = fs::read(PathBuf::from(crate::system::windows_folder()).join(r"System32\hostname.exe")).unwrap();
         tidy(&folder);
-        for planted in [false, true] {
+        for held_by_another in [false, true] {
             let (place, mut file) = begin(&folder).unwrap();
             assert!(begin(&folder).is_err(), "used what was there already");
-            file.write_all(&program).unwrap();
-            if planted {
-                fs::write(folder.join("version.dll"), "x").unwrap();
+            // Locked from the start, while it is still being written.
+            file.write_all(&program[..99]).unwrap();
+            assert!(fs::write(folder.join("version.dll"), "x").is_err());
+            assert!(fs::write(folder.join(SETUP), "x").is_err());
+            for access in [WRITE_DAC, WRITE_OWNER] {
+                assert!(guard::open(&folder, access).is_err() && guard::open(&folder.join(SETUP), access).is_err());
             }
-            let held = shut(&folder, place, file);
-            assert_eq!(held.is_err(), planted);
+            file.write_all(&program[99..]).unwrap();
+            // A program holds on to the folder it was started in.
+            let mut other = held_by_another.then(|| {
+                guard::silently("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).current_dir(&folder).spawn().unwrap()
+            });
+            let held = shut(&folder, place, file, Duration::from_secs(if held_by_another { 1 } else { 30 }));
+            assert_eq!(held.is_err(), held_by_another);
+            if let Some(other) = &mut other {
+                other.kill().unwrap();
+                other.wait().unwrap();
+            }
             if let Ok(held) = held {
                 nobody_gets_in(&folder);
                 assert_eq!(fs::read(folder.join(SETUP)).unwrap(), program);
@@ -535,7 +587,14 @@ mod tests {
                 assert!(fs::write(folder.join(SETUP), "x").is_err());
                 assert!(fs::write(folder.join("version.dll"), "x").is_err());
             }
-            tidy(&folder);
+            // Windows takes a moment to notice that the other one has ended.
+            for _ in 0..50 {
+                tidy(&folder);
+                if !folder.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             assert!(!folder.exists(), "left behind");
         }
         fs::remove_dir_all(&around).unwrap();

@@ -713,7 +713,7 @@ struct Frame {
 
 impl Frame {
     fn load(file: &Path) -> Option<Frame> {
-        serde_json::from_slice(&guard::read(file, 4 << 10)?).ok()
+        serde_json::from_slice(&guard::read(file, 4 << 10).ok()?).ok()
     }
 
     fn save(&self, file: &Path) {

@@ -62,12 +62,12 @@ unsafe fn read_text(text: *const u16) -> String {
 
 /// Reads one of the program's own files, unless it is larger than it could
 /// ever have been made.
-pub fn read(path: &Path, most: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let length = file.metadata()?.len();
     let mut bytes = Vec::with_capacity(length.min(most) as usize);
-    file.take(most + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= most).then_some(bytes)
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 <= most { Ok(bytes) } else { Err(io::ErrorKind::FileTooLarge.into()) }
 }
 
 // ---- Opening the real thing --------------------------------------------------
@@ -138,7 +138,17 @@ pub fn make_in(folder: &File, name: &[u16], directory: bool, room: u64) -> io::R
     reach(folder, name, access, FILE_SHARE_READ, FILE_CREATE, how, &room)
 }
 
+/// Whether a name could lead out of the folder it is said to be in. Windows
+/// never makes one like that, but a drive can be prepared to have some.
+pub fn leads_away(name: &[u16]) -> bool {
+    const DOT: u16 = b'.' as u16;
+    matches!(name, [] | [DOT] | [DOT, DOT]) || !crate::scan::possible(name)
+}
+
 fn reach(folder: &File, name: &[u16], access: u32, share: u32, what: u32, how: u32, room: *const i64) -> io::Result<File> {
+    if leads_away(name) {
+        return Err(io::Error::other("that name can't be right"));
+    }
     let length = u16::try_from(name.len() * 2).map_err(io::Error::other)?;
     let name = UNICODE_STRING { Length: length, MaximumLength: length, Buffer: name.as_ptr() as _ };
     let about = OBJECT_ATTRIBUTES {
@@ -237,6 +247,43 @@ fn with_less<T>(job: impl FnOnce() -> T) -> io::Result<T> {
     done(unsafe { ImpersonateLoggedOnUser(token.as_raw_handle() as _) })?;
     let _back = Back;
     Ok(job())
+}
+
+/// Whether another program has this open as well. What it may do with it stays
+/// as it was then, even if the rules have become stricter since.
+pub fn others_have(file: &File) -> bool {
+    // How many there are, and the number of each.
+    let mut found = [0usize; 64];
+    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&found) as u32;
+    let result = unsafe { NtQueryInformationFile(file.as_raw_handle() as _, &mut io, found.as_mut_ptr() as _, size, FileProcessIdsUsingFileInformation) };
+    let many = found[0] as u32 as usize;
+    result < 0 || found[1..].iter().take(many).any(|id| *id != std::process::id() as usize)
+}
+
+/// Whether something that is open belongs to whoever runs this, and not to
+/// somebody else who uses this PC.
+pub fn is_mine(file: &File) -> io::Result<bool> {
+    let (mut owner, mut about) = (null_mut(), null_mut());
+    code(unsafe {
+        GetSecurityInfo(file.as_raw_handle() as _, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut about)
+    })?;
+    let _about = Rules(about);
+    let mut me = null_mut();
+    done(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut me) })?;
+    let me = unsafe { OwnedHandle::from_raw_handle(me as _) };
+    // What an administrator makes belongs to all of them.
+    for who in [TokenUser, TokenOwner] {
+        let mut found = [0u64; 16];
+        let mut size = size_of_val(&found) as u32;
+        done(unsafe { GetTokenInformation(me.as_raw_handle() as _, who, found.as_mut_ptr() as _, size, &mut size) })?;
+        // Both start with where the name of that person or group is.
+        let sid = found[0] as PSID;
+        if !owner.is_null() && unsafe { EqualSid(owner, sid) } != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a program without administrator rights may do this there.
@@ -526,6 +573,24 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A prepared drive could have names that lead somewhere else.
+    #[test]
+    fn a_name_stays_in_its_folder() {
+        let dir = yard("name");
+        fs::create_dir_all(dir.join("precious")).unwrap();
+        fs::create_dir_all(dir.join("folder")).unwrap();
+        fs::write(dir.join("precious/a.txt"), "x").unwrap();
+        junction(&dir.join(r"folder\link"), &dir.join("precious"));
+        let folder = open_folder(&dir.join("folder")).unwrap();
+        let open = |name: &str| open_in(&folder, &name.encode_utf16().collect::<Vec<_>>(), FILE_READ_DATA, ANYBODY);
+        assert!(open("link").is_ok());
+        for name in [r"link\a.txt", r"\a.txt", "link/a.txt", "", ".", "..", "link\0"] {
+            assert!(open(name).is_err(), "{name:?}");
+        }
+        drop(folder);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn knows_what_others_could_swap() {
         let dir = yard("swap");
@@ -547,6 +612,35 @@ mod tests {
         assert_eq!(fs::read_to_string(locked.join("setup.exe")).unwrap(), "x");
         fs::remove_file(locked.join("setup.exe")).unwrap();
         fs::remove_dir(&locked).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notices_who_else_has_it_open() {
+        let dir = yard("open");
+        let folder = open_folder(&dir).unwrap();
+        assert!(!others_have(&folder));
+        // A program holds on to the folder it was started in.
+        let mut other = silently("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).current_dir(&dir).spawn().unwrap();
+        assert!(others_have(&folder));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!((0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            !others_have(&folder)
+        }));
+        drop(folder);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn knows_whose_something_is() {
+        let dir = yard("whose");
+        fs::write(dir.join("a.txt"), "x").unwrap();
+        assert!(is_mine(&open(&dir.join("a.txt"), READ_CONTROL).unwrap()).unwrap());
+        let windows = PathBuf::from(crate::system::windows_folder());
+        let theirs = open_shared(&fs::canonicalize(windows.join("explorer.exe")).unwrap(), READ_CONTROL, ANYBODY).unwrap();
+        assert!(!is_mine(&theirs).unwrap());
         fs::remove_dir_all(&dir).unwrap();
     }
 

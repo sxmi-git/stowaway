@@ -98,7 +98,7 @@ const UNPROTECTED: &str = "Only an administrator can change this folder, which k
     built-in NTFS drive, such as D:, instead of a folder on it.";
 
 /// Whether a copy there can have the same permissions as the original.
-fn keeps_rules(plan: &Plan) -> bool {
+pub fn keeps_rules(plan: &Plan) -> bool {
     can_link(plan) && volume(&plain(&plan.to)[..2]).1 == "NTFS"
 }
 
@@ -306,6 +306,7 @@ fn copy(from: &Path, part: &Path, files: &BTreeMap<PathBuf, Entry>, keep: bool, 
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(16 << 20).build();
     let work = Work { inside, keep, p };
     pool.map_err(|e| e.to_string())?.install(|| work.folder(&source, &target, Path::new("")))?;
+    work.streams(&source, &target).map_err(|e| failed(Path::new("it"), e))?;
     details(&source, &target).map_err(|e| failed(Path::new("it"), e))?;
     // Until now some of it may only be in memory, and the original goes next.
     flush(&target, 0).map_err(|e| failed(Path::new("it"), e))
@@ -358,8 +359,8 @@ impl Work<'_> {
     }
 
     /// What else belongs to a file: where it was downloaded from, for example,
-    /// which has Windows warn about it, and permissions of its own.
-    fn extras(&self, from: &File, to: &File) -> io::Result<()> {
+    /// which has Windows warn about it.
+    fn streams(&self, from: &File, to: &File) -> io::Result<()> {
         for name in streams(from)? {
             let source = guard::open_in(from, &name, FILE_READ_DATA, FILE_SHARE_READ)?;
             // Drives with another format have no place for these.
@@ -371,6 +372,12 @@ impl Work<'_> {
             }
         }
         more_attributes(from, to);
+        Ok(())
+    }
+
+    /// That, and permissions of its own.
+    fn extras(&self, from: &File, to: &File) -> io::Result<()> {
+        self.streams(from, to)?;
         if self.keep
             && let Some(rules) = guard::rules_to_keep(&guard::rules(from, false)?, false)
         {
@@ -623,6 +630,10 @@ mod tests {
         // Marked as downloaded, and with permissions of its own.
         fs::write(from("data/a.exe"), "program").unwrap();
         fs::write(from("data/a.exe:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3").unwrap();
+        // Folders can have such notes too.
+        for folder in ["", "data"] {
+            fs::write(format!("{}:note", from(folder).to_string_lossy().trim_end_matches(['/', '\\'])), folder).unwrap();
+        }
         let done = crate::guard::silently("icacls").arg(from("data/big.bin")).args(["/deny", "*S-1-5-7:(W)"]).output().unwrap();
         assert!(done.status.success());
         let closed = crate::guard::silently("icacls").arg(from("data")).args(["/inheritance:d"]).output().unwrap();
@@ -642,6 +653,9 @@ mod tests {
         run(&plan, false, &Progress::default()).unwrap();
         assert_eq!(fs::read_to_string(to("data/a.exe:Zone.Identifier")).unwrap(), "[ZoneTransfer]\r\nZoneId=3");
         assert_eq!(fs::read_to_string(to("shrunk.txt")).unwrap(), words);
+        for folder in ["", "data"] {
+            assert_eq!(fs::read_to_string(format!("{}:note", to(folder).to_string_lossy().trim_end_matches(['/', '\\']))).unwrap(), folder);
+        }
         assert_eq!([dates(&to("data/a.exe")), dates(&to("data"))], old);
         let after: Vec<_> = ["", "data", "data/big.bin", "shrunk.txt"].map(|p| explicit(rules(&to(p)))).into();
         assert_eq!(before, after);

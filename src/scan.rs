@@ -231,6 +231,12 @@ pub fn list(folder: &fs::File, path: &Path, buffer: &mut Vec<u64>, each: &mut dy
     }
 }
 
+/// Windows never makes a name with these in it, but a drive that somebody has
+/// prepared can have one, and as part of a path it would lead somewhere else.
+pub fn possible(name: &[u16]) -> bool {
+    !name.iter().any(|c| [0, b'/' as u16, b'\\' as u16].contains(c))
+}
+
 /// Reads FILE_ID_BOTH_DIR_INFO: eight bytes at a time, then the name.
 fn read_listing(words: &[u64], each: &mut dyn FnMut(Listed)) {
     const HEAD: usize = 13;
@@ -240,16 +246,19 @@ fn read_listing(words: &[u64], each: &mut dyn FnMut(Listed)) {
         let Some(text) = words.get(at + HEAD..at + HEAD + length.div_ceil(4)) else { return };
         // Four letters to a word, and looking at them that way is always sound.
         let (_, letters, _) = unsafe { text.align_to::<u16>() };
-        each(Listed {
-            name: &letters[..length],
-            attributes,
-            link: attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && w[8] as u32 & POINTS_ELSEWHERE != 0,
-            size: w[5],
-            room: w[6],
-            time: w[3],
-            id: w[12],
-        });
+        let name = &letters[..length];
         let next = w[0] as u32 as usize / 8;
+        if possible(name) {
+            each(Listed {
+                name,
+                attributes,
+                link: attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && w[8] as u32 & POINTS_ELSEWHERE != 0,
+                size: w[5],
+                room: w[6],
+                time: w[3],
+                id: w[12],
+            });
+        }
         if next < HEAD {
             return;
         }
@@ -262,6 +271,9 @@ fn look_simply(path: &Path, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
         let entry = entry?;
         let Ok(meta) = entry.metadata() else { continue };
         let name: Vec<u16> = entry.file_name().encode_wide().collect();
+        if !possible(&name) {
+            continue;
+        }
         each(Listed {
             name: &name,
             attributes: meta.file_attributes(),
@@ -476,7 +488,14 @@ mod tests {
         };
         let mut one = vec![0u64; 14];
         one[7] = 8 << 32;
+        one[13] = 0x0061_0062_0063_0064;
         assert_eq!(count(&one), 1);
+        // Names that would lead somewhere else in a path.
+        for odd in [0x0061_005C_0063_0064, 0x0061_0062_002F_0064, 0x0000_0062_0063_0064] {
+            one[13] = odd;
+            assert_eq!(count(&one), 0, "{odd:x}");
+        }
+        one[13] = 0x0061_0062_0063_0064;
         assert_eq!(count(&one[..13]), 0);
         one[7] = u64::MAX;
         assert_eq!(count(&one), 0);

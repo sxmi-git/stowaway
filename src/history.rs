@@ -77,7 +77,7 @@ pub fn compare(folder: &Path, what: &str, base: &str, root: &Node, now: u64) -> 
     let kept = files(folder, what);
     let before: Option<Snapshot> = kept
         .last()
-        .and_then(|(_, path)| crate::guard::read(path, 64 << 20))
+        .and_then(|(_, path)| crate::guard::read(path, 64 << 20).ok())
         .and_then(|text| serde_json::from_slice(&text).ok());
     let result = before.as_ref().map(|b| (b.time, changes(base, &b.folders, &folders)));
 

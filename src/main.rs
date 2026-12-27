@@ -47,6 +47,8 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 fn main() {
     // Not from the folder this was started in, which could be anybody's.
     unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(scan::wide("").as_ptr()) };
+    // Staying there would also keep that folder from being deleted or moved.
+    let _ = std::env::set_current_dir(system::windows_folder());
     // Sharp on every screen, also when it moves to another one.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let data = guard::known(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).map(|p| PathBuf::from(p).join("Stowaway"));
@@ -83,8 +85,11 @@ fn main() {
         if door.is_some() {
             break;
         }
-        if once::knock(Which::Window, if to_update { startup::UPDATE } else { place.as_deref().unwrap_or_default() }) {
-            return;
+        match once::knock(Which::Window, if to_update { startup::UPDATE } else { place.as_deref().unwrap_or_default() }) {
+            Some(true) => return,
+            Some(false) => {}
+            // That one is stuck.
+            None => break,
         }
         // The one that is there is just closing.
         std::thread::sleep(Duration::from_millis(50));

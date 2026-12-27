@@ -58,6 +58,8 @@ struct Mover {
     bytes: u64,
     to: Option<String>,
     link: bool,
+    /// Everybody who uses that drive can read what is on it.
+    open: bool,
     problem: Option<String>,
     moved: Option<Moved>,
 }
@@ -183,9 +185,9 @@ impl Page {
                 space.link = true;
                 space.mover = Some(Mover { from, files, bytes: bytes.unwrap_or(0), problem, ..Default::default() });
             }
-            Told::MoveTo { to, link, problem } => {
+            Told::MoveTo { to, link, open, problem } => {
                 let mover = space.mover.get_or_insert_default();
-                (mover.to, mover.link, mover.problem) = (to, link == Some(true), problem);
+                (mover.to, mover.link, mover.open, mover.problem) = (to, link == Some(true), open == Some(true), problem);
                 space.working = Job::Nothing;
             }
             Told::Moved { moved } => {
@@ -451,6 +453,9 @@ impl Page {
         }
         if let Some(to) = &m.to {
             words.push(line(&format!("It will go to {to}")));
+            if m.open && m.problem.is_none() {
+                words.push(line("Windows can't keep files private on that drive, so anybody who uses the drive can open them."));
+            }
         }
         if let Some(problem) = &m.problem {
             words.push(line(problem));

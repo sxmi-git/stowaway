@@ -198,7 +198,7 @@ impl Page {
                     note(if about.bin {
                         "From the Recycle Bin you can still get it back. The space comes free when the bin is emptied."
                     } else {
-                        "The Recycle Bin has no room for this, so it can only be deleted for good."
+                        "The Recycle Bin can't take this, so it can only be deleted for good."
                     })
                     .ink(c.soft),
                 );

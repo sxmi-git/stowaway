@@ -161,7 +161,7 @@ impl Memory {
     /// Fills `p.index` with what was there, brought up to date. `None` if
     /// everything has to be read from the start.
     pub fn recall(&mut self, p: &Progress) -> Option<()> {
-        let bytes = crate::guard::read(&self.file, LARGEST)?;
+        let bytes = crate::guard::read(&self.file, LARGEST).ok()?;
         let (kept, rest) = Kept::read(&bytes)?;
         let age = crate::query::now().checked_sub(kept.time as u64)?;
         let same = kept.volume == self.volume && kept.log == self.log.id;

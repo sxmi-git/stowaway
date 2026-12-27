@@ -212,7 +212,7 @@ pub enum Told {
     Shrunk { outcome: Outcome, stopped: bool },
     Undone { outcome: Outcome, stopped: bool },
     MoveFrom { from: String, files: Option<u64>, bytes: Option<u64>, problem: Option<String> },
-    MoveTo { to: Option<String>, link: Option<bool>, problem: Option<String> },
+    MoveTo { to: Option<String>, link: Option<bool>, open: Option<bool>, problem: Option<String> },
     Moved { moved: Moved },
     Room { bytes: u64 },
     Message {

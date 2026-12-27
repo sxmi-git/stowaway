@@ -20,7 +20,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 /// Everything the page can ask for.
 #[derive(Debug)]
 pub enum Ask {
@@ -99,14 +100,19 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
+/// Whether any of these isn't what it was.
+fn changed(noted: &[(String, Stamp)]) -> bool {
+    noted.iter().any(|(path, then)| stamp(&scan::long(path)) != Some(*then))
+}
+
 /// What somebody is being asked about, until they answer.
 struct Doomed {
     targets: Vec<Target>,
     /// How much each of those holds.
     was: Vec<Weight>,
-    /// For a duplicate, another copy that was found to be the same, and how
-    /// long it was and when it was changed then.
-    copy: Option<(String, Stamp)>,
+    /// For a duplicate, that one and another copy that was found to be the
+    /// same, and how long each was and when it was changed then.
+    copies: Vec<(String, Stamp)>,
 }
 
 pub struct App {
@@ -132,8 +138,8 @@ pub struct App {
     search: AtomicU64,
     /// Goes up when an index changes.
     version: AtomicU64,
-    /// The search that was answered last, and the version it was for.
-    answered: Mutex<Option<(String, Order, bool, u64)>>,
+    /// The search that was answered last, the version it was for, and when.
+    answered: Mutex<Option<((String, Order, bool, u64), Instant)>>,
     /// Those that have been deleted since have an empty path.
     same: Mutex<Vec<dupes::Same>>,
     doomed: Mutex<Option<Doomed>>,
@@ -455,7 +461,7 @@ impl App {
                 match moving::plan(&from, &into.to_string_lossy()) {
                     Ok(plan) => {
                         let to = plan.to.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-                        app.tell("move_to", json!({ "to": to, "link": moving::can_link(&plan) }));
+                        app.tell("move_to", json!({ "to": to, "link": moving::can_link(&plan), "open": !moving::keeps_rules(&plan) }));
                         *app.plan.lock().unwrap() = Some(plan);
                     }
                     Err(text) => app.tell("move_to", json!({ "problem": text })),
@@ -636,7 +642,14 @@ impl App {
     }
 
     fn scan(&self, base: &str, p: &Progress) {
-        let base = base.trim_end_matches('\\').to_string();
+        let mut base = base.trim_end_matches('\\').to_string();
+        // A folder can be a link. What it shows is deleted by where it really is.
+        if base.len() > 2
+            && let Ok(real) = std::fs::canonicalize(scan::long(&base)).map(|real| delete::plain(&real))
+            && real.as_bytes().get(1) == Some(&b':')
+        {
+            base = real.trim_end_matches('\\').to_string();
+        }
         let whole = base.len() == 2;
         let drive = scan::drive(&base[..2]);
         self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
@@ -874,6 +887,9 @@ impl App {
 
     fn search(&self, id: u64, text: &str, order: Order, back: bool, again: bool) {
         const SHOWN: usize = 400;
+        /// Something changes on the Windows drive all the time, and nobody is
+        /// looking while they do something else.
+        const AWAY: Duration = Duration::from_secs(15);
         let mut held = self.indexes.lock().unwrap();
         // Something else was typed while this one waited its turn.
         if self.search.load(SeqCst) != id {
@@ -886,18 +902,22 @@ impl App {
             Ok(query) => query.tagged(&self.tags.lock().unwrap()),
             Err(hint) => return self.tell("hits", json!({ "id": id, "hint": hint })),
         };
+        let mut answered = self.answered.lock().unwrap();
+        let just = answered.as_ref().is_some_and(|((words, o, b, _), at)| words == text && (*o, *b) == (order, back) && at.elapsed() < AWAY);
+        if again && just && unsafe { GetForegroundWindow() } as isize != self.window {
+            return self.tell("hits", json!({ "id": id, "same": true }));
+        }
         let mut missed = false;
         for (_, index) in held.iter_mut() {
             let (changed, lost) = index.catch_up();
             self.version.fetch_add(changed as u64, SeqCst);
             missed |= lost;
         }
-        let this = Some((text.to_string(), order, back, self.version.load(SeqCst)));
-        let mut answered = self.answered.lock().unwrap();
-        if again && *answered == this {
+        let this = (text.to_string(), order, back, self.version.load(SeqCst));
+        if again && answered.as_ref().is_some_and(|(before, _)| *before == this) {
             return self.tell("hits", json!({ "id": id, "same": true }));
         }
-        *answered = this;
+        *answered = Some((this, Instant::now()));
         drop(answered);
         let indexes: Vec<&Index> = held.iter().map(|(_, i)| i).collect();
         let (hits, total, bytes) = Self::matching(&indexes, &query, order, back, SHOWN);
@@ -1006,26 +1026,27 @@ impl App {
             let twin = |copy: &String| {
                 dupes::find(vec![paths[0].clone(), copy.clone()], p).iter().any(|same| same.paths.len() == 2)
             };
-            let copy = copies.iter().find_map(|c| {
-                // Noted before comparing, so that no later change is missed.
-                let before = stamp(&scan::long(c))?;
-                twin(c).then(|| (c.clone(), before))
+            // Noted before comparing, so that no later change is missed.
+            let noted = |path: &String| Some((path.clone(), stamp(&scan::long(path))?));
+            let same = copies.iter().find_map(|c| {
+                let both = vec![noted(&paths[0])?, noted(c)?];
+                twin(c).then_some(both)
             });
-            if !copies.is_empty() && copy.is_none() && !p.stop.load(Relaxed) {
+            if !copies.is_empty() && same.is_none() && !p.stop.load(Relaxed) {
                 return Err("The other copies have changed or are gone, so this one stays. Look for duplicates again.".into());
             }
             p.bytes.store(0, Relaxed);
             p.files.store(0, Relaxed);
             let was: Vec<Weight> = targets.iter().map(|t| delete::weigh(&t.path, p)).collect();
             let bin = delete::fits_bin(&targets);
-            Ok::<_, String>((targets, was, bin, copy))
+            Ok::<_, String>((targets, was, bin, same.unwrap_or_default()))
         });
         if p.stop.load(Relaxed) {
             return self.tell("spared", json!({}));
         }
         match checked {
             Err(problem) => tell(json!({ "problem": problem })),
-            Ok((targets, was, bin, copy)) => {
+            Ok((targets, was, bin, copies)) => {
                 let list = |of: fn(&Target) -> &String| {
                     let mut all: Vec<&String> = targets.iter().map(of).filter(|t| !t.is_empty()).collect();
                     all.dedup();
@@ -1040,16 +1061,16 @@ impl App {
                     "how": list(|t| &t.how),
                     "bin": bin,
                 }));
-                *self.doomed.lock().unwrap() = Some(Doomed { targets, was, copy });
+                *self.doomed.lock().unwrap() = Some(Doomed { targets, was, copies });
             }
         }
     }
 
     fn delete(&self, bin: bool, p: &Progress) {
         // Taken, so it can't be done twice.
-        let Some(Doomed { targets, was, copy }) = self.doomed.lock().unwrap().take() else { return };
-        if copy.is_some_and(|(path, then)| stamp(&scan::long(&path)) != Some(then)) {
-            let text = "The other copy has changed or is gone, so this one stays.";
+        let Some(Doomed { targets, was, copies }) = self.doomed.lock().unwrap().take() else { return };
+        if changed(&copies) {
+            let text = "One of the two copies has changed since they were compared, so both stay. Look for duplicates again.";
             self.tell("spared", json!({}));
             return self.tell("message", json!({ "text": text }));
         }
@@ -1126,6 +1147,8 @@ impl App {
         match checked {
             Err(text) => self.tell("target", json!({ "paths": paths, "problem": text })),
             Ok(targets) => {
+                // Where they really are, in case there was a link on the way.
+                let paths: Vec<String> = targets.iter().map(|path| delete::plain(path)).collect();
                 self.tell("target", json!({ "paths": paths }));
                 let guess = compress::estimate(&targets, p);
                 if p.stop.load(Relaxed) {
@@ -1145,8 +1168,9 @@ impl App {
             .and_then(|real| moving::measure(&real, p).map(|(files, bytes)| (real, files, bytes)));
         match checked {
             Ok((real, files, bytes)) => {
+                // Where it really is, in case there was a link on the way.
+                self.tell("move_from", json!({ "from": delete::plain(&real), "files": files, "bytes": bytes }));
                 *self.moving.lock().unwrap() = Some(real);
-                self.tell("move_from", json!({ "from": path, "files": files, "bytes": bytes }));
             }
             Err(text) => self.tell("move_from", json!({ "from": path, "problem": text })),
         }

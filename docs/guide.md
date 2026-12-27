@@ -132,9 +132,9 @@ clock](#opening-it). The notification and the daily question can each be turned 
 ### Updating with Git
 
 As long as this project is private, GitHub shows its releases to nobody. If you can
-see it and [Git for Windows](https://git-scm.com/download/win) is signed in to
-GitHub, the same Update button gets new versions through Git. Stowaway never sees
-how you sign in.
+see it and [Git for Windows](https://git-scm.com/download/win) (2.32 or newer) is
+signed in to GitHub, the same Update button gets new versions through Git. Stowaway
+never sees how you sign in.
 
 With a copy of the source, `git pull` gets the newest and
 [CONTRIBUTING.md](../.github/CONTRIBUTING.md#building) says how to make the setup yourself.
@@ -168,7 +168,8 @@ Settings has a few ways to have it at hand. None of them is on until you say so.
 - Unless you scan as administrator, other accounts and a few Windows folders can't
   be measured. It says how much that is.
 - Looking for duplicates reads the files that could be the same. Online-only
-  files are left alone.
+  files are left alone. When more than 500 seem to be the same file, it compares
+  the first 500 of them.
 - Page file and hibernation changes go through Windows' own `reg.exe` and
   `powercfg.exe`, and Windows asks for permission each time.
 - Moving copies the folder, compares every byte, and only then removes the

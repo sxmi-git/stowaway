@@ -28,7 +28,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(data: &Path) -> Settings {
-        guard::read(&data.join("settings.json"), 64 << 10).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        guard::read(&data.join("settings.json"), 64 << 10).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, data: &Path) {

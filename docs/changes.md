@@ -6,6 +6,28 @@
   in the list, the stack and when it is open. The other tags that say what something is
   do the same.
 
+Safer:
+
+- Deleting stops if a folder on the way there has become a link to somewhere else since
+  the scan. Names on a drive that somebody has prepared can't lead out of their folder.
+- Something whose name ends in a dot or a space no longer goes to the Recycle Bin, which
+  could have taken the thing with the same name without it. It can be deleted for good.
+- If one of two copies has changed since they were compared, neither is deleted.
+- Looking for updates through Git no longer obeys the settings of the folder Stowaway was
+  opened for. It needs Git for Windows 2.32 or newer.
+- An update is locked from the moment its download starts.
+- Tags stay as they are if the file they are in can't be read for a moment.
+- Another person who uses the PC can't keep Stowaway from opening.
+
+Better:
+
+- A folder that Stowaway was opened for can be moved and deleted while it is open.
+- Looking for duplicates no longer leaves files out because many have the same size.
+- Moving a folder says so when the other drive can't keep its files private, and takes
+  along hidden notes on the folder itself.
+- Without an internet connection it looks for updates once an hour, not every ten minutes.
+- An open search rests while you do something else.
+
 ## 0.5.1
 
 - The stack goes from the largest at the top to the smallest at the bottom, like the

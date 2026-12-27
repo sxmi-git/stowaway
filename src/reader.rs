@@ -52,7 +52,9 @@ pub struct Reader {
 impl Reader {
     /// Windows asks the person first.
     pub fn start() -> Result<Reader, String> {
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        // The place that is checked has to be the one that is started, and not
+        // a link to it that could lead somewhere else a moment later.
+        let me = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
         if guard::unsafe_to_elevate(&me) {
             return Err("Any program could change the folder that Stowaway is in, so it isn't safe to give it \
                         administrator rights from here. Install it with the setup, which puts it in Program Files."
@@ -61,7 +63,7 @@ impl Reader {
         let failed = |e: io::Error| system::why("Stowaway scans without administrator rights", &e);
         let name = new_name();
         let pipe = guard::make_pipe(&format!("{PIPES}{name}"), ADMINISTRATORS).map_err(failed)?;
-        let program = system::launch(&me.to_string_lossy(), &format!("{FLAG} {name}"), "runas", SW_HIDE).map_err(failed)?;
+        let program = system::launch(me.to_string_lossy().trim_start_matches(r"\\?\"), &format!("{FLAG} {name}"), "runas", SW_HIDE).map_err(failed)?;
         meet(&pipe, || program.ended(0).is_some()).map_err(failed)?;
         Ok(Reader { pipe, program: Some(program) })
     }

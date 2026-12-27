@@ -185,7 +185,16 @@ impl Fence {
         if name.is_empty() || name.contains(['/', ':']) || name.chars().all(|c| c == '.') {
             return Err("Choose something inside the drive.".into());
         }
-        let real = fs::canonicalize(long(around)).map_err(|_| LOST)?.join(name);
+        let place = fs::canonicalize(long(around)).map_err(|_| LOST)?;
+        // The question shows the path as it was found, so it has to be that very
+        // place. The letter of a drive may stand for a folder, though.
+        let (drive, rest) = around.split_at_checked(2).ok_or(LOST)?;
+        let top = fs::canonicalize(long(drive)).map_err(|_| LOST)?;
+        let same = |a: &Path, b: &Path| plain(a).trim_end_matches('\\').to_lowercase() == plain(b).trim_end_matches('\\').to_lowercase();
+        if !same(&place, &top.join(rest.trim_start_matches('\\'))) {
+            return Err("A folder on the way there is a link now, so this would delete something somewhere else. Scan again first.".into());
+        }
+        let real = place.join(name);
         let meta = fs::symlink_metadata(&real).map_err(|_| LOST)?;
         let text = plain(&real).to_lowercase();
         if text.as_bytes().get(1) != Some(&b':') {
@@ -336,9 +345,20 @@ pub fn length(path: &Path) -> u64 {
     }
 }
 
+/// Whether the Recycle Bin would take this very thing. It goes by ordinary
+/// paths, where dots and spaces at the end don't count: asked for `notes.` it
+/// would take `notes`.
+fn bin_finds(path: &Path) -> bool {
+    let path = plain(path);
+    std::path::absolute(&path).is_ok_and(|found| found.as_os_str() == path.as_str())
+}
+
 /// Whether the Recycle Bin has room for all of this. If not, Windows would
 /// delete it for good, or push out what was there before.
 pub fn fits_bin(targets: &[Target]) -> bool {
+    if !targets.iter().all(|target| bin_finds(&target.path)) {
+        return false;
+    }
     let mut drives: HashMap<String, u64> = HashMap::new();
     for target in targets {
         *drives.entry(plain(&target.path)[..2].to_string()).or_default() += length(&target.path);
@@ -580,11 +600,16 @@ pub fn to_bin(targets: &[Target], p: &Progress) -> (Tally, Vec<PathBuf>) {
             }
             None => continue,
         };
-        let paths: Vec<PathBuf> = if target.contents {
+        let mut paths: Vec<PathBuf> = if target.contents {
             fs::read_dir(&target.path).into_iter().flatten().flatten().map(|e| e.path()).collect()
         } else {
             vec![target.path.clone()]
         };
+        paths.retain(|path| {
+            let finds = bin_finds(path);
+            tally.other.fetch_add(!finds as u64, Relaxed);
+            finds
+        });
         for some in paths.chunks(64) {
             if some.len() > 1 {
                 recycle(some, p, &mut arrived);
@@ -875,10 +900,33 @@ mod tests {
         let yard = Yard::new();
         yard.file(r"a\b.txt", 1);
         let path = |p: &str| plain(&yard.0.join(p));
-        // A file in a folder that goes too, and the same one through a link.
+        // A file in a folder that goes too.
+        let targets = fence.check(&[path(r"a\b.txt"), path("a").to_uppercase()]).unwrap();
+        assert_eq!(targets.iter().map(|t| t.path.clone()).collect::<Vec<_>>().len(), 1);
+        // The question would show another path than the one that goes.
         junction(&yard.0.join("link"), &yard.0.join("a"));
-        let targets = fence.check(&[path(r"a\b.txt"), path("a"), path(r"link\b.txt")]).unwrap();
-        assert_eq!(targets.iter().map(|t| t.path.clone()).collect::<Vec<_>>(), [yard.0.join("a")]);
+        assert!(fence.check(&[path(r"link\b.txt")]).unwrap_err().contains("is a link now"));
+        assert!(fence.check(&[path("link")]).is_ok(), "the link itself can go");
+    }
+
+    /// Windows' ordinary paths leave out dots and spaces at the end.
+    #[test]
+    fn a_neighbour_is_not_taken_for_it() {
+        let yard = Yard::new();
+        let neighbour = yard.file(r"some\notes", 10);
+        for name in [r"some\notes.", r"some\notes ", r"some\notes. ."] {
+            let odd = yard.file(name, 10);
+            assert!(!bin_finds(&odd) && !fits_bin(&yard.target(name, false)), "{name:?}");
+            to_bin(&yard.target(name, false), &Progress::default());
+            assert!(neighbour.exists() && odd.exists(), "{name:?}");
+        }
+        // For good goes by the exact name.
+        assert_eq!(left(&for_good(&yard.target(r"some\notes.", false), &Progress::default())), [0; 4]);
+        assert!(neighbour.exists() && !yard.0.join(r"some\notes.").exists());
+        assert!(bin_finds(&neighbour) && bin_finds(&yard.0.join("Grüße, a & b.txt")));
+        // Also when only what is in a folder goes, which leaves these two there.
+        fs::remove_file(&neighbour).unwrap();
+        assert_eq!(left(&to_bin(&yard.target("some", true), &Progress::default()).0), [0, 0, 2, 0]);
     }
 
     /// Puts something in the real Recycle Bin and takes just that out again.

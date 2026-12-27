@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
@@ -17,6 +18,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 /// Whoever opened it, and an administrator, who may be uninstalling it.
 const WHO: &str = "D:P(A;;GA;;;OW)(A;;GA;;;BA)";
+/// Answering takes no time at all, so after this long nobody will.
+const PATIENCE: Duration = Duration::from_secs(3);
 /// Longer than any path.
 const LONGEST: u64 = 128 << 10;
 const TAKEN: u8 = b'+';
@@ -46,13 +49,25 @@ pub fn door(which: Which) -> Option<File> {
     guard::make_pipe(&name(which), WHO).ok()
 }
 
-/// Leaves a word with the one that is open. Says whether it was taken.
-pub fn knock(which: Which, word: &str) -> bool {
-    knock_at(&name(which), word).unwrap_or(false)
+/// Leaves a word with the one that is open. Says whether it was taken, or
+/// nothing if whoever is there doesn't answer.
+pub fn knock(which: Which, word: &str) -> Option<bool> {
+    knock_in(name(which), word.to_string(), PATIENCE)
+}
+
+fn knock_in(name: String, word: String, patience: Duration) -> Option<bool> {
+    let (tell, told) = channel();
+    std::thread::spawn(move || tell.send(knock_at(&name, &word).unwrap_or(false)));
+    told.recv_timeout(patience).ok()
 }
 
 fn knock_at(name: &str, word: &str) -> io::Result<bool> {
     let mut there = File::options().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(name)?;
+    // Somebody else on this PC could have taken the name first. The uninstaller
+    // may be somebody else, but all it says is that it is time to close.
+    if !guard::raised() && !guard::is_mine(&there)? {
+        return Err(io::Error::other("That is somebody else's."));
+    }
     // Windows only lets a program come to the front if the one in front agrees.
     let mut id = 0;
     unsafe {
@@ -86,7 +101,14 @@ pub fn listen(door: File, take: impl Fn(&str) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
+
+    #[test]
+    fn nobody_waits_for_one_that_never_answers() {
+        let name = format!(r"\\.\pipe\Stowaway-silent-{}", std::process::id());
+        let _door = guard::make_pipe(&name, WHO).unwrap();
+        assert_eq!(knock_in(name.clone(), String::new(), Duration::from_millis(200)), None);
+        assert_eq!(knock_in(format!("{name}-nobody"), String::new(), PATIENCE), Some(false));
+    }
 
     #[test]
     fn a_second_one_leaves_its_word_with_the_first() {

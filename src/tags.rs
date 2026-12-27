@@ -31,21 +31,32 @@ pub fn clean(text: &str) -> Option<String> {
 
 impl Tags {
     pub fn load(folder: &Path) -> Tags {
-        let read = guard::read(&folder.join(FILE), LARGEST)
-            .and_then(|text| serde_json::from_slice::<BTreeMap<String, Vec<String>>>(&text).ok());
+        Tags::read(folder).unwrap_or_default()
+    }
+
+    /// Only a file that isn't there stands for no tags. If it can't be read,
+    /// saving would take away what is in it.
+    fn read(folder: &Path) -> io::Result<Tags> {
+        let file = folder.join(FILE);
+        let read: BTreeMap<String, Vec<String>> = match guard::read(&file, LARGEST) {
+            Ok(text) => serde_json::from_slice(&text)
+                .map_err(|_| io::Error::other(format!("The file with your tags is damaged. To start again, rename {}.", file.display())))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e),
+        };
         let mut tags = Tags::default();
-        for (path, words) in read.unwrap_or_default().into_iter().take(MOST) {
+        for (path, words) in read.into_iter().take(MOST) {
             for word in words {
                 tags.put(&path, &word);
             }
         }
-        tags
+        Ok(tags)
     }
 
     /// Loads them, changes them and keeps the result.
     pub fn change(folder: &Path, how: impl FnOnce(&mut Tags)) -> io::Result<Tags> {
         guard::as_user(|| {
-            let was = Tags::load(folder);
+            let was = Tags::read(folder)?;
             let mut tags = was.clone();
             how(&mut tags);
             if tags != was {
@@ -109,6 +120,27 @@ impl Tags {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn tags_that_cannot_be_read_are_not_written_over() {
+        let dir = std::env::temp_dir().join("stowaway-tags-kept-test");
+        let _ = fs::remove_dir_all(&dir);
+        let add = |word: &'static str| Tags::change(&dir, move |t| _ = t.put(r"C:\a", word));
+        assert!(add("Games").is_ok());
+        let whole = fs::read(dir.join(FILE)).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(FILE)).unwrap();
+        assert!(add("Music").is_err());
+        drop(held);
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), whole);
+        for bad in [whole[..whole.len() - 3].to_vec(), vec![], vec![b' '; LARGEST as usize + 1]] {
+            fs::write(dir.join(FILE), &bad).unwrap();
+            assert!(add("Music").is_err());
+            assert!(fs::read(dir.join(FILE)).unwrap() == bad);
+            assert_eq!(Tags::load(&dir), Tags::default());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn tags_are_kept_and_go_along() {

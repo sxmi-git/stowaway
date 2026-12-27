@@ -6,7 +6,7 @@
 //! record is checked, and anything that makes no sense is left out.
 
 use crate::index::{Entry, Index, List, seconds};
-use crate::scan::{DEEPEST, Progress};
+use crate::scan::{DEEPEST, Progress, possible};
 use rayon::prelude::*;
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
@@ -187,8 +187,12 @@ fn read_record(number: u32, bytes: &[u8], out: &mut Part) -> Option<()> {
                 if space == SHORT_NAME {
                     continue;
                 }
-                let start = out.text.len();
                 let letters = letters.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c));
+                // As with an ordinary listing, see `scan::possible`.
+                if letters.clone().any(|c| !possible(&[c])) {
+                    continue;
+                }
+                let start = out.text.len();
                 out.text.extend(char::decode_utf16(letters).map(|c| c.unwrap_or('\u{FFFD}')));
                 out.names.push(Name {
                     record: fact.record,

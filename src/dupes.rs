@@ -2,12 +2,14 @@
 //!
 //! Files of the same length are compared in steps: first a little from the
 //! start, the middle and the end, then everything, byte by byte. Nothing is
-//! judged by name.
+//! judged by name. If more than a few hundred agree in the first step, the rest
+//! of those is left out.
 
 use crate::scan::{ONLINE_ONLY, Progress, long, readers};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::windows::fs::{FileExt, MetadataExt};
 use std::os::windows::io::AsRawHandle;
@@ -19,8 +21,8 @@ pub const SMALLEST: u64 = 1 << 20;
 const TASTE: usize = 16 << 10;
 /// Memory for reading one group of files side by side.
 const AT_ONCE: usize = 16 << 20;
-/// Windows allows about 8000 open files, so more copies than this are cut off.
-const MOST_COPIES: usize = 200;
+/// Each of them is held open and read at the same time as the others.
+const MOST_COPIES: usize = 500;
 
 #[derive(serde::Serialize, Debug)]
 pub struct Same {
@@ -56,7 +58,6 @@ pub fn find(paths: Vec<String>, p: &Progress) -> Vec<Same> {
             .into_par_iter()
             .flat_map_iter(|(size, mut paths)| {
                 paths.sort();
-                paths.truncate(MOST_COPIES);
                 same(paths, size, p).into_iter().map(move |paths| Same { size, paths })
             })
             .collect()
@@ -68,7 +69,8 @@ pub fn find(paths: Vec<String>, p: &Progress) -> Vec<Same> {
 type Copy = (String, File);
 
 fn same(paths: Vec<String>, size: u64, p: &Progress) -> Vec<Vec<String>> {
-    let mut tastes: HashMap<Vec<u8>, Vec<Copy>> = HashMap::new();
+    // Only to put them in groups: whether they are the same is seen later.
+    let mut tastes: HashMap<u64, Vec<String>> = HashMap::new();
     let mut seen = HashSet::new();
     for path in paths {
         if p.stop.load(Relaxed) {
@@ -85,11 +87,19 @@ fn same(paths: Vec<String>, size: u64, p: &Progress) -> Vec<Vec<String>> {
         let places = [0, size / 2, size.saturating_sub(TASTE as u64)];
         let read = taste.chunks_mut(TASTE).zip(places).all(|(part, at)| fill(&file, part, at).is_ok());
         if read {
-            tastes.entry(taste).or_default().push((path, file));
+            let mut hasher = DefaultHasher::new();
+            hasher.write(&taste);
+            tastes.entry(hasher.finish()).or_default().push(path);
         }
     }
-    let mut waiting: Vec<(u64, Vec<Copy>)> =
-        tastes.into_values().filter(|g| g.len() > 1).map(|g| (0, g)).collect();
+    tastes.into_values().filter(|alike| alike.len() > 1).flat_map(|alike| compare(alike, size, p)).collect()
+}
+
+/// Reads all of these files and gives the groups that are the same.
+fn compare(mut paths: Vec<String>, size: u64, p: &Progress) -> Vec<Vec<String>> {
+    paths.truncate(MOST_COPIES);
+    let open = |path: String| File::open(long(&path)).ok().map(|file| (path, file));
+    let mut waiting: Vec<(u64, Vec<Copy>)> = vec![(0, paths.into_iter().filter_map(open).collect())];
     let mut found = vec![];
     // Reads a group side by side and splits it wherever the contents differ.
     while let Some((mut at, mut group)) = waiting.pop() {
@@ -186,6 +196,26 @@ mod tests {
         assert_eq!(names.len(), 2);
         assert!(names.contains(&vec!["a", "b"]) && names.contains(&vec!["c", "d"]), "{names:?}");
         assert_eq!(found[0].size, 3 << 20);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two that are the same among many of that length, and last by name.
+    #[test]
+    fn copies_among_many_others_are_found() {
+        let dir = std::env::temp_dir().join("stowaway-among-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut data = vec![5u8; SMALLEST as usize];
+        let mut paths = vec![];
+        for i in 0..260u32 {
+            data[..4].copy_from_slice(&i.min(258).to_le_bytes());
+            let path = dir.join(format!("{i:03}"));
+            fs::write(&path, &data).unwrap();
+            paths.push(path.to_str().unwrap().replace('/', "\\"));
+        }
+        let last = paths[258..].to_vec();
+        let found = find(paths, &Progress::default());
+        assert_eq!(found.iter().map(|s| s.paths.clone()).collect::<Vec<_>>(), [last]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -8,7 +8,8 @@
 //!
 //! Stowaway never sees who is signed in or how; that stays between Git and
 //! GitHub. Git's settings can name programs that it should run, and any program
-//! can change those, so this isn't done as administrator.
+//! can change those, so this isn't done as administrator. A folder can have
+//! such settings as well, so Git never looks for any where Stowaway was started.
 
 use crate::guard;
 use crate::scan::Progress;
@@ -53,13 +54,19 @@ impl Git {
         if guard::elevated() {
             return None;
         }
-        let home = PathBuf::from(system::words(r"SOFTWARE\GitForWindows", "InstallPath")?);
+        let about = |name| system::words(r"SOFTWARE\GitForWindows", name);
+        // Older ones don't know how to leave the person's own settings alone.
+        if !leaves_settings_alone(&about("CurrentVersion")?) {
+            return None;
+        }
+        let home = PathBuf::from(about("InstallPath")?);
         let program = ["mingw64", "clangarm64", "mingw32"].iter().map(|m| home.join(m).join(r"bin\git.exe")).find(|p| p.is_file())?;
         (!guard::unsafe_to_elevate(&program)).then(|| Git { home, program, project: PROJECT.into(), way: "https" })
     }
 
-    /// `ask` allows Git to ask somebody to sign in.
-    fn command(&self, ask: bool, arguments: &[&str]) -> Command {
+    /// `ask` allows Git to ask somebody to sign in. `place` is the project on
+    /// this PC to work in, if there is one.
+    fn command(&self, ask: bool, place: Option<&str>, arguments: &[&str]) -> Command {
         const NO_WINDOW: u32 = 0x0800_0000;
         let windows = system::windows_folder();
         let mut command = Command::new(&self.program);
@@ -76,10 +83,12 @@ impl Git {
                 command.env(name, value);
             }
         }
-        let folders = [self.program.parent().unwrap_or(&self.home).to_path_buf(), self.home.join(r"usr\bin"), Path::new(&windows).join("System32"), windows.into()];
+        let folders = [self.program.parent().unwrap_or(&self.home).to_path_buf(), self.home.join(r"usr\bin"), Path::new(&windows).join("System32"), (&windows).into()];
         command.env("PATH", std::env::join_paths(folders).unwrap_or_default());
-        // Not the person's own settings, only those Git was installed with.
+        // Not the person's own settings, only those Git was installed with, and
+        // not those of a project that happens to be around it.
         command.env("GIT_CONFIG_GLOBAL", "NUL").env("GIT_TERMINAL_PROMPT", "0");
+        command.env("GIT_DIR", place.unwrap_or("NUL")).current_dir(Path::new(&windows).join("System32"));
         command.env("GCM_INTERACTIVE", if ask { "auto" } else { "never" });
         let way = format!("protocol.{}.allow=always", self.way);
         for setting in ["protocol.allow=never", &way, "core.hooksPath=NUL", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false"] {
@@ -133,7 +142,7 @@ impl Git {
     pub fn newest(&self, ask: bool) -> Result<Option<Release>, String> {
         let mut names = vec![];
         let all = format!("{SETUPS}*");
-        let command = self.command(ask, &["ls-remote", "--refs", &self.project, &all]);
+        let command = self.command(ask, None, &["ls-remote", "--refs", &self.project, &all]);
         // Signing in takes somebody a while.
         let longest = Duration::from_secs(if ask { 300 } else { 40 });
         let done = self.run(command, longest, &AtomicBool::new(false), || (), |part| {
@@ -163,17 +172,18 @@ impl Git {
         fs::create_dir_all(folder).map_err(disk)?;
         let nothing = |_: &[u8]| Ok(());
         let short = Duration::from_secs(60);
-        if !self.run(self.command(false, &["init", "--quiet", "--bare", "--template=", &place]), short, &p.stop, || (), nothing).map_err(disk)? {
+        let git = |arguments: &[&str]| self.command(false, Some(&place), arguments);
+        if !self.run(git(&["init", "--quiet", "--bare", "--template="]), short, &p.stop, || (), nothing).map_err(disk)? {
             return Err(lost());
         }
         let from = format!("{name}:refs/setup");
-        let fetch = ["-C", &place, "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", &self.project, &from];
+        let fetch = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", &self.project, &from];
         let packs = folder.join(r"objects\pack");
         let watch = || {
             let here = fs::read_dir(&packs).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>();
             p.bytes.store(here.min(release.size), Relaxed);
         };
-        let arrived = self.run(self.command(false, &fetch), Duration::from_secs(1800), &p.stop, watch, nothing).map_err(disk)?;
+        let arrived = self.run(git(&fetch), Duration::from_secs(1800), &p.stop, watch, nothing).map_err(disk)?;
         if p.stop.load(Relaxed) {
             return Err(String::new());
         }
@@ -182,7 +192,7 @@ impl Git {
         }
         let mut left = release.size;
         let file = format!("refs/setup:{SETUP}");
-        let show = self.command(false, &["-C", &place, "cat-file", "blob", &file]);
+        let show = git(&["cat-file", "blob", &file]);
         let whole = self.run(show, short, &p.stop, || (), |part| {
             left = left.checked_sub(part.len() as u64).ok_or_else(|| io::Error::other("It is longer than it should be."))?;
             each(part)
@@ -190,6 +200,12 @@ impl Git {
         p.bytes.store(release.size, Relaxed);
         if whole.map_err(disk)? { Ok(()) } else { Err(lost()) }
     }
+}
+
+/// Whether this version of Git is 2.32 or newer.
+fn leaves_settings_alone(version: &str) -> bool {
+    let mut parts = version.split('.').map_while(|n| n.parse::<u32>().ok());
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 32)
 }
 
 /// Reads one line of what GitHub says there is.
@@ -232,6 +248,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_old_git_is_not_used() {
+        for (version, enough) in [("2.47.1", true), ("2.32.0.2", true), ("3.0.0", true), ("2.31.9", false), ("1.99.0", false), ("", false), ("x", false)] {
+            assert_eq!(leaves_settings_alone(version), enough, "{version}");
+        }
+    }
+
     /// With a project on this PC, so it needs Git but not the internet.
     #[test]
     fn a_setup_comes_through_git() {
@@ -245,9 +268,9 @@ mod tests {
         let program: Vec<u8> = (0..700_000u32).flat_map(|n| n.wrapping_mul(0x9E37_79B9).to_le_bytes()).collect();
         fs::write(around.join("program"), &program).unwrap();
         let run = |arguments: &[&str]| {
-            let mut all = vec!["-C", &git.project, "-c", "user.name=a", "-c", "user.email=a@example.com"];
+            let mut all = vec!["-c", "user.name=a", "-c", "user.email=a@example.com"];
             all.extend(arguments);
-            let done = git.command(false, &all).output().unwrap();
+            let done = git.command(false, Some(&git.project), &all).output().unwrap();
             assert!(done.status.success(), "{arguments:?}");
             String::from_utf8(done.stdout).unwrap().trim().to_string()
         };
@@ -267,6 +290,18 @@ mod tests {
 
         let release = git.newest(false).unwrap().unwrap();
         assert_eq!((release.version, release.size), ([0, 10, 0], program.len() as u64));
+
+        // Started in a folder with settings that send Git somewhere else.
+        let trap = around.join("trap");
+        fs::create_dir_all(&trap).unwrap();
+        let place = trap.join(".git").to_string_lossy().into_owned();
+        assert!(git.command(false, Some(&place), &["init", "--quiet"]).status().unwrap().success());
+        assert!(git.command(false, Some(&place), &["config", "url.nowhere.insteadOf", &git.project]).status().unwrap().success());
+        let mut ask = git.command(false, None, &["ls-remote", &git.project]);
+        assert!(ask.current_dir(&trap).status().unwrap().success(), "obeyed the folder it was in");
+        // It would have without this, so the test means something.
+        assert!(!ask.env_remove("GIT_DIR").status().unwrap().success());
+
         let p = Progress::default();
         let folder = around.join("Update");
         let setup = crate::update::download_with(Some(&git), &release, &folder, &p).unwrap();
