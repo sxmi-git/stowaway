@@ -35,11 +35,11 @@ The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```
 
 Installed copies find an update once it is a release on GitHub with a tag such as
-`v0.5.0` and the setup attached. For those that update with Git while the project is
+`v0.5.1` and the setup attached. For those that update with Git while the project is
 private, this puts a setup where they look:
 
 ```
-.\setup\publish.ps1 -Setup "target\setup\Stowaway Setup 0.5.0.exe"
+.\setup\publish.ps1 -Setup "target\setup\Stowaway Setup 0.5.1.exe"
 ```
 
 The build script refuses a program that has the names of your own folders in it, and

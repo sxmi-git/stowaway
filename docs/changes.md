@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 0.5.1
 
 - The stack goes from the largest at the top to the smallest at the bottom, like the
   list beside it.
