@@ -2,7 +2,7 @@
 // Stands in for the program so the page can be worked on in a browser, with a
 // made-up PC. Not part of the app. See README.md.
 (() => {
-  window.known = { settings: {}, version: "0.3.3" };
+  window.known = { settings: {}, version: "0.4.0" };
   const GB = 2 ** 30, MB = 2 ** 20;
   const FILES = 1076; // in every GB, so that all counts add up
   let moving;
@@ -74,8 +74,8 @@
   const kidsOf = (n) => ({ shown: n.kids.map((k, i) => ({ ...k, at: i, kids: undefined, open: k.kids.length > 0 })).filter((k) => !k.gone), rest: n.size - n.kids.reduce((s, k) => s + k.size, 0), rest_files: 310 });
   const map = (n, i) => [i, n.name, n.size, n.file, n.kids.map(map)];
   const drives = [
-    { letter: "C:", label: "Windows", total: 931 * GB, free: 331 * GB },
-    { letter: "D:", label: "Archive", total: 1863 * GB, free: 1204 * GB },
+    { letter: "C:", label: "Windows", total: 931 * GB, free: 331 * GB, fixed: true },
+    { letter: "D:", label: "Archive", total: 1863 * GB, free: 1204 * GB, fixed: true },
   ];
   const status = { drive: "C:", bin_size: 3.1 * GB, bin_items: 214, hibernation: "full", hibernation_size: 12.7 * GB, page: "automatic", page_size: 14 * GB, page_limit: 6, memory: 32 * GB };
   const tell = (what, data = {}, wait = 30) => setTimeout(() => window.receive(JSON.parse(JSON.stringify({ tell: what, ...data }))), wait);
@@ -121,6 +121,7 @@
     return { node, how: "gone", trail: [...trail, lost].map((n) => [n.size, n.files]) };
   };
   let admin = false;
+  let startup = { start: "nothing", menu: false };
   const answers = {
     delete_item({ item: i }) {
       const it = items[i];
@@ -208,6 +209,7 @@
       tell("found", { ...found(), all: admin, denied: 3, since: Date.now() / 1000 - 6 * 86400, changes }, 800);
       tell("ready", {}, 850);
     },
+    startup({ start, menu }) { startup = { start: start ?? startup.start, menu: menu ?? startup.menu }; tell("startup", startup); },
     admin() { admin = true; tell("admin", { on: true }, 400); },
     kids: ({ node }) => {
       tell("kids", { node, kids: kidsOf(at(node)) });

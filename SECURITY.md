@@ -18,6 +18,7 @@ may swap a folder for a link at the worst moment.
 | An update isn't genuine | It has to come from this project's releases over HTTPS and match GitHub's checksum. It is held open from then until it is installed. |
 | Git does something else while it gets an update | Only a Git that administrators installed is used, without your settings, hooks or anything from the environment that could redirect it, and never as administrator. What arrives has to match the size and checksum that GitHub listed. |
 | Another program talks to that copy instead | Only the window that started it is connected to it, there is one connection at most, and none from the network. It ends when the window does. |
+| Another program talks to the window instead of a second copy of Stowaway | Only programs of the same person can. All they can do is have it look through a folder, come to the front or close. |
 | A program loses its protection by being moved | Its permissions go with it, or it isn't moved. |
 | A file name tries to do something | The page only gets names as text, can load nothing from outside, and asks for things by number, never by path. |
 | A damaged drive or file | Everything read from one is checked. What makes no sense is left out. |

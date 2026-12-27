@@ -30,11 +30,14 @@ const state = {
   fresh: false, // its result has just come in
   tree: null,
   stack: null,
+  startup: null, // how Windows opens Stowaway: { start, menu }
+  opening: !!window.known?.first, // a scan is about to start by itself
 };
 
-// What the program passes along at the start: settings and version.
+// What the program passes along at the start: settings, version, and the first
+// thing to scan if there is one.
 const known = window.known || { settings: {}, version: "" };
-const settings = { look: "explained", inside: "stack", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, ...known.settings };
+const settings = { look: "explained", inside: "stack", colour: "windows", motion: "windows", admin: false, remember: true, updates: true, first: null, full: true, ...known.settings };
 
 const ask = (name, data = {}) => window.ipc.postMessage(JSON.stringify({ ask: name, ...data }));
 
@@ -96,7 +99,7 @@ function draw() {
   if (state.page === "copies") return drawCopies();
   if (state.page === "changes") return drawChanges();
   if (state.scan) return drawScan();
-  if (!state.found) return drawStart();
+  if (!state.found) return state.opening ? main.replaceChildren() : drawStart();
   main.className = "fixed";
   if (settings.look === "tree") drawTree();
   else drawCut();
@@ -970,6 +973,21 @@ function smallList() {
   return canvas;
 }
 
+// The same page once more, where it was.
+function redraw() {
+  const at = main.scrollTop;
+  draw();
+  main.scrollTop = at;
+}
+
+// Windows keeps these, and they can be changed there as well.
+function showStartup() {
+  const now = state.startup;
+  for (const input of main.querySelectorAll("[name=start]")) input.checked = input.value === now?.start;
+  main.querySelector("[name=menu]").checked = !!now?.menu;
+  main.querySelector(".beside").hidden = now?.start !== "clock";
+}
+
 function drawSettings() {
   const pick = (key, value) => el("input", {
     type: "radio", name: key, value, checked: settings[key] === value,
@@ -983,9 +1001,22 @@ function drawSettings() {
     el("div.picture", null, picture), el("b", null, name), el("span.soft", null, note));
   const moving = (value, name) => el("label.choice.swatch.panel", null, pick("motion", value), name);
   const colour = (value, name, swatch) => el("label.choice.swatch.panel", null, pick("colour", value), el(`i.${swatch}`), name);
+  const tick = (key, text) => el("label.tick", null, el("input", {
+    type: "checkbox", checked: settings[key],
+    onchange: (e) => { settings[key] = e.target.checked; ask("save", settings); },
+  }), text);
+  const start = (value, name) => el("label.choice.swatch.panel", null, el("input", {
+    type: "radio", name: "start", value, onchange: () => ask("startup", { start: value, menu: null }),
+  }), name);
+  const first = (letter, name) => el("label.choice.swatch.panel", null, el("input", {
+    type: "radio", name: "first", checked: settings.first === letter,
+    onchange: () => { settings.first = letter; ask("save", settings); },
+  }), name);
+  const drives = (state.drives || []).filter((d) => d.fixed || d.letter[0] === settings.first);
   const room = el("p.soft");
   state.roomLine = room;
   ask("room");
+  ask("startup", { start: null, menu: null });
   main.replaceChildren(el("div.page", null, el("h1", null, "Settings"),
     el("fieldset", null, el("legend", null, "How to show a scan"), el("div.looks", null,
       look("look", "explained", "Explained", "What each thing is and whether it can go, beside the drive as a stack.",
@@ -999,23 +1030,30 @@ function drawSettings() {
       colour("windows", "Same as Windows", "windows"), colour("light", "Light", "light"), colour("dark", "Dark", "dark-one"))),
     el("fieldset", null, el("legend", null, "Animations"), el("div.colours", null,
       moving("windows", "Same as Windows"), moving("on", "On"), moving("off", "Off"))),
+    el("fieldset", null, el("legend", null, "When Windows starts"), el("div.colours", null,
+      start("nothing", "Don't open"), start("clock", "Wait beside the clock"), start("window", "Open the window")),
+      el("div.wide.panel.beside", { hidden: true }, el("div", null,
+        el("p", null, "Only an icon, which opens Stowaway when you press it. It never scans by itself."),
+        tick("full", "Tell me when a drive is almost full")))),
+    el("fieldset", null, el("legend", null, "When Stowaway opens"), el("div.colours", null,
+      first(null, "Let me choose"), drives.map((d) => first(d.letter[0], `Scan ${d.label ? `${d.label} (${d.letter})` : d.letter}`)))),
+    el("fieldset", null, el("legend", null, "File Explorer"), el("div.wide.panel", null, el("div", null,
+      el("p", null, "Right-click a folder or drive to see what is in it. Windows 11 has this under Show more options."),
+      el("label.tick", null, el("input", {
+        type: "checkbox", name: "menu", onchange: (e) => ask("startup", { start: null, menu: e.target.checked }),
+      }), "Add Stowaway to the right-click menu")))),
     el("fieldset", null, el("legend", null, "Scanning again"), el("div.wide.panel", null,
       el("div", null,
         el("p", null, "Stowaway can remember the names and sizes on each drive. The next scan then only looks at what changed."),
-        el("label.tick", null, el("input", {
-          type: "checkbox", checked: settings.remember,
-          onchange: (e) => { settings.remember = e.target.checked; ask("save", settings); },
-        }), "Remember my drives"), room))),
+        tick("remember", "Remember my drives"), room))),
     el("fieldset", null, el("legend", null, "Updates"), newsPanel(true)),
     el("fieldset", null, el("legend", null, "Administrator"), el("div.wide.panel", null,
       el("div", null,
         el("p", null, "Counts the folders Windows keeps private too, and makes a first scan quicker. Only the part of Stowaway that reads drives gets these rights."),
-        el("label.tick", null, el("input", {
-          type: "checkbox", checked: settings.admin,
-          onchange: (e) => { settings.admin = e.target.checked; ask("save", settings); },
-        }), "Always scan as administrator (Windows asks once each time you open Stowaway)")),
+        tick("admin", "Always scan as administrator (Windows asks once each time you open Stowaway)")),
       adminButton())),
     el("p.soft.end", null, "No ads and no tracking. Looking for updates is the only thing Stowaway uses the internet for.")));
+  showStartup();
 }
 
 const prefersDark = matchMedia("(prefers-color-scheme: dark)");
@@ -1043,6 +1081,7 @@ const hear = {
   drives({ drives }) { state.drives = drives; if (state.page === "storage" && !state.found && !state.scan) draw(); },
   scanning(s) {
     say();
+    state.opening = false;
     state.scan = { ...s, bytes: 0, files: 0 };
     // A drive that is remembered is done before anyone could read this page.
     const scan = state.scan;
@@ -1108,17 +1147,27 @@ const hear = {
   room({ bytes }) {
     if (state.roomLine) state.roomLine.textContent = bytes ? `Takes up ${size(bytes)}, on this PC only.` : "Nothing is remembered yet.";
   },
-  message({ text, busy }) { say(text); state.waits = busy && text; },
+  message({ text, busy }) {
+    say(text);
+    state.waits = busy && text;
+    // The scan it was opened for didn't begin after all.
+    if (state.opening) { state.opening = false; draw(); }
+  },
   admin({ on, text }) {
     state.admin = on;
     if (text) say(text);
-    if (state.page === "settings" || (state.page === "storage" && !state.found && !state.scan)) draw();
+    if (state.page === "settings" || (state.page === "storage" && !state.found && !state.scan)) redraw();
     // Asked for beside a scan that couldn't see everything.
     const again = state.again;
     state.again = null;
     if (on && again) ask("scan", { drive: again });
   },
-  failed() { state.scan = null; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
+  startup({ start, menu, problem }) {
+    state.startup = { start, menu };
+    if (problem) say(problem);
+    if (state.page === "settings") showStartup();
+  },
+  failed() { state.scan = null; state.opening = false; state.working = ""; find.reading = ""; say("Something went wrong, so that was stopped. Your files are fine. Try again."); draw(); },
   idle() {
     // It is done now, so there is nothing to wait for.
     if (state.waits && messageBox.textContent === state.waits) say();

@@ -423,6 +423,39 @@ pub fn somebody_there(pipe: &File) -> io::Result<bool> {
     }
 }
 
+/// Waits until somebody opens the pipe, however long that takes.
+pub fn wait_for_somebody(pipe: &File) -> io::Result<()> {
+    let handle = pipe.as_raw_handle() as HANDLE;
+    let kind = PIPE_READMODE_BYTE | PIPE_WAIT;
+    done(unsafe { SetNamedPipeHandleState(handle, &kind, null(), null()) })?;
+    if unsafe { ConnectNamedPipe(handle, null_mut()) } != 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) { Ok(()) } else { Err(e) }
+}
+
+/// Lets the other one finish reading, and is ready for the next.
+pub fn say_goodbye(pipe: &File) {
+    let handle = pipe.as_raw_handle() as HANDLE;
+    unsafe {
+        FlushFileBuffers(handle);
+        DisconnectNamedPipe(handle);
+    }
+}
+
+/// Writes a file all or not at all: the old one stays until the new one is
+/// whole.
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(path.parent().unwrap_or(path))?;
+    let new = path.with_extension("new");
+    let written = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
+}
+
 /// The rules for a folder with a program in it that is about to be started
 /// as an administrator: whoever made it can only read it or delete it.
 pub const BEING_FILLED: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";

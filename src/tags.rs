@@ -7,7 +7,6 @@ use crate::delete::within;
 use crate::guard;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -43,19 +42,14 @@ impl Tags {
         tags
     }
 
-    /// Loads them, changes them and keeps the result. Read again each time,
-    /// because Stowaway can be open twice.
+    /// Loads them, changes them and keeps the result.
     pub fn change(folder: &Path, how: impl FnOnce(&mut Tags)) -> io::Result<Tags> {
         guard::as_user(|| {
             let was = Tags::load(folder);
             let mut tags = was.clone();
             how(&mut tags);
             if tags != was {
-                fs::create_dir_all(folder)?;
-                // The old ones stay until the new ones are all there.
-                let fresh = folder.join("tags.new");
-                fs::write(&fresh, serde_json::to_vec(&tags)?)?;
-                fs::rename(&fresh, folder.join(FILE))?;
+                guard::write(&folder.join(FILE), &serde_json::to_vec(&tags)?)?;
             }
             Ok(tags)
         })?
@@ -114,6 +108,7 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn tags_are_kept_and_go_along() {

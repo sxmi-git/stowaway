@@ -32,7 +32,7 @@ function tagsFor(...paths) {
   return holder;
 }
 function fillTags(holder, fresh) {
-  const [first, ...others] = holder.paths.map(tagsOf);
+  const [first = [], ...others] = holder.paths.map(tagsOf);
   const words = first.filter((tag) => others.every((words) => words.includes(tag)));
   if (words.join("\n") === holder.words) return;
   const had = new Set((holder.words ?? "").split("\n"));
@@ -137,7 +137,8 @@ function fillTagger() {
 Object.assign(hear, {
   tags(told) {
     tags = new Map(Object.entries(told.tags));
-    for (const holder of document.querySelectorAll(".tags")) fillTags(holder, true);
+    // A copy that is fading away has no paths of its own.
+    for (const holder of document.querySelectorAll(".tags")) if (holder.paths) fillTags(holder, true);
     state.tree?.map.draw();
     fillTagger();
     if (state.page === "search" && page) drawTagChips();

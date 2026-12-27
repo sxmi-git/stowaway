@@ -16,10 +16,14 @@ use std::io::{Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Storage::FileSystem::*;
+
+/// Held by whoever is using the folder for updates.
+pub static FOLDER: Mutex<()> = Mutex::new(());
 
 const NEWEST: &str = "https://api.github.com/repos/sxmi-git/stowaway/releases/latest";
 const FILES: &str = "https://github.com/sxmi-git/stowaway/releases/download/";
@@ -272,7 +276,7 @@ impl Asked {
 
     pub fn save(file: &Path, version: Version) {
         let asked = Asked { time: crate::query::now(), version };
-        let _ = fs::write(file, serde_json::to_string(&asked).unwrap_or_default());
+        let _ = guard::write(file, &serde_json::to_vec(&asked).unwrap_or_default());
     }
 
     pub fn long_ago(&self) -> bool {

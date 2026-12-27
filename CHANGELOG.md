@@ -1,5 +1,21 @@
 # Changes
 
+## 0.4.0
+
+- Stowaway can start with Windows, if you want: as an icon beside the clock that opens
+  it when you press it, or with its window. The icon can tell you when a drive is
+  almost full.
+- Folders and drives can have "Look inside with Stowaway" in their right-click menu.
+- It can scan a drive as soon as it opens.
+- All of this is off until you turn it on in Settings, and goes when you uninstall.
+- The window opens where you left it, at the same size.
+- Opening Stowaway while it is open brings its window to the front. Before, there
+  were two, which overwrote each other's settings.
+- Fixed: after adding a tag while a list was changing, tags in other places could stay
+  as they were.
+- Fixed: Settings jumped back to the top when scanning as administrator was turned on.
+- Uninstalling closes Stowaway first, so that nothing stays behind.
+
 ## 0.3.3
 
 - Scanning as administrator works again. Stowaway no longer has to restart for it:

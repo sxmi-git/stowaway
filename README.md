@@ -155,6 +155,18 @@ how you sign in.
 With a copy of the source, `git pull` gets the newest and [Building](#building)
 says how to make the setup yourself.
 
+## Opening it
+
+Settings has a few ways to have it at hand. None of them is on until you say so.
+
+- **When Windows starts**, Stowaway can wait beside the clock or open its window.
+  Beside the clock it is only an icon that uses about 2 MB of memory and never scans.
+  Point at it to see how much room each drive has. It can say when one is almost full,
+  which is less than a tenth or 20 GB, whichever is less.
+- **In File Explorer**, right-click a folder or drive and choose *Look inside with
+  Stowaway*. Windows 11 keeps this under *Show more options*.
+- **When Stowaway opens**, it can scan a drive right away.
+
 ## What to know
 
 - A file with several names counts once.
@@ -164,7 +176,8 @@ says how to make the setup yourself.
   Stowaway uses the internet for.
 - To show what grew, it also remembers the names and sizes of folders over 10 MB
   from up to 12 scans per drive. That, the drives, your tags and the settings are in
-  `%LOCALAPPDATA%\Stowaway` and go when you uninstall.
+  `%LOCALAPPDATA%\Stowaway` and go when you uninstall. So does what the settings above
+  put in your part of the registry.
 - Unless you scan as administrator, other accounts and a few Windows folders can't
   be measured. It says how much that is.
 - Looking for duplicates reads the files that could be the same. Online-only
@@ -216,11 +229,11 @@ The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```
 
 Installed copies find an update once it is a release on GitHub with a tag such as
-`v0.3.2` and the setup attached. For those that update with Git while the project is
+`v0.4.0` and the setup attached. For those that update with Git while the project is
 private, this puts a setup where they look:
 
 ```
-.\setup\publish.ps1 -Setup "target\setup\Stowaway Setup 0.3.2.exe"
+.\setup\publish.ps1 -Setup "target\setup\Stowaway Setup 0.4.0.exe"
 ```
 
 The build script refuses a program that has the
