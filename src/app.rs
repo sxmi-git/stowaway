@@ -613,7 +613,7 @@ impl App {
                 self.version.fetch_add(1, SeqCst);
             }
             Ok(_) => {}
-            Err(e) => self.tell("message", json!({ "text": format!("The tag couldn't be saved. {e}") })),
+            Err(e) => self.tell("message", json!({ "text": format!("Your tags were left as they are, because something went wrong with the file they are in. {e}") })),
         }
         tags.clone()
     }

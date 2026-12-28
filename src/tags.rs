@@ -30,7 +30,8 @@ pub fn clean(text: &str) -> Option<String> {
 }
 
 impl Tags {
-    pub fn load(folder: &Path) -> Tags {
+    #[cfg(test)]
+    fn load(folder: &Path) -> Tags {
         Tags::read(folder).unwrap_or_default()
     }
 

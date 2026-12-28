@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 1.0.0
 
 - Tag something as a game and it looks like the other games: the same colour and picture,
   in the list, the stack and when it is open. The other tags that say what something is

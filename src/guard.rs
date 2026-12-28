@@ -508,6 +508,16 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub const BEING_FILLED: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
 pub const FINISHED: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGXSD;;;OW)";
 
+/// For tests: whether something becomes true within a few seconds. Programs
+/// take a moment to start and to end.
+#[cfg(test)]
+pub fn soon(is: impl Fn() -> bool) -> bool {
+    (0..250).any(|_| is() || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        false
+    })
+}
+
 /// For tests: runs a small Windows tool without a black window flashing up.
 #[cfg(test)]
 pub fn silently(program: &str) -> std::process::Command {
@@ -619,16 +629,14 @@ mod tests {
     fn notices_who_else_has_it_open() {
         let dir = yard("open");
         let folder = open_folder(&dir).unwrap();
-        assert!(!others_have(&folder));
+        // The virus scanner may be having a look at it.
+        assert!(soon(|| !others_have(&folder)));
         // A program holds on to the folder it was started in.
         let mut other = silently("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).current_dir(&dir).spawn().unwrap();
-        assert!(others_have(&folder));
+        let noticed = soon(|| others_have(&folder));
         other.kill().unwrap();
         other.wait().unwrap();
-        assert!((0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            !others_have(&folder)
-        }));
+        assert!(noticed && soon(|| !others_have(&folder)));
         drop(folder);
         fs::remove_dir_all(&dir).unwrap();
     }

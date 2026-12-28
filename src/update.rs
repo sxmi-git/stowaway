@@ -568,6 +568,7 @@ mod tests {
             let mut other = held_by_another.then(|| {
                 guard::silently("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).current_dir(&folder).spawn().unwrap()
             });
+            assert!(!held_by_another || guard::soon(|| guard::others_have(&place)));
             let held = shut(&folder, place, file, Duration::from_secs(if held_by_another { 1 } else { 30 }));
             assert_eq!(held.is_err(), held_by_another);
             if let Some(other) = &mut other {
