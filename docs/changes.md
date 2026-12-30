@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 1.1.0
 
 - The back button of the mouse goes one step back: it closes what is open, leaves the
   page, zooms the map out, and ends at the drives. So do Alt and Left on the keyboard.
