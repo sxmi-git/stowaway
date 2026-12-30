@@ -153,6 +153,8 @@ Settings has a few ways to have it at hand. None of them is on until you say so.
 
 ## What to know
 
+- The back button of your mouse goes one step back, up to choosing a drive. Alt and
+  Left do the same, and so does pressing Storage while it is open for the last step.
 - A file with several names counts once.
 - It is a single program of less than 5 MB that draws its own window. There is no
   browser in it.

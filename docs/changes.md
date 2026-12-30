@@ -1,5 +1,11 @@
 # Changes
 
+## Next version
+
+- The back button of the mouse goes one step back: it closes what is open, leaves the
+  page, zooms the map out, and ends at the drives. So do Alt and Left on the keyboard.
+- Press Storage while it is open to go back to the drives.
+
 ## 1.0.0
 
 - Tag something as a game and it looks like the other games: the same colour and picture,

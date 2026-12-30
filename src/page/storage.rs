@@ -170,12 +170,19 @@ impl Page {
         can
     }
 
-    fn scan_else(&mut self) {
-        (self.found, self.tree) = (None, None);
-        self.say("");
-        self.ask(Ask::Drives);
-        self.at = At::Storage;
-        self.arrive(0.0);
+    /// Back to choosing a drive. A scan that is still going on is stopped.
+    pub(super) fn to_drives(&mut self) {
+        if self.scan.is_some() {
+            self.ask(Ask::Stop);
+        } else if self.found.is_some() {
+            (self.found, self.tree, self.tagger) = (None, None, None);
+            self.pop_done();
+            self.say("");
+            self.ask(Ask::Drives);
+            self.at = At::Storage;
+            self.ui.blur();
+            self.arrive(0.0);
+        }
     }
 
     // ---- Choosing what to scan ------------------------------------------------
@@ -288,7 +295,7 @@ impl Page {
         let c = self.ui.c;
         let (title, place) = heading(f);
         let again = self.button("again", Look::Plain, Some(icons::AGAIN), "Scan again").tip("Or press F5").press(|page| _ = page.scan_again());
-        let other = self.button("else", Look::Plain, Some(icons::DRIVE), "Scan something else").press(Page::scan_else);
+        let other = self.button("else", Look::Plain, Some(icons::DRIVE), "Scan something else").tip("Or press the back button of your mouse").press(Page::to_drives);
         let words = col((
             path(title, H1, c.ink),
             place.map(|place| path(place, BODY, c.soft).above(3.0).selectable()),

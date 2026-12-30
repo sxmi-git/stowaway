@@ -356,7 +356,7 @@ impl Page {
         if self.ui.calm { gone(self) } else { self.ui.later(time, gone) }
     }
 
-    fn pop_done(&mut self) {
+    pub(super) fn pop_done(&mut self) {
         (self.pop, self.cut.open) = (None, None);
         for part in ["pop", "pop figure", "pop shade"] {
             self.ui.settle(id(part));
@@ -371,8 +371,8 @@ impl Page {
         let Some(pop) = self.pop.as_ref().filter(|pop| !pop.going) else { return false };
         let deep = pop.trail.len();
         match key {
-            Key::Escape if deep == 0 => self.pop_back(),
-            Key::Escape | Key::Backspace if deep > 0 => self.pop_to(deep - 1),
+            Key::Escape => self.pop_out(),
+            Key::Backspace if deep > 0 => self.pop_out(),
             Key::Up | Key::Down if !mods.ctrl && !mods.alt && !pop.lines.is_empty() => {
                 let lines = pop.lines.clone();
                 let at = lines.iter().position(|l| self.ui.focused().is_some_and(|f| f == line_id(l) || self.ui.within(f, line_id(l))));
@@ -407,6 +407,20 @@ impl Page {
             self.turn_pop(kids);
         } else {
             self.ask(Ask::Kids { node: line.node.clone() });
+        }
+    }
+
+    /// Whether it is on its way out already.
+    pub(super) fn pop_leaves(&self) -> bool {
+        self.pop.as_ref().is_some_and(|pop| pop.going)
+    }
+
+    /// Out of one folder, or closed if it shows the thing itself.
+    pub(super) fn pop_out(&mut self) {
+        match self.pop.as_ref().map(|pop| pop.trail.len()) {
+            None => {}
+            Some(0) => self.pop_back(),
+            Some(deep) => self.pop_to(deep - 1),
         }
     }
 

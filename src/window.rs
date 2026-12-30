@@ -21,7 +21,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FA
 use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{
-    GC_PAN, GC_PAN_WITH_GUTTER, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY,
+    APPCOMMAND_BROWSER_BACKWARD, GC_PAN, GC_PAN_WITH_GUTTER, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY,
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -552,6 +552,12 @@ impl View {
             // Something else took the pointer in the middle of a press.
             WM_CAPTURECHANGED => self.page.let_go(),
             WM_RBUTTONUP => self.page.pointer_menu(self.at(halves(l))),
+            // Windows makes this out of the back button of a mouse, and out of the
+            // same key on a keyboard.
+            WM_APPCOMMAND if (l >> 16) as u32 & 0xFFF == APPCOMMAND_BROWSER_BACKWARD => {
+                self.page.back();
+                return Some(1);
+            }
             WM_MOUSEWHEEL => {
                 let mut lines = 3;
                 unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &raw mut lines as _, 0) };
@@ -844,12 +850,19 @@ mod tests {
             send(WM_LBUTTONUP, 0, place(at));
         };
 
-        press(turn(16.0).0.expect("no drive to press"));
-        for _ in 0..90 {
-            turn(40.0);
-        }
-        let scanned = with(|view| view.page.ui.find_text("Scan again").is_some());
-        assert_eq!(scanned, Some(true), "the press didn't arrive");
+        let scanned = || with(|view| view.page.ui.find_text("Scan again").is_some());
+        let mut scan = || {
+            press(turn(16.0).0.expect("no drive to press"));
+            for _ in 0..90 {
+                turn(40.0);
+            }
+        };
+        scan();
+        assert_eq!(scanned(), Some(true), "the press didn't arrive");
+        // What a mouse sends. The rest is up to Windows.
+        send(WM_XBUTTONUP, (XBUTTON1 as usize) << 16, place((600.0, 400.0)));
+        scan();
+        assert_eq!(scanned(), Some(true), "it didn't go back to the drives");
         press(turn(16.0).1.unwrap());
         for _ in 0..20 {
             turn(40.0);
@@ -878,6 +891,7 @@ mod tests {
                 }
                 17 | 18 => send(WM_CHAR, [b'a' as usize, b'.' as usize, 32, 0xE9, 0xD83D, 0xDDD1, 13, 0x4E2D][any(8)], 0),
                 19 => send([WM_KILLFOCUS, WM_SETFOCUS][any(2)], 0, 0),
+                22 => send(WM_XBUTTONUP, (XBUTTON1 as usize) << 16, at),
                 20 => send([WM_MOUSELEAVE, WM_CAPTURECHANGED, WM_SETTINGCHANGE, WM_PAINT][any(4)], 0, 0),
                 21 if i % 5 == 0 => unsafe {
                     SetWindowPos(window, null_mut(), 0, 0, 840 + any(900) as i32, 600 + any(600) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);

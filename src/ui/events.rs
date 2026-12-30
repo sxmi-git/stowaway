@@ -318,9 +318,12 @@ impl Page {
     /// Says whether the key meant anything.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
         self.mods = mods;
-        self.ui.stale = true;
-        self.ui.still = f64::MAX;
-        self.ui.tip = None;
+        self.ui.hush();
+        // As in a browser and in File Explorer.
+        if key == Key::Left && mods.alt && !mods.ctrl && !mods.shift {
+            self.back();
+            return true;
+        }
         // From what has the keyboard outwards, whoever wants it first.
         let from = self.ui.focus.unwrap_or(reach(&self.ui.tree).id);
         let mut path = vec![];

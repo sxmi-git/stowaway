@@ -636,6 +636,23 @@ mod tests {
         assert_eq!(get(&format!("https://{project}/download/nothing"), 9, &never, &mut |_| Ok(())), Ok(404));
         assert!(get("http://example.com/", 1 << 20, &never, &mut |_| Ok(())).is_err());
         assert!(get("https://stowaway.invalid/", 1 << 20, &never, &mut |_| Ok(())).is_err());
-        println!("ours: {:?}", newest(false));
+    }
+
+    /// The same as pressing Update, up to where the setup would start:
+    /// cargo test our_own_setup -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn our_own_setup_arrives_whole() {
+        let release = newest(false).unwrap();
+        println!("{} from {:?}", written(release.version), release.from);
+        let folder = std::env::temp_dir().join("stowaway-own-update-test");
+        let p = Progress::default();
+        let setup = download(&release, &folder, &p).unwrap();
+        assert_eq!(p.bytes.load(Relaxed), release.size);
+        nobody_gets_in(&folder);
+        println!("{} bytes arrived, and they are the right ones", release.size);
+        drop(setup);
+        tidy(&folder);
+        assert!(!folder.exists());
     }
 }

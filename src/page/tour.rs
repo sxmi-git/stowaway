@@ -147,6 +147,77 @@ fn a_notification_installs_the_newer_version() {
     assert_eq!(asked, 1);
 }
 
+#[test]
+fn going_back_leads_to_the_drives() {
+    const DRIVES: &str = "What do you want to look through?";
+    let mut s = scanned();
+    let back = |s: &mut Stage| {
+        s.page.back();
+        s.run(700.0);
+    };
+    // From another page, and with something open on top of each other.
+    go(&mut s, "Settings");
+    back(&mut s);
+    assert!(s.page.at == At::Storage && s.says("Xbox games"));
+    s.press("NVIDIA shader cache");
+    s.run(900.0);
+    s.press("Delete");
+    s.run(900.0);
+    back(&mut s);
+    assert!(s.page.asking.is_none() && s.page.pop.is_some());
+    back(&mut s);
+    assert!(s.page.pop.is_none() && s.says("Xbox games"));
+    back(&mut s);
+    assert!(s.says(DRIVES) && !s.says("Xbox games"));
+    // There is nothing before that.
+    back(&mut s);
+    assert!(s.says(DRIVES));
+    // Twice without waiting for what closes. Then a stack opens as always.
+    s.press("Windows (C:)");
+    s.run(2500.0);
+    s.press("Xbox games");
+    s.run(900.0);
+    s.page.back();
+    s.run(30.0);
+    back(&mut s);
+    assert!(s.says(DRIVES) && s.page.pop.is_none());
+    s.press("Windows (C:)");
+    s.run(2500.0);
+    s.press("Xbox games");
+    s.run(900.0);
+    assert!(s.page.pop.is_some() && s.says("Forza Horizon 5"));
+    s.key(Key::Escape);
+    s.run(700.0);
+
+    // Storage shows what was found, and pressed once more the drives.
+    go(&mut s, "Search");
+    go(&mut s, "Storage");
+    assert!(s.says("Xbox games"));
+    go(&mut s, "Storage");
+    assert!(s.says(DRIVES));
+    // It stops a scan.
+    s.press("Windows (C:)");
+    s.run(600.0);
+    assert!(s.page.scan.is_some());
+    back(&mut s);
+    assert!(s.page.scan.is_none() && s.says(DRIVES), "{:?}", s.pc.borrow().asked);
+
+    // The keyboard does the same, and a map zooms out first.
+    s.page.settings.look = Look::Tree;
+    s.press("Windows (C:)");
+    s.run(2500.0);
+    s.page.zoom_in(vec![0]);
+    s.run(700.0);
+    assert!(s.says("Press Esc to zoom out"));
+    let alt = Mods { alt: true, ..Mods::default() };
+    assert!(s.page.key(Key::Left, alt));
+    s.run(700.0);
+    assert!(s.says("Scan again") && !s.page.zoom_out());
+    assert!(s.page.key(Key::Left, alt));
+    s.run(700.0);
+    assert!(s.says(DRIVES));
+}
+
 /// Everything that has a name in the menu opens, in both colours and at the
 /// smallest size, and settles down.
 #[test]
@@ -240,6 +311,15 @@ fn pictures_of_the_rest() {
         s.press("Look for duplicates");
         s.run(2500.0);
         keep(&mut s, "duplicates");
+        s.page.back();
+        s.run(700.0);
+        let other = s.page.ui.find_text("Scan something else").unwrap().middle();
+        s.page.pointer_moves(Some(other));
+        s.run(1200.0);
+        keep(&mut s, "hint");
+        s.page.back();
+        s.run(900.0);
+        keep(&mut s, "drives");
     };
     let lists = |colour: Colour| {
         let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("box-{part}-{}.png", word(colour))));

@@ -111,7 +111,7 @@ impl Page {
     }
 
     /// Leaves everything as it is.
-    fn dismiss(&mut self) {
+    pub(super) fn dismiss(&mut self) {
         match self.asking.as_ref().map(|asking| asking.step) {
             None | Some(Step::Running { .. }) => return,
             Some(Step::Measuring) => self.ask(Ask::Stop),

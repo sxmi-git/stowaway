@@ -417,7 +417,7 @@ impl Page {
 
     // ---- Zooming the map --------------------------------------------------------
 
-    fn zoom_in(&mut self, node: Node) {
+    pub(super) fn zoom_in(&mut self, node: Node) {
         let Some(tree) = &mut self.tree else { return };
         let root = tree.map.borrow().root().to_vec();
         if node != root {

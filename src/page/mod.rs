@@ -391,6 +391,23 @@ impl Page {
         }
     }
 
+    /// One step back: closes what is open, or leaves the page, or lets go of the
+    /// drive.
+    pub fn back(&mut self) {
+        self.ui.hush();
+        if self.tagger.is_some() {
+            self.close_tagger();
+        } else if self.asking.is_some() {
+            self.dismiss();
+        } else if self.pop.is_some() && !self.pop_leaves() {
+            self.pop_out();
+        } else if self.at != At::Storage {
+            self.go(At::Storage);
+        } else if !self.zoom_out() {
+            self.to_drives();
+        }
+    }
+
     /// Keys that mean something on the whole page. Says whether this one did.
     pub fn hotkey(&mut self, key: Key, mods: Mods) -> bool {
         match key {
@@ -455,7 +472,10 @@ impl Page {
                     .gap(5.0)
                     .pads(11.0, 2.0, 9.0, 2.0)
                     .radius(8.0)
-                    .press(move |page| page.go(at)),
+                    .press(move |page| {
+                        // Pressed once more, it goes back to where it starts.
+                        if at == At::Storage && page.at == at { page.to_drives() } else { page.go(at) }
+                    }),
             );
         }
         col(all).w(ASIDE).gap(6.0).pads(18.0, 11.0, 18.0, 10.0).back(c.panel)

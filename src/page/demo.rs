@@ -435,6 +435,11 @@ impl Pc {
                 self.tell_in(800.0, "found", found);
                 self.tell_in(850.0, "ready", json!({}));
             }
+            // Only a scan can be stopped here.
+            Ask::Stop if self.due.iter().any(|(_, told)| told["tell"] == "ready") => {
+                self.due.retain(|(_, told)| !["progress", "found", "ready"].iter().any(|what| told["tell"] == *what));
+                self.tell("stopped", json!({}));
+            }
             Ask::Kids { node } => self.tell("kids", json!({ "node": node, "kids": self.kids(&node) })),
             Ask::Inside { item } => {
                 let nodes: Vec<_> = self.items[item].paths.iter().map(|p| (p.clone(), self.node_of(p))).collect();

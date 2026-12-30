@@ -426,6 +426,12 @@ impl Ui {
         self.focus(of);
     }
 
+    /// No tip until the pointer moves again.
+    pub fn hush(&mut self) {
+        (self.tip, self.still) = (None, f64::MAX);
+        self.stale = true;
+    }
+
     pub fn blur(&mut self) {
         self.focus = None;
         self.stale = true;
