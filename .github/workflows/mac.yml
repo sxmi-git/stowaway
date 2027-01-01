@@ -1,5 +1,6 @@
-# Tests Stowaway on both kinds of Mac. When a release is published it also
-# builds the disk image for Macs and adds it to the release.
+# Tests Stowaway on an Intel Mac, and on Apple silicon as well when it is started
+# by hand: GitHub often has none of those free, and then the whole run fails. When
+# a release is published it also builds the disk image and adds it to the release.
 name: Mac
 run-name: Mac ${{ github.ref_name }}
 on:
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15", "macos-15-intel"]' || '["macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
