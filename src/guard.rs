@@ -8,9 +8,10 @@
 //! they can, and everything in the person's own folders is done with no more
 //! than that person's ordinary rights.
 
+pub use crate::files::{read, write};
 use crate::scan::wide;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -58,16 +59,6 @@ pub fn known(folder: &windows_sys::core::GUID) -> Option<String> {
 unsafe fn read_text(text: *const u16) -> String {
     let length = (0..).take_while(|i| unsafe { *text.add(*i) } != 0).count();
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
-}
-
-/// Reads one of the program's own files, unless it is larger than it could
-/// ever have been made.
-pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let length = file.metadata()?.len();
-    let mut bytes = Vec::with_capacity(length.min(most) as usize);
-    file.take(most + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 <= most { Ok(bytes) } else { Err(io::ErrorKind::FileTooLarge.into()) }
 }
 
 // ---- Opening the real thing --------------------------------------------------
@@ -491,18 +482,6 @@ pub fn say_goodbye(pipe: &File) {
     }
 }
 
-/// Writes a file all or not at all: the old one stays until the new one is
-/// whole.
-pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(path.parent().unwrap_or(path))?;
-    let new = path.with_extension("new");
-    let written = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
-}
-
 /// The rules for a folder with a program in it that is about to be started
 /// as an administrator: whoever made it can only read it or delete it.
 pub const BEING_FILLED: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
@@ -526,6 +505,11 @@ pub fn silently(program: &str) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.creation_flags(NO_WINDOW);
     command
+}
+
+/// Only the part that reads drives does here.
+pub fn sees_all() -> bool {
+    false
 }
 
 #[cfg(test)]

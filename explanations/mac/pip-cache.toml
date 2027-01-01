@@ -1,0 +1,7 @@
+name = "Python package cache"
+verdict = "safe"
+paths = ["{caches}/pip"]
+what = "Python packages pip has downloaded, kept for next time. The installed ones are separate."
+if_deleted = "They download again when you next install them."
+how = "In Terminal run: pip cache purge"
+icon = "code"

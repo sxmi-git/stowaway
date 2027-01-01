@@ -7,6 +7,7 @@
 use crate::scan::{drive, wide};
 use serde::{Deserialize, Serialize};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::{fs, io};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND};
 use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
@@ -36,6 +37,13 @@ pub struct Status {
     /// The limit Stowaway would set, in GB. 0 when there is nothing to gain.
     pub page_limit: u64,
     pub memory: u64,
+}
+
+impl Status {
+    /// Why it isn't known what is in the bin.
+    pub fn closed_bin(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -398,6 +406,29 @@ pub fn give_back() {
         HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, &raw const how as _, size_of_val(&how));
         HeapCompact(GetProcessHeap(), 0);
     }
+}
+
+/// Shows something in its folder.
+pub fn show(path: &str) {
+    // Windows doesn't allow quotes in names, so this can't be broken out of.
+    if path.contains('"') {
+        return;
+    }
+    let explorer = format!("{}\\explorer.exe", windows_folder());
+    let _ = std::process::Command::new(explorer).raw_arg(format!("/select,\"{path}\"")).spawn();
+}
+
+/// The day, month and year of a time, by the clock of this PC.
+pub fn day_of(time: u64) -> Option<(u32, u32, u32)> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // Windows counts tenths of microseconds since 1601.
+    let ticks = time.saturating_add(11_644_473_600).saturating_mul(10_000_000);
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut there: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut here = there;
+    let known = unsafe { FileTimeToSystemTime(&file, &mut there) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &there, &mut here) != 0 };
+    known.then_some((here.wDay as u32, here.wMonth as u32, here.wYear as u32))
 }
 
 #[cfg(test)]

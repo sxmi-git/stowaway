@@ -2,6 +2,7 @@
 
 use super::bits::*;
 use super::{At, Page, icons};
+use crate::scan::called;
 use crate::app::Ask;
 use crate::ui::el::{El, Place, Track, blank, col, id, row, space, text};
 use crate::ui::motion::{LONG, Play, Pose};
@@ -39,16 +40,16 @@ impl Page {
                 page.ask(Ask::Drives);
                 page.go(At::Storage);
             });
-            let first = col((text("Scan a whole drive first", H2, c.ink), p("Folder sizes are remembered once a day, on this PC only.", c.soft)));
+            let first = col((text("Scan a whole drive first", H2, c.ink), p(here!("Folder sizes are remembered once a day, on this PC only.", "Folder sizes are remembered once a day, on this Mac only."), c.soft)));
             let note = "See which folders grew or shrank since the last time you scanned a drive.";
             return self.sheet((title, p(note, c.soft), wide(first, Some(choose), &c).above(18.0)));
         };
-        if f.all {
+        if f.all && cfg!(windows) {
             let note = "What a scan as administrator finds isn't remembered, because other programs could read it. So there is nothing to compare it with.";
             return self.sheet((title, p(note, c.soft)));
         }
         let Some(since) = f.since else {
-            let note = format!("This is the first scan of {} that Stowaway remembers. Scan it again another day to see what has grown.", f.base);
+            let note = format!("This is the first scan of {} that Stowaway remembers. Scan it again another day to see what has grown.", called(&f.base));
             return self.sheet((title, p(note, c.soft)));
         };
         let (now, was) = f.changes.iter().fold((0, 0), |(now, was), change| (now + change.now, was + change.was));
@@ -57,7 +58,7 @@ impl Page {
             _ if now >= was => format!("Together these take up {} more.", size(now - was)),
             _ => format!("Together these take up {} less.", size(was - now)),
         };
-        let line = format!("On {}, compared with {}. {sum}", f.base, ago(since));
+        let line = format!("On {}, compared with {}. {sum}", called(&f.base), ago(since));
         let most = f.changes.iter().map(|change| change.now.abs_diff(change.was)).max().unwrap_or(0).max(1);
         let mut rows = vec![];
         for (i, change) in f.changes.iter().enumerate() {
@@ -82,7 +83,7 @@ impl Page {
                 bar.spans(2),
             );
             let row = col(cells).grid([Track::Px(96.0), Track::Share(1.0), Track::Fit]).gaps(2.0, 16.0).pads(9.0, 12.0, 9.0, 12.0).radius(8.0).back(c.raised.a(over)).id(of).ring(-2.0);
-            rows.push(if there { row.tip("Show in File Explorer").press(move |page| page.ask(Ask::OpenChange { change: i })) } else { row });
+            rows.push(if there { row.tip(here!("Show in File Explorer", "Show in Finder")).press(move |page| page.ask(Ask::OpenChange { change: i })) } else { row });
         }
         let list = (!rows.is_empty()).then(|| panel(rows, &c).pad(6.0).above(16.0));
         self.sheet((title, p(line, c.soft), list))

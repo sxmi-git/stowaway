@@ -1,0 +1,7 @@
+name = "JetBrains caches"
+verdict = "safe"
+paths = ["{caches}/JetBrains"]
+what = "Lists and other files that make IntelliJ, PyCharm and others quick."
+if_deleted = "They are made again when you next open a project, which takes a while. Your settings are kept elsewhere."
+how = "Close those apps first."
+icon = "code"

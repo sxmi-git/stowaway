@@ -1,0 +1,7 @@
+name = "Homebrew's downloads"
+verdict = "safe"
+paths = ["{caches}/Homebrew"]
+what = "What Homebrew downloaded to install things. It is not needed after that."
+if_deleted = "It downloads again if you install the same thing another time."
+how = "In Terminal run: brew cleanup --prune=all"
+icon = "code"

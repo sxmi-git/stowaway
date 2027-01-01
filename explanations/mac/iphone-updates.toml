@@ -1,0 +1,9 @@
+name = "Downloaded iPhone updates"
+verdict = "safe"
+paths = [
+    "{library}/iTunes/iPhone Software Updates",
+    "{library}/iTunes/iPad Software Updates",
+]
+what = "Updates that Finder downloaded to put on an iPhone or iPad."
+if_deleted = "They download again if you ever need them."
+icon = "phone"

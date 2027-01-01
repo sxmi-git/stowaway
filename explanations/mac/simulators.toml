@@ -1,0 +1,7 @@
+name = "iPhone simulators"
+verdict = "yours"
+paths = ["{library}/Developer/CoreSimulator/Devices"]
+what = "Pretend iPhones and iPads used for testing apps."
+if_deleted = "The devices and anything saved on them are gone."
+how = "In Terminal, \"xcrun simctl delete unavailable\" removes the ones that Xcode can't use any more."
+icon = "phone"

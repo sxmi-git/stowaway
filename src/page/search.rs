@@ -4,6 +4,7 @@ use super::bits::*;
 use super::tags::Tagged;
 use super::told::{Hit, Hits};
 use super::{At, Page, icons};
+use crate::scan::{SEP, called};
 use crate::app::{Ask, Thing};
 use crate::query::Order;
 use crate::ui::clipboard;
@@ -114,7 +115,7 @@ fn plain(text: &str) -> Vec<String> {
         });
         let (word, after) = rest.split_at(end.unwrap_or(rest.len()));
         rest = after;
-        let special = word.starts_with('!') || word.contains(['*', '?', '\\']);
+        let special = word.starts_with('!') || word.contains(['*', '?', SEP]);
         let clean = word.replace('"', "").to_lowercase();
         if !special && (word.starts_with('"') || !word.contains(':')) && !clean.is_empty() {
             words.push(clean);
@@ -271,7 +272,7 @@ impl Page {
             return "No drive has been read yet.".into();
         }
         let bytes = if r.bytes > 0 { format!(", {},", size(r.bytes)) } else { String::new() };
-        let mut line = format!("{}{bytes} on {}.", count(r.total as u64, "thing"), r.bases.join(" and "));
+        let mut line = format!("{}{bytes} on {}.", count(r.total as u64, "thing"), r.bases.iter().map(|base| called(base)).collect::<Vec<_>>().join(" and "));
         if r.total > r.hits.len() {
             line += &format!(" Showing the first {}.", r.hits.len());
         }
@@ -559,7 +560,7 @@ impl Page {
             some.push(self.button("delete hits", Look::Plain, Some(icons::BIN), words).tip("Or press Delete").press(Page::delete_hits));
             if !several {
                 some.push(self.button("open hit", Look::Plain, None, "Open").press(move |page| page.open_hit(i, false)));
-                some.push(self.button("show hit", Look::Plain, None, "Show in File Explorer").press(move |page| page.open_hit(i, true)));
+                some.push(self.button("show hit", Look::Plain, None, here!("Show in File Explorer", "Show in Finder")).press(move |page| page.open_hit(i, true)));
             }
             let words = match self.find.copied {
                 Some(true) => "Copied",
@@ -591,7 +592,7 @@ mod tests {
     fn finds_the_words_in_a_search() {
         assert_eq!(plain("beach 2024"), ["beach", "2024"]);
         assert_eq!(plain("\"Beach 2024\" cat|dog"), ["beach 2024", "cat", "dog"]);
-        assert!(plain("!no *.psd size:>1gb path:\"my docs\" a\\b ?x").is_empty());
+        assert!(plain("!no *.psd size:>1gb path:\"my docs\" ?x").is_empty() && plain(here!("a\\b", "a/b")).is_empty());
         assert_eq!(plain("\"a:b\" \""), ["a:b"]);
     }
 

@@ -1,9 +1,9 @@
 //! Remembers how big folders were, to show what has grown since.
 //!
-//! Kept on this PC only, in the program's own folder: the names and sizes of
+//! Kept on this computer only, in the program's own folder: the names and sizes of
 //! folders of 10 MB and up, once a day at most.
 
-use crate::scan::Node;
+use crate::scan::{Node, SEP, is_private};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -31,13 +31,16 @@ pub struct Change {
 
 fn note(node: &Node, path: &str, depth: usize, out: &mut BTreeMap<String, u64>) {
     out.insert(path.to_string(), node.size);
+    if is_private(path) {
+        return;
+    }
     for kid in &node.kids {
         // Largest first, so the rest are smaller still.
         if kid.size < SMALLEST {
             break;
         }
         if depth < DEEPEST {
-            note(kid, &format!("{path}\\{}", kid.name), depth + 1, out);
+            note(kid, &format!("{path}{SEP}{}", kid.name), depth + 1, out);
         }
     }
 }
@@ -60,6 +63,7 @@ fn files(folder: &Path, what: &str) -> Vec<(u64, std::path::PathBuf)> {
 }
 
 /// Deletes what was kept of one kind of scan.
+#[cfg(windows)]
 pub fn forget(folder: &Path, kind: &str) {
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
@@ -97,7 +101,7 @@ pub fn compare(folder: &Path, what: &str, base: &str, root: &Node, now: u64) -> 
 fn changes(base: &str, old: &BTreeMap<String, u64>, new: &BTreeMap<String, u64>) -> Vec<Change> {
     let mut inside: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for path in old.keys().chain(new.keys()) {
-        if let Some((around, _)) = path.rsplit_once('\\') {
+        if let Some((around, _)) = path.rsplit_once(SEP) {
             inside.entry(around).or_default().insert(path);
         }
     }
@@ -159,7 +163,8 @@ mod tests {
         let (time, found) = compare(&place, "C", "C:", &after, 1_000_100).unwrap();
         assert_eq!(time, 1_000_000);
         let short: Vec<_> = found.iter().map(|c| (c.path.as_str(), c.was >> 20, c.now >> 20)).collect();
-        assert_eq!(short, [(r"C:\Users\Old", 1300, 0), (r"C:\Users\Videos", 100, 400), (r"C:\Users\New", 0, 80)]);
+        let path = |name: &str| format!("C:{SEP}Users{SEP}{name}");
+        assert_eq!(short, [(path("Old").as_str(), 1300, 0), (path("Videos").as_str(), 100, 400), (path("New").as_str(), 0, 80)]);
         // Too soon to keep another, and other kinds of scan are apart.
         assert_eq!(files(&place, "C").len(), 1);
         assert!(compare(&place, "C admin", "C:", &after, 1_000_100).is_none());

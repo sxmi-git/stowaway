@@ -1,0 +1,12 @@
+name = "Homebrew"
+verdict = "keep"
+paths = [
+    "{drive}/opt/homebrew",
+    "{drive}/usr/local/Homebrew",
+    "{drive}/usr/local/Cellar",
+    "{drive}/usr/local/Caskroom",
+]
+what = "Programs and libraries installed with Homebrew."
+if_deleted = "They stop working, and Homebrew gets confused."
+how = "In Terminal, \"brew cleanup\" removes older versions and \"brew uninstall\" with a name removes one."
+icon = "code"

@@ -1,14 +1,16 @@
 //! The other look: every folder in a list, with a map of blocks underneath.
 
 use super::bits::*;
-use super::map::{Map, colour_of_type, type_of};
+use super::map::{About, Map, colour_of_type, type_of};
 use super::search::foot;
 use super::tags::Tagged;
 use super::told::{Away, Block, Found, How, Kids, Node};
 use super::{At, Page, icons};
 use crate::app::{Ask, Thing};
 use crate::ui::el::{Act, El, Id, Place, Poke, Track, What, blank, canvas, col, id, row, space, text};
+use crate::settings::{SPLIT, TYPES};
 use crate::ui::motion::{Curve, LONG, Play, Pose, SOON};
+use crate::ui::shape::Rect;
 use crate::ui::text::{Font, Wrap};
 use crate::ui::{BAR, Key, Mods, Pointer};
 use std::cell::RefCell;
@@ -17,6 +19,14 @@ use std::rc::Rc;
 
 /// How high a line is.
 const ROW: f32 = 29.0;
+
+/// What lies between the panes, to make them larger or smaller with.
+const BETWEEN: f32 = 14.0;
+/// How low the list and the map can be before they go away altogether.
+const LOW: (f32, f32) = (96.0, 124.0);
+/// The heading of the map, and what else of its pane isn't map.
+const MAP_HEAD: f32 = 34.0;
+const MAP_EDGE: f32 = 9.0;
 
 /// A line in the list.
 #[derive(Clone)]
@@ -55,7 +65,12 @@ struct Gone {
 }
 
 pub struct Tree {
-    map: Rc<RefCell<Map>>,
+    pub map: Rc<RefCell<Map>>,
+    /// Which folder the map was asked for last, and in how many pieces.
+    wants: Node,
+    pieces: u64,
+    /// How much the list had before the map got all of the page.
+    before: f32,
     lines: Vec<Line>,
     /// Where the map was before each zoom, and where this one comes from.
     back: Vec<Node>,
@@ -87,9 +102,12 @@ fn by_size(lines: Vec<Line>) -> Vec<Line> {
 
 impl Tree {
     fn new(f: &Found) -> Tree {
-        let root = Line { node: vec![], small: false, name: f.base.clone(), size: f.counted, files: f.files, file: false, can: true, open: false, share: 1.0 };
+        let root = Line { node: vec![], small: false, name: crate::scan::called(&f.base), size: f.counted, files: f.files, file: false, can: true, open: false, share: 1.0 };
         Tree {
             map: Rc::default(),
+            wants: vec![],
+            pieces: 0,
+            before: SPLIT,
             lines: vec![root],
             back: vec![],
             from: None,
@@ -117,8 +135,14 @@ impl Tree {
         known.or_else(|| self.map.borrow().name(node).map(String::from)).unwrap_or_else(|| "…".into())
     }
 
+    /// The same for people: a drive has a name that isn't a part of any path.
+    fn title(&self, node: &[usize]) -> String {
+        let name = self.name(node);
+        if node.is_empty() { crate::scan::called(&name) } else { name }
+    }
+
     fn path(&self, node: &[usize]) -> String {
-        (0..=node.len()).map(|n| self.name(&node[..n])).collect::<Vec<_>>().join("\\")
+        (0..=node.len()).map(|n| self.name(&node[..n])).collect::<Vec<_>>().join(std::path::MAIN_SEPARATOR_STR)
     }
 
     /// Where every line is now.
@@ -224,9 +248,19 @@ impl Page {
     /// The folders can be opened now.
     pub(super) fn start_tree(&mut self) {
         if self.ready && self.tree.as_ref().is_some_and(|tree| tree.map.borrow().is_empty() && !tree.lines[0].open) {
-            self.ask(Ask::Map { node: vec![] });
+            self.ask_map(vec![]);
             self.ask(Ask::Kids { node: vec![] });
         }
+    }
+
+    fn ask_map(&mut self, node: Node) {
+        let Some(tree) = &mut self.tree else { return };
+        // Before it was ever drawn, a guess has to do.
+        let guess = self.ui.size.0 * self.ui.size.1 / 18.0;
+        tree.pieces = tree.map.borrow().pieces().unwrap_or(guess as u64).max(4000);
+        tree.wants = node.clone();
+        let pieces = tree.pieces;
+        self.ask(Ask::Map { node, pieces });
     }
 
     pub(super) fn tree_kids(&mut self, node: Node, kids: Kids) {
@@ -242,7 +276,8 @@ impl Page {
     }
 
     pub(super) fn got_map(&mut self, node: Node, block: Block) {
-        let Some(tree) = &mut self.tree else { return };
+        // Something else can have been asked for since.
+        let Some(tree) = self.tree.as_mut().filter(|tree| tree.wants == node) else { return };
         // Kept only when it gets there, so a second press doesn't count twice.
         tree.back.extend(tree.from.take());
         // Once zoomed in, the names of the folders around are no longer in the
@@ -272,7 +307,7 @@ impl Page {
         tree.back.retain(|node| node.len() < root.len() && !cuts.iter().any(|cut| node.len() > cut.node.len() && node.starts_with(&cut.node)));
         tree.from = None;
         self.move_lines(&was, false);
-        self.ask(Ask::Map { node: root });
+        self.ask_map(root);
     }
 
     // ---- Opening, folding and choosing ----------------------------------------
@@ -422,7 +457,7 @@ impl Page {
         let root = tree.map.borrow().root().to_vec();
         if node != root {
             tree.from = Some(root);
-            self.ask(Ask::Map { node });
+            self.ask_map(node);
         }
     }
 
@@ -432,14 +467,70 @@ impl Page {
         let node = tree.map.borrow().root()[..deep].to_vec();
         tree.back.retain(|back| back.len() < deep);
         tree.from = None;
-        self.ask(Ask::Map { node });
+        self.ask_map(node);
     }
 
     /// Back to where the map was. Says whether there was anywhere to go.
     pub(super) fn zoom_out(&mut self) -> bool {
         let Some(node) = self.tree.as_mut().filter(|_| self.at == At::Storage).and_then(|tree| tree.back.pop()) else { return false };
-        self.ask(Ask::Map { node });
+        self.ask_map(node);
         true
+    }
+
+    // ---- How much room each pane has --------------------------------------------
+
+    /// Gives the list so much of the room, from its top to the divider.
+    fn pull_split(&mut self, r: Rect, high: f32) {
+        let room = r.h - BETWEEN;
+        let high = match high {
+            _ if high < LOW.0 * 0.6 => 0.0,
+            _ if room - high < LOW.1 * 0.6 => room,
+            _ => high.min(room - LOW.1).max(LOW.0),
+        };
+        self.settings.split = if high >= room { 1.0 } else { high / (room - MAP_EDGE).max(1.0) };
+        self.ui.stale();
+    }
+
+    fn move_split(&mut self, to: f32) {
+        self.settings.split = to.clamp(0.0, 1.0);
+        self.save();
+    }
+
+    /// The map gets all of the page, or gives back what it took.
+    fn map_only(&mut self) {
+        let split = self.settings.split;
+        let Some(tree) = &mut self.tree else { return };
+        if split > 0.0 {
+            tree.before = split;
+        }
+        let to = if split > 0.0 { 0.0 } else { tree.before };
+        self.move_split(to);
+    }
+
+    /// How much the list has right now, on its way to what it should have.
+    fn split_now(&mut self) -> f32 {
+        let goal = if self.settings.split.is_finite() { self.settings.split.clamp(0.0, 1.0) } else { SPLIT };
+        let time = if self.ui.pulled(id("divide")) { 0.0 } else { LONG };
+        let split = self.ui.ease(id("split"), goal, time, Curve::Travel);
+        let room = self.ui.rect(id("panes")).map(|r| r.h - BETWEEN - MAP_EDGE);
+        if let Some(tree) = &self.tree {
+            let mut map = tree.map.borrow_mut();
+            let wide = map.pieces().and(self.ui.rect(id("map"))).map(|r| r.w);
+            map.goal = wide.zip(room).filter(|_| split != goal && goal < 1.0).map(|(w, room)| (w, room * (1.0 - goal) - MAP_HEAD));
+        }
+        split
+    }
+
+    /// What can be dragged between two panes. `down` says that it is moved up
+    /// and down.
+    fn divider(&mut self, of: &'static str, down: bool) -> El {
+        let c = self.ui.c;
+        let of = id(of);
+        let over = if self.ui.pulled(of) { 1.0 } else { self.ui.over(of) };
+        let (w, h) = if down { (44.0, 4.0) } else { (4.0, 44.0) };
+        let pill = blank(w, h).radius(2.0).back(c.edge.mix(c.soft, 0.35 + 0.65 * over)).own(Place::Middle);
+        let el = col(pill).along(Place::Middle).id(of).radius(6.0).stops(true).ring(-2.0);
+        if down { el.h(BETWEEN) } else { el.w(BETWEEN) }.tip("Drag to resize, or double-click to put it back")
     }
 
     // ---- What it looks like -----------------------------------------------------
@@ -452,12 +543,43 @@ impl Page {
             self.mark_map();
         }
         let top = self.top(&f, None);
-        let lines = self.lines_pane();
-        let types = (self.ui.size.0 > 960.0).then(|| self.types_pane(&f).w(250.0));
-        let panes = row((lines, types)).gap(14.0).grow();
-        let land = self.map_pane();
-        let foot = self.tree_foot();
-        col((top, col((panes, land, foot)).gap(14.0).grow())).grow()
+        let split = self.split_now();
+        let panes = (split > 0.0).then(|| {
+            let lines = self.lines_pane();
+            let types = (self.ui.size.0 > 960.0).then(|| {
+                let most = (self.room() * 0.5).max(TYPES);
+                let wide = if self.settings.types.is_finite() { self.settings.types.clamp(190.0, most) } else { TYPES };
+                let between = self.divider("beside", false).pull(Pointer::Across, move |page, to, done| {
+                    let Some(r) = page.ui.rect(id("panes")) else { return };
+                    page.settings.types = (r.right() - to.0 - BETWEEN).clamp(190.0, most);
+                    if done { page.save() } else { page.ui.stale() }
+                });
+                (between.twice(|page| page.keep(|s| s.types = TYPES)), self.types_pane(&f).w(wide))
+            });
+            row((lines, types)).grows(split)
+        });
+        let divide = self.divider("divide", true).pull(Pointer::Down, |page, to, done| {
+            if let Some(r) = page.ui.rect(id("panes")) {
+                page.pull_split(r, to.1 - r.y);
+            }
+            if done {
+                page.save();
+            }
+        });
+        let divide = divide.twice(|page| page.move_split(SPLIT)).keys(|page, key, mods| {
+            let by = match key {
+                Key::Up => -0.05,
+                Key::Down => 0.05,
+                _ => return false,
+            };
+            if !mods.ctrl && !mods.alt {
+                page.move_split(page.settings.split + by);
+            }
+            true
+        });
+        let land = (split < 1.0).then(|| self.map_pane().grows(1.0 - split));
+        let foot = self.tree_foot().above(14.0);
+        col((top, col((panes, divide, land)).id(id("panes")).grow(), foot)).grow()
     }
 
     fn lines_pane(&mut self) -> El {
@@ -533,6 +655,10 @@ impl Page {
         let back = if on { c.panel.mix(c.press, 0.2) } else if self.ui.on(of) { c.raised } else { c.panel };
         let el = col(cells).grid(COLUMNS).gap(12.0).pads(0.0, 14.0, 0.0, 0.0).across(Place::Middle).back(back);
         let el = if on { el.put(blank(3.0, ROW).back(c.press).pin(Some(0.0), None, None, Some(0.0))) } else { el };
+        let el = {
+            let line = line.clone();
+            el.over(move |page, on| if on { page.explain_line(&line) } else { page.unexplain() })
+        };
         if line.small {
             return el;
         }
@@ -544,6 +670,15 @@ impl Page {
             page.choose_line(&node);
             page.open_tagger(tagged.clone(), at);
         })
+    }
+
+    fn explain_line(&mut self, line: &Line) {
+        let Some(tree) = &self.tree else { return };
+        let node = &line.node;
+        let up = if line.small { &node[..] } else { node.split_last().map_or(&[][..], |(_, up)| up) };
+        let around = (tree.title(up), tree.at(up).map_or(0, |i| tree.lines[i].size));
+        let about = About { node: node.clone(), path: tree.path(node), name: line.name.clone(), size: line.size, files: line.files, file: line.file, small: line.small, around };
+        self.explain_place(about, 450.0);
     }
 
     /// How the space is divided between types of files.
@@ -578,7 +713,8 @@ impl Page {
             let el = col((name, text(size(t.size), LINE, c.ink).right(), text(number(t.files), LINE, c.soft).right()));
             let el = el.grid(TYPES).gap(8.0).pads(0.0, 14.0, 0.0, 14.0).across(Place::Middle).back(back).id(line).ring(-2.0);
             let el = el.pin(Some(i as f32 * ROW), Some(0.0), None, Some(0.0)).h(ROW);
-            let words = format!("ext:{} path:\"{}\"", t.name, f.base);
+            let place = if f.base.is_empty() { String::new() } else { format!(" path:\"{}\"", f.base) };
+            let words = format!("ext:{}{place}", t.name);
             rows.push(if t.name.is_empty() { el } else { el.press(move |page| page.search_for(&words)) });
         }
         let edge = col(()).h(1.0).back(c.edge);
@@ -590,22 +726,34 @@ impl Page {
         let Some(tree) = &self.tree else { return col(()) };
         let map = tree.map.clone();
         let root = map.borrow().root().to_vec();
-        let steps: Vec<String> = (0..=root.len()).map(|n| tree.name(&root[..n])).collect();
+        let steps: Vec<String> = (0..=root.len()).map(|n| tree.title(&root[..n])).collect();
         let hint = if tree.back.is_empty() { "Double-click a folder to zoom in" } else { "Press Esc to zoom out" };
-        let hint = map.borrow().pointed().map_or(hint.to_string(), |spot| format!("{}, {}", spot.name, size(spot.size)));
+        // It has become so much larger that there is more to show.
+        let more = tree.wants == root && !map.borrow().is_empty() && map.borrow().pieces().is_some_and(|pieces| pieces > tree.pieces * 3 / 2);
         let crumbs = self.crumbs("map", steps, |page, n| page.zoom_to(n));
-        let head = row((crumbs, one(hint, SMALL, c.soft))).gap(18.0).h(34.0).pads(0.0, 6.0, 0.0, 6.0).across(Place::Middle).along(Place::Apart);
+        let all = self.settings.split <= 0.0;
+        let (sign, tip) = if all { (icons::REDUCE, "Bring the folder tree back") } else { (icons::EXPAND, "Give the map the whole page") };
+        let button = self.small("map only", sign, (28.0, 26.0, 16.0), c.soft, c.ink.a(0.08)).radius(6.0).tip(tip).press(Page::map_only);
+        let right = row((one(hint, SMALL, c.soft), button)).gap(10.0).across(Place::Middle).shrink();
+        let head = row((crumbs, right)).gap(18.0).h(MAP_HEAD).pads(0.0, 1.0, 0.0, 6.0).across(Place::Middle).along(Place::Apart);
+        if more {
+            self.ask_map(root);
+        }
         let of = id("map");
         let (poked, tagged) = (map.clone(), map.clone());
         let picture = canvas(map)
             .id(of)
             .poke(move |page, how, at| {
-                let spot = poked.borrow().at(at).filter(|_| how != Poke::Out).map(|spot| (spot.node.clone(), spot.file));
-                if poked.borrow_mut().point(spot.as_ref().map(|s| s.0.clone())) {
+                let spot = poked.borrow().at(at).filter(|_| how != Poke::Out);
+                if poked.borrow_mut().point(spot) {
                     page.ui.stale();
                 }
-                let Some((mut node, file)) = spot else { return };
+                let Some(spot) = spot else { return page.unexplain() };
                 page.ui.pointer = Pointer::Arrow;
+                if how == Poke::Over {
+                    return page.explain_spot(spot);
+                }
+                let Some(About { mut node, file, .. }) = poked.borrow().about(spot) else { return };
                 match how {
                     Poke::Press => page.show_line(node),
                     Poke::Twice => {
@@ -619,13 +767,13 @@ impl Page {
             })
             .menu(move |page, at| {
                 let Some(r) = page.ui.rect(of) else { return };
-                let spot = tagged.borrow().at((at.0 - r.x, at.1 - r.y)).map(|spot| (spot.name.clone(), spot.node.clone()));
-                let Some((name, node)) = spot.filter(|spot| !spot.1.is_empty()) else { return };
-                let Some(path) = page.tree.as_ref().map(|tree| tree.path(&node)) else { return };
+                let map = tagged.borrow();
+                let about = map.at((at.0 - r.x, at.1 - r.y)).and_then(|spot| map.about(spot));
+                let Some(About { name, path, node, .. }) = about.filter(|about| !about.node.is_empty()) else { return };
                 page.open_tagger(Tagged { name, paths: vec![path], what: Thing::Node(node) }, at);
             })
             .grow();
-        panel((head, col(picture.grow()).radius(6.0).clips().grow()), &c).pads(0.0, 7.0, 7.0, 7.0).grows(1.05)
+        panel((head, col(picture.grow()).radius(6.0).clips().grow()), &c).pads(0.0, 7.0, 7.0, 7.0)
     }
 
     fn tree_foot(&mut self) -> El {
@@ -633,7 +781,8 @@ impl Page {
         let chosen = self.tree.as_ref().and_then(|tree| {
             let node = tree.picked.as_ref()?;
             let line = &tree.lines[tree.at(node)?];
-            Some((tree.path(node), line.size, line.file, node.clone()))
+            let path = if node.is_empty() { tree.title(node) } else { tree.path(node) };
+            Some((path, line.size, line.file, node.clone()))
         });
         let Some((path, bytes, file, node)) = chosen else {
             return foot(one("Click a row or a block to select it. Right-click it to add a tag.", BODY, c.soft), vec![]);
@@ -644,9 +793,11 @@ impl Page {
         if !node.is_empty() {
             some.push(self.button("line delete", Look::Plain, Some(icons::BIN), "Delete").tip("Or press Delete").press(move |page| page.ask(Ask::DeleteNode { node: delete.clone() })));
         }
-        some.push(self.button("line show", Look::Plain, None, "Show in File Explorer").press(move |page| page.ask(Ask::OpenNode { node: show.clone() })));
+        some.push(self.button("line show", Look::Plain, None, here!("Show in File Explorer", "Show in Finder")).press(move |page| page.ask(Ask::OpenNode { node: show.clone() })));
         if !file && !node.is_empty() {
-            some.push(self.button("line shrink", Look::Plain, None, "Shrink in place").press(move |page| page.aim(Ask::CompressNode { node: shrink.clone() })));
+            if cfg!(windows) {
+                some.push(self.button("line shrink", Look::Plain, None, "Shrink in place").press(move |page| page.aim(Ask::CompressNode { node: shrink.clone() })));
+            }
             some.push(self.button("line move", Look::Plain, None, "Move to another drive").press(move |page| page.shift(Ask::MoveNode { node: shift.clone() })));
         }
         foot(line, some)
@@ -687,7 +838,7 @@ mod tests {
         let mut tree = tree();
         let names: Vec<_> = tree.lines.iter().map(|line| (line.name.as_str(), line.deep())).collect();
         assert_eq!(names, [("C:", 0), ("k3", 1), ("k0", 2), ("Smaller files", 2), ("k1", 1), ("Smaller files", 1)]);
-        assert_eq!(tree.path(&[3, 0]), r"C:\k3\k0");
+        assert_eq!(tree.path(&[3, 0]), here!(r"C:\k3\k0", "C:/k3/k0"));
         assert!(!tree.unfold(&vec![3], Kids::default()), "it is open already");
         assert_eq!(tree.fold(1).len(), 2);
         assert_eq!((tree.lines.len(), tree.at(&[1])), (4, Some(2)));

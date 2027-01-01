@@ -1,0 +1,10 @@
+name = "Moving wallpapers"
+verdict = "yours"
+paths = [
+    "{support}/com.apple.wallpaper/aerials",
+    "{drive}/Library/Application Support/com.apple.idleassetsd",
+]
+what = "Films of landscapes and cities that macOS shows as wallpaper or screen saver."
+if_deleted = "macOS downloads them again when you choose one."
+how = "Choose a still picture in System Settings > Wallpaper, and another Screen Saver as well."
+icon = "film"

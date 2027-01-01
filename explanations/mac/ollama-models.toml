@@ -1,0 +1,7 @@
+name = "Ollama AI models"
+verdict = "yours"
+paths = ["{home}/.ollama/models"]
+what = "AI models you have downloaded to run on this Mac."
+if_deleted = "You download them again to use them, and they are large."
+how = "In Terminal, \"ollama list\" shows them and \"ollama rm\" with a name removes one."
+icon = "memory"

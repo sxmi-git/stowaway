@@ -105,8 +105,11 @@ impl Page {
     }
 
     /// Gets the newer version and installs it. Windows asks before anything is
-    /// replaced.
+    /// replaced. On a Mac this opens the page where it is.
     pub fn install_update(&mut self) {
+        if cfg!(target_os = "macos") {
+            return self.ask(Ask::Update);
+        }
         if self.news.at == Doing::Nothing {
             (self.news.at, self.news.problem) = (Doing::Asking, String::new());
             self.ask(Ask::Update);
@@ -141,7 +144,7 @@ impl Page {
                 if line.is_empty() {
                     line = if news.notes.is_empty() { format!("You have {mine}.") } else { news.notes.clone() };
                 }
-                Some(self.button("update", Look::Main, Some(icons::DOWN), if failed { "Try again" } else { "Update" }).press(Page::install_update))
+                Some(self.button("update", Look::Main, Some(icons::DOWN), if failed { "Try again" } else { here!("Update", "Download") }).press(Page::install_update))
             }
             Doing::Nothing => {
                 if line.is_empty() && news.asked {
@@ -160,6 +163,7 @@ impl Page {
             let looks = self.settings.updates;
             let look = self.tick("updates", looks, "Look for a new version on GitHub once a day", |page, on| page.keep(|s| s.updates = on));
             let notify = self.settings.notify;
+            let looks = looks && cfg!(windows);
             let tell = looks.then(|| {
                 self.tick("notify", notify, "Show a notification when there is one. Press it to install", |page, on| page.keep(|s| s.notify = on))
             });

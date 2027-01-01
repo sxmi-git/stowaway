@@ -1,0 +1,11 @@
+name = "Downloaded macOS updates"
+verdict = "keep"
+paths = [
+    "{drive}/Library/Updates",
+    "{drive}/System/Volumes/Update",
+    "{drive}/macOS Install Data",
+]
+what = "An update that is waiting to be installed."
+if_deleted = "The update can fail, and downloads again."
+how = "Install it in System Settings > General > Software Update."
+icon = "down"

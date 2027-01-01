@@ -1,0 +1,12 @@
+name = "macOS"
+verdict = "keep"
+paths = [
+    "{drive}/System",
+    "{drive}/bin",
+    "{drive}/sbin",
+    "{drive}/usr",
+    "{drive}/private/etc",
+]
+what = "macOS itself. Parts with their own explanation, such as things it downloads, are listed separately."
+if_deleted = "The Mac stops working."
+icon = "system"

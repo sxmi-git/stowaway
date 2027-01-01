@@ -1,0 +1,6 @@
+name = "Brave profile"
+verdict = "keep"
+paths = ["{support}/BraveSoftware"]
+what = "Your Brave bookmarks, passwords, history and extensions."
+if_deleted = "All of it is lost unless you use Brave Sync."
+icon = "web"

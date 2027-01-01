@@ -1,0 +1,7 @@
+name = "Android emulators"
+verdict = "yours"
+paths = ["{home}/.android/avd"]
+what = "Pretend Android phones used for testing apps."
+if_deleted = "The phones and anything saved on them are gone."
+how = "Delete the ones you don't use in Android Studio's Device Manager."
+icon = "phone"

@@ -1,0 +1,7 @@
+name = "Gradle cache"
+verdict = "safe"
+paths = ["{home}/.gradle/caches"]
+what = "Libraries and build results for Java and Android projects."
+if_deleted = "They download again and the next build is slow."
+how = "Close Android Studio first."
+icon = "code"

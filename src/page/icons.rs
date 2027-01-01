@@ -7,12 +7,14 @@ pub const COPIES: &str = "M7 7h10v10H7zM13 7V3H3v10h4";
 pub const DOC: &str = "M5 2.5h7l3 3v12H5zM12 2.5v3h3M7.5 10h5M7.5 13h5";
 pub const DOWN: &str = "M10 3v9M6.5 8.5 10 12l3.5-3.5M3 16.5h14";
 pub const DRIVE: &str = "M3 11h14v5H3zM3 11l2-7h10l2 7M14 13.5h.01";
+pub const EXPAND: &str = "M11.5 3.5h5v5M16.5 3.5 11.5 8.5M8.5 16.5h-5v-5M3.5 16.5l5-5";
 pub const FOLDER: &str = "M2.5 4.5h5l2 2h8v9.5h-15z";
 pub const GROW: &str = "M3 16.5h14M4.5 13.5l4-4 3 2.5 5-6M12.5 5.5h4.2v4.2";
 pub const LAYERS: &str = "M10 3l7 3.5-7 3.5-7-3.5zM3 10l7 3.5 7-3.5M3 13.5 10 17l7-3.5";
 pub const MOVE: &str = "M2.5 6h7l0 9h-7zM12.5 10.5h5M15 8l2.5 2.5L15 13";
 pub const SEARCH: &str = "M8.5 3a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM12.5 12.5 17 17";
 pub const SETTINGS: &str = "M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4";
+pub const REDUCE: &str = "M16.5 8.5h-5v-5M11.5 8.5l5-5M3.5 11.5h5v5M8.5 11.5l-5 5";
 pub const SHIELD: &str = "M10 2.5l6 2.2v4.8c0 4-2.6 6.6-6 8-3.4-1.4-6-4-6-8V4.7z";
 pub const SQUEEZE: &str = "M10 2v5M7.5 4.8 10 7.3l2.5-2.5M10 18v-5M7.5 15.2 10 12.7l2.5 2.5M3 10h14";
 /// Small ones: a tick, and arrows for what opens or is in order.

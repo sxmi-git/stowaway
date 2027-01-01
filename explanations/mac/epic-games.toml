@@ -1,0 +1,12 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+group = "Epic games"
+paths = [
+    "{drive}/Users/Shared/Epic Games/*",
+    "**/Epic Games/*",
+]
+what = "Games and tools installed through the Epic Games Launcher."
+if_deleted = "You download them again to use them. Check that your saves are online first."
+how = "In the Epic Games Launcher's library, open the menu on the game, then Uninstall."
+icon = "game"

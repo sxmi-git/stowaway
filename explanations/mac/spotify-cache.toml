@@ -1,0 +1,7 @@
+name = "Songs Spotify has played"
+verdict = "safe"
+paths = ["{caches}/com.spotify.client"]
+what = "Songs you have listened to, kept so that they don't have to download each time."
+if_deleted = "They download again when you play them. Your playlists are kept online."
+how = "Quit Spotify first."
+icon = "music"

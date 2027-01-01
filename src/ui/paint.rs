@@ -30,7 +30,7 @@ pub fn placed(letters: &mut Letters, words: &Words, w: f32) -> (Rc<Shaped>, f32)
 impl Ui {
     /// Draws one picture. An error means that the graphics card is gone. Says
     /// whether anybody could see it.
-    pub fn paint(&mut self) -> windows::core::Result<bool> {
+    pub fn paint(&mut self) -> super::gfx::Result<bool> {
         self.moving = false;
         let done = match self.gfx.take() {
             Some(mut g) => {
@@ -54,10 +54,11 @@ impl Ui {
         done
     }
 
-    fn paint_with(&mut self, g: &mut Gfx) -> windows::core::Result<bool> {
+    fn paint_with(&mut self, g: &mut Gfx) -> super::gfx::Result<bool> {
         g.begin(self.c.ground);
         self.paint_all(g);
         self.paint_tip(g);
+        self.paint_card(g);
         if let Some((picture, start)) = &self.was {
             let t = ((self.now - start) / FADE) as f32;
             if t < 1.0 {
@@ -254,7 +255,7 @@ impl Ui {
 
     /// The whole of a text that is cut off, beside the pointer.
     fn paint_tip(&mut self, g: &mut Gfx) {
-        if self.tip.is_none() && self.mouse.is_some() && self.drag.is_none() && self.held.is_none() && self.now - self.still >= super::TIP {
+        if self.tip.is_none() && self.shown.is_none() && self.mouse.is_some() && self.drag.is_none() && self.held.is_none() && self.now - self.still >= super::TIP {
             self.tip = self.tip_here().zip(self.mouse);
         }
         let Some((text, (x, y))) = self.tip.clone() else { return };

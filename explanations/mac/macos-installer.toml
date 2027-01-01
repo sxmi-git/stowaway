@@ -1,0 +1,6 @@
+name = "macOS installer"
+verdict = "safe"
+paths = ["{drive}/Applications/Install macOS*.app"]
+what = "The app that installs a version of macOS. It is only needed to install it again or on another Mac."
+if_deleted = "You can download it again from the App Store."
+icon = "down"

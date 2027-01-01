@@ -1,0 +1,12 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = [
+    "{drive}/Applications/*",
+    "{home}/Applications/*",
+]
+what = "An app on this Mac."
+if_deleted = "You have to install it again to use it. What you made with it is usually kept elsewhere."
+how = "If it came with an uninstaller, use that, because it also removes the parts it keeps in other places."
+icon = "app"
+delete = true

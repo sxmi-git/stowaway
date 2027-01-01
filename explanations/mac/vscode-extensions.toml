@@ -1,0 +1,7 @@
+name = "VS Code extensions"
+verdict = "yours"
+paths = ["{home}/.vscode/extensions"]
+what = "Extensions you have added to Visual Studio Code."
+if_deleted = "You have to install them again."
+how = "Remove the ones you don't use in the Extensions panel."
+icon = "code"

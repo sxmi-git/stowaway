@@ -1,5 +1,18 @@
 # Changes
 
+## 1.1.1
+
+- **Stowaway for Macs**, with Apple silicon or Intel and macOS 11 or newer. It has the
+  same pages and its own explanations. The guide says [what is different](guide.md#on-a-mac).
+- The map has no empty places any more. What is too small to be drawn one by one is
+  shown as what it is, in the colours of its types.
+- Drag the line between the folder tree and the map to make either larger. All the way up
+  or down only one of them is left, and a double-click puts the line back. Stowaway
+  remembers where it was.
+- Rest the pointer on anything in the tree or the map, and a card beside it shows the full
+  path, the size, how much of its folder and the drive that is, when a file last changed,
+  and whether it is safe to delete.
+
 ## 1.1.0
 
 - The back button of the mouse goes one step back: it closes what is open, leaves the

@@ -50,6 +50,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Whether it has a way of reading this.
+    pub fn can(base: &str) -> bool {
+        crate::scan::whole(base) && crate::scan::volume(base).1 == "NTFS"
+    }
+
     /// Windows asks the person first.
     pub fn start() -> Result<Reader, String> {
         // The place that is checked has to be the one that is started, and not

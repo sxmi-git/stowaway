@@ -1,0 +1,7 @@
+name = "Downloaded podcasts"
+verdict = "keep"
+paths = ["{library}/Group Containers/243LU875E5.groups.com.apple.podcasts"]
+what = "Episodes that the Podcasts app has downloaded, and what you follow."
+if_deleted = "The app loses track of what you follow until it has loaded it again."
+how = "In Podcasts, right-click an episode and choose \"Remove Download\". Its settings can stop it downloading new ones."
+icon = "music"

@@ -1,0 +1,7 @@
+name = "Telegram"
+verdict = "keep"
+paths = ["{library}/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram"]
+what = "Photos, videos and messages that Telegram has downloaded."
+if_deleted = "You have to sign in again. Secret chats are lost."
+how = "In Telegram, open Settings > Data and Storage > Storage Usage and choose \"Clear Cache\"."
+icon = "chat"

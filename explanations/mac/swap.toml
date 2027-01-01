@@ -1,0 +1,10 @@
+name = "Memory on the drive"
+verdict = "keep"
+paths = [
+    "{drive}/System/Volumes/VM",
+    "{drive}/private/var/vm",
+]
+what = "Room macOS uses when memory runs short, and a copy of memory for deep sleep."
+if_deleted = "macOS won't let you while it is running."
+how = "Closing apps and browser tabs, or restarting the Mac, makes it smaller."
+icon = "memory"

@@ -1,0 +1,7 @@
+name = "Chrome's saved web pages"
+verdict = "safe"
+paths = ["{caches}/Google/Chrome"]
+what = "Copies of pictures and pages, kept so that websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "Close Chrome first."
+icon = "web"

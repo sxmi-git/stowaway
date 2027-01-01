@@ -66,7 +66,7 @@ pub struct Tags {
 }
 
 impl Tags {
-    fn of(&self, path: &str) -> &[String] {
+    pub fn of(&self, path: &str) -> &[String] {
         if self.all.is_empty() {
             return &[];
         }

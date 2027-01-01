@@ -1,0 +1,7 @@
+name = "Time Machine backups"
+verdict = "keep"
+paths = ["{drive}/Backups.backupdb"]
+what = "Backups of a Mac, made by Time Machine."
+if_deleted = "You can't restore anything from them."
+how = "Time Machine removes the oldest by itself when it needs the room."
+icon = "clock"

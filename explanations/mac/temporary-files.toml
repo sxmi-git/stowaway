@@ -1,0 +1,7 @@
+name = "Temporary files"
+verdict = "keep"
+paths = ["{drive}/private/var/folders"]
+what = "Scratch files that macOS and your apps are using right now, or have left behind."
+if_deleted = "Apps that are open can crash or lose what you are doing."
+how = "Restart the Mac. macOS throws away what is no longer needed."
+icon = "temp"

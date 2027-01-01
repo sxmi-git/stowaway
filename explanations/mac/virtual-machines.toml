@@ -1,0 +1,12 @@
+name = "Virtual machines"
+verdict = "yours"
+paths = [
+    "{home}/Parallels",
+    "{home}/Virtual Machines.localized",
+    "{home}/VirtualBox VMs",
+    "{library}/Containers/com.utmapp.UTM/Data/Documents",
+]
+what = "Whole computers that run in a window, made with Parallels, VMware, VirtualBox or UTM."
+if_deleted = "Everything on those computers is gone."
+how = "Delete the ones you don't need in the app that made them."
+icon = "drive"

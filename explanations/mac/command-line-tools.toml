@@ -1,0 +1,7 @@
+name = "Command line tools"
+verdict = "keep"
+paths = ["{drive}/Library/Developer/CommandLineTools"]
+what = "Apple's tools for building programs in Terminal, which Homebrew and Git need."
+if_deleted = "Those stop working until you install them again."
+how = "In Terminal run: xcode-select --install"
+icon = "code"

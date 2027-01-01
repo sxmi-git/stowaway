@@ -1,0 +1,7 @@
+name = "Messages"
+verdict = "keep"
+paths = ["{library}/Messages"]
+what = "Your messages with all photos and videos in them."
+if_deleted = "They are gone from this Mac. Without Messages in iCloud this may be the only copy."
+how = "In System Settings > General > Storage, look for Messages. It lists the largest photos and videos, so that you can delete them one at a time."
+icon = "chat"

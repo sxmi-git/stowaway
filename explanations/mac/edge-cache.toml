@@ -1,0 +1,7 @@
+name = "Microsoft Edge's saved web pages"
+verdict = "safe"
+paths = ["{caches}/Microsoft Edge"]
+what = "Copies of pictures and pages, kept so that websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "Close Microsoft Edge first."
+icon = "web"

@@ -6,8 +6,8 @@ version it is and how to see it happen.
 
 ## What Stowaway guards against
 
-Stowaway deletes and moves files, and can scan as administrator. So it assumes that
-another program on the PC may be harmful, may know what Stowaway is about to do, and
+Stowaway deletes and moves files, and on Windows can scan as administrator. So it assumes
+that another program on the computer may be harmful, may know what Stowaway is about to do, and
 may swap a folder for a link at the worst moment.
 
 | What could go wrong | What stops it |
@@ -22,6 +22,18 @@ may swap a folder for a link at the worst moment.
 | A program loses its protection by being moved | Its permissions go with it, or it isn't moved. |
 | A file name tries to do something | Names are only ever drawn as text. What is pressed is asked for by number, never by path. |
 | A damaged drive or file | Everything read from one is checked. What makes no sense is left out. |
+
+## On a Mac
+
+The same goes for files: everything is deleted, moved and measured through open folders, and
+a link on the way to one stops it. Stowaway never has more rights than you, and doesn't ask
+for a password. It has no part that waits in the background or listens to other programs, and
+it doesn't install updates, it only opens their page.
+
+With Full Disk Access it can read what macOS keeps from other programs. It only looks at names,
+sizes and dates there, and doesn't write down the names in private folders. It isn't signed by
+a developer that Apple knows, so macOS can't tell a changed copy from the real one: get it only
+from this project's releases.
 
 ## What it can't guard against
 

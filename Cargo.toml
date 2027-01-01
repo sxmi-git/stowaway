@@ -1,20 +1,36 @@
 [package]
 name = "stowaway"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 build = "setup/embed.rs"
 license = "MIT"
 repository = "https://github.com/sxmi-git/stowaway"
-description = "Shows what is taking up space on a Windows PC and explains each part in plain English."
+description = "Shows what is taking up space on a Windows PC or a Mac and explains each part in plain English."
 
 [dependencies]
 memchr = "2.8"
-raw-window-handle = "0.6"
 rayon = "1.12"
-rfd = { version = "0.15", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-services = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-quartz-core = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+rfd = { version = "0.15", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",

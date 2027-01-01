@@ -9,6 +9,7 @@ use super::storage::{place_of, row_of, tag_item, together, verdict};
 use super::tags::Tagged;
 use super::told::{Away, How, Inside, Kids, Node};
 use super::{At, Page, icons};
+use crate::scan::SEP;
 use crate::app::{Ask, Thing};
 use crate::explain::{Item, Tool, Verdict};
 use crate::settings;
@@ -120,7 +121,7 @@ impl Pop {
                 .shown
                 .iter()
                 .map(|k| {
-                    let path = format!("{path}\\{}", k.name);
+                    let path = format!("{path}{SEP}{}", k.name);
                     let picture = if k.file { icons::DOC } else { icons::FOLDER };
                     let node = [&node[..], &[k.at]].concat();
                     Line { key: path.clone(), name: k.name.clone(), size: k.size, files: k.files, node, path, about: None, picture, file: k.file, open: k.open, kind: Is::Thing }
@@ -651,7 +652,7 @@ impl Page {
             return None;
         }
         let (a, b) = (line.node.clone(), line.node.clone());
-        let show = self.small(("show", n), icons::FOLDER, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.ink, 0.14)).tip("Show in File Explorer");
+        let show = self.small(("show", n), icons::FOLDER, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.ink, 0.14)).tip(here!("Show in File Explorer", "Show in Finder"));
         let toss = self.small(("toss", n), icons::BIN, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.keep, 0.3)).tip("Delete this one");
         let both = row((show.press(move |page| page.ask(Ask::OpenNode { node: a.clone() })), toss.press(move |page| page.ask(Ask::DeleteNode { node: b.clone() }))));
         Some(both.gap(3.0).across(Place::Middle).alpha(shown))
@@ -836,8 +837,8 @@ impl Page {
             let words = if item.paths.len() > 1 { "Delete all of these" } else { "Delete" };
             some.push(self.button("pop delete", look, Some(icons::BIN), words).press(move |page| page.ask(Ask::DeleteItem { item: i, path: None })));
         }
-        some.push(self.button("pop show", Look::Plain, Some(icons::FOLDER), "Show in File Explorer").press(move |page| page.ask(Ask::OpenItem { item: i, path: 0 })));
-        if item.compress {
+        some.push(self.button("pop show", Look::Plain, Some(icons::FOLDER), here!("Show in File Explorer", "Show in Finder")).press(move |page| page.ask(Ask::OpenItem { item: i, path: 0 })));
+        if item.compress && cfg!(windows) {
             some.push(self.button("pop shrink", Look::Plain, Some(icons::SQUEEZE), "Shrink in place").press(move |page| page.aim(Ask::CompressItem { item: i })));
         }
         if item.compress && item.paths.len() == 1 {
@@ -873,12 +874,13 @@ impl Page {
         let c = self.ui.c;
         let nodes: [Node; 4] = std::array::from_fn(|_| step.node.clone());
         let [show, shrink, shift, delete] = nodes;
-        let some = vec![
-            self.button("pop show", Look::Plain, Some(icons::FOLDER), "Show in File Explorer").press(move |page| page.ask(Ask::OpenNode { node: show.clone() })),
-            self.button("pop shrink", Look::Plain, Some(icons::SQUEEZE), "Shrink in place").press(move |page| page.aim(Ask::CompressNode { node: shrink.clone() })),
-            self.button("pop move", Look::Plain, Some(icons::MOVE), "Move to another drive").press(move |page| page.shift(Ask::MoveNode { node: shift.clone() })),
-            self.button("pop delete", Look::Risk, Some(icons::BIN), "Delete").press(move |page| page.ask(Ask::DeleteNode { node: delete.clone() })),
+        let some = [
+            Some(self.button("pop show", Look::Plain, Some(icons::FOLDER), here!("Show in File Explorer", "Show in Finder")).press(move |page| page.ask(Ask::OpenNode { node: show.clone() }))),
+            cfg!(windows).then(|| self.button("pop shrink", Look::Plain, Some(icons::SQUEEZE), "Shrink in place").press(move |page| page.aim(Ask::CompressNode { node: shrink.clone() }))),
+            Some(self.button("pop move", Look::Plain, Some(icons::MOVE), "Move to another drive").press(move |page| page.shift(Ask::MoveNode { node: shift.clone() }))),
+            Some(self.button("pop delete", Look::Risk, Some(icons::BIN), "Delete").press(move |page| page.ask(Ask::DeleteNode { node: delete.clone() }))),
         ];
+        let some = some.into_iter().flatten().collect();
         let folder = col((
             text("This folder", SMALL, c.soft),
             path(step.name.as_str(), BOLD, c.ink).selectable(),

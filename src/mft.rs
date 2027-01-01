@@ -5,7 +5,8 @@
 //! Whatever is on the disk is treated as possibly damaged: every read of a
 //! record is checked, and anything that makes no sense is left out.
 
-use crate::index::{Entry, Index, List, seconds};
+use crate::disk::seconds;
+use crate::index::{Entry, Index, List};
 use crate::scan::{DEEPEST, Progress, possible};
 use rayon::prelude::*;
 use std::fs::File;

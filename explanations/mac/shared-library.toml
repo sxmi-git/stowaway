@@ -1,0 +1,7 @@
+name = "Files all apps share"
+verdict = "keep"
+paths = ["{drive}/Library"]
+what = "Settings, helpers and other parts that apps have installed for everybody who uses this Mac."
+if_deleted = "Some apps stop working."
+how = "Remove apps you don't use, and they usually take their parts with them."
+icon = "app"

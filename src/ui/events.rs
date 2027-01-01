@@ -72,7 +72,7 @@ impl Ui {
 impl Page {
     /// Draws the window as it is at a time. Says whether anybody could see it;
     /// an error means that the graphics card is gone.
-    pub fn frame(&mut self, now: f64) -> windows::core::Result<bool> {
+    pub fn frame(&mut self, now: f64) -> super::gfx::Result<bool> {
         self.ui.passed = (now - self.ui.now).clamp(0.0, 50.0) as f32;
         self.ui.now = now;
         for act in self.ui.due() {
@@ -137,6 +137,8 @@ impl Page {
     pub fn pointer_moves(&mut self, at: Option<Point>) {
         if self.ui.mouse != at {
             self.ui.still = self.ui.now;
+            self.ui.quiet = false;
+            self.ui.moving |= self.ui.shown.is_some();
             if self.ui.tip.take().is_some() {
                 self.ui.moving = true;
             }
@@ -154,6 +156,9 @@ impl Page {
         });
         if typed.is_some_and(|el| matches!(el.what, What::Field(_) | What::Text(_)) && el.on.press.is_none()) {
             self.ui.pointer = Pointer::Text;
+        }
+        if let Some((_, pointer)) = self.ui.inner(El::answers).and_then(|el| el.on.pull.as_ref()) {
+            self.ui.pointer = *pointer;
         }
         self.poke(Poke::Over);
         // A bar is lighter while the pointer is on it.
@@ -187,9 +192,16 @@ impl Page {
                     (edit.caret, edit.since) = (at, self.ui.now);
                 }
             }
+            Some(Drag::Pull(of, grip)) => self.pull(of, (p.0 - grip.0, p.1 - grip.1), false),
             None => {}
         }
         self.ui.stale = true;
+    }
+
+    fn pull(&mut self, of: Id, to: Point, done: bool) {
+        if let Some((act, _)) = self.ui.tree.find(of).and_then(|el| el.on.pull.clone()) {
+            act(self, to, done);
+        }
     }
 
     /// Which letter of a text on the page is at a point.
@@ -218,6 +230,7 @@ impl Page {
         self.look_under();
         self.ui.keyed = false;
         self.ui.chosen = None;
+        self.ui.no_card();
         self.ui.stale = true;
         if let Some((of, bar, r)) = self.bar_at(at) {
             if bar.has(at) {
@@ -234,6 +247,13 @@ impl Page {
         }
         if let Some(act) = self.ui.inner(|el| el.on.down.is_some() || el.answers()).and_then(|el| el.on.down.clone()) {
             return act(self);
+        }
+        if let Some(el) = self.ui.inner(El::answers).filter(|el| el.on.pull.is_some()) {
+            match el.on.twice.clone().filter(|_| clicks == 2) {
+                Some(twice) => twice(self),
+                None => self.ui.drag = Some(Drag::Pull(el.id, (at.0 - el.rect.x, at.1 - el.rect.y))),
+            }
+            return;
         }
         let target = self.ui.inner(|el| el.answers() || matches!(&el.what, What::Text(w) if w.selectable)).map(|el| (el.id, el.off, el.on.press.is_some() || el.on.twice.is_some()));
         let Some((of, off, presses)) = target else { return };
@@ -264,9 +284,13 @@ impl Page {
 
     pub fn pointer_up(&mut self, at: Point) {
         self.ui.still = self.ui.now;
-        let dragged = self.ui.drag.take().is_some();
+        let drag = self.ui.drag.take();
+        let dragged = drag.is_some();
         let held = self.ui.held.take();
         self.ui.stale = true;
+        if let Some(Drag::Pull(of, grip)) = drag {
+            self.pull(of, (at.0 - grip.0, at.1 - grip.1), true);
+        }
         self.pointer_moves(Some(at));
         let Some(of) = held.filter(|of| !dragged && self.ui.under.contains(of)) else { return };
         let Some(el) = self.ui.tree.find(of).filter(|el| !el.off) else { return };
@@ -285,6 +309,7 @@ impl Page {
         self.pressed_beside(at);
         self.look_under();
         self.ui.still = f64::MAX;
+        self.ui.no_card();
         self.ui.stale = true;
         let menu = self.ui.inner(|el| el.on.menu.is_some()).and_then(|el| el.on.menu.clone());
         match menu {
@@ -304,6 +329,7 @@ impl Page {
             let to = (scroll.goal + by).clamp(0.0, scroll.end());
             if to != scroll.goal {
                 scroll.goal = to;
+                self.ui.no_card();
                 self.ui.stale = true;
                 self.ui.still = self.ui.now;
                 return;
@@ -465,6 +491,7 @@ impl Page {
         self.ui.stale = true;
         if !awake {
             self.ui.tip = None;
+            self.ui.no_card();
             self.let_go();
         }
     }

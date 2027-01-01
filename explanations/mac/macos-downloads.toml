@@ -1,0 +1,10 @@
+name = "Extras macOS downloads"
+verdict = "keep"
+paths = [
+    "{drive}/System/Library/AssetsV2",
+    "{drive}/System/Library/Assets",
+]
+what = "Voices, dictionaries, fonts, and the models that Apple Intelligence and dictation use."
+if_deleted = "macOS won't let you. It downloads what it needs again."
+how = "Switch off what you don't use in System Settings, such as Apple Intelligence or extra voices. macOS removes the files in its own time."
+icon = "down"

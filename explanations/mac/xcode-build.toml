@@ -1,0 +1,7 @@
+name = "Xcode's build files"
+verdict = "safe"
+paths = ["{library}/Developer/Xcode/DerivedData"]
+what = "Parts of your apps that were built before, and lists that make Xcode quick."
+if_deleted = "Xcode makes them again. The next build takes longer."
+how = "Close Xcode first."
+icon = "code"

@@ -1,0 +1,10 @@
+name = "Systems for simulators"
+verdict = "keep"
+paths = [
+    "{drive}/Library/Developer/CoreSimulator",
+    "{drive}/System/Library/AssetsV2/com_apple_MobileAsset_*SimulatorRuntime",
+]
+what = "The versions of iOS and others that simulators run."
+if_deleted = "Simulators stop working."
+how = "In Xcode, open Settings > Components and remove the versions you don't test with."
+icon = "phone"

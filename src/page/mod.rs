@@ -12,6 +12,7 @@ pub mod icons;
 mod inside;
 mod map;
 mod news;
+mod peek;
 mod pieces;
 mod search;
 mod settings;
@@ -25,7 +26,8 @@ mod told;
 mod tour;
 mod tree;
 
-pub use told::Told;
+pub use map::type_of;
+pub use told::{Block, Moved, Outcome, Told};
 
 use crate::app::Ask;
 use crate::scan::Drive;
@@ -233,6 +235,7 @@ impl Page {
     }
 
     /// Installs the newer version, and shows how that goes.
+    #[cfg(windows)]
     pub fn update_now(&mut self) {
         self.close_question();
         if self.at != At::Settings {
@@ -292,6 +295,7 @@ impl Page {
                 }
             }
             Told::Map { node, map } => self.got_map(node, map),
+            Told::Peek { node, time, full } => self.got_peek(&node, time, full),
             Told::Inside(inside) => self.got_inside(inside),
             Told::Room { bytes } => self.room = Some(bytes),
             Told::Message { text, busy } => {

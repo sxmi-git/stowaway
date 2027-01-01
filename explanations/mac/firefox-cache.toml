@@ -1,0 +1,7 @@
+name = "Firefox's saved web pages"
+verdict = "safe"
+paths = ["{caches}/Firefox"]
+what = "Copies of pictures and pages, kept so that websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "Close Firefox first."
+icon = "web"

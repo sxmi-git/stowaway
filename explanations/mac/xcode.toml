@@ -1,0 +1,7 @@
+name = "Xcode"
+verdict = "yours"
+paths = ["{drive}/Applications/Xcode.app"]
+what = "Apple's app for making apps."
+if_deleted = "You download it again to use it, which takes a while."
+icon = "code"
+delete = true

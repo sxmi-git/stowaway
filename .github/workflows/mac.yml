@@ -1,0 +1,55 @@
+# Tests Stowaway on both kinds of Mac. When a release is published it also
+# builds the disk image for Macs and adds it to the release.
+name: Mac
+run-name: Mac ${{ github.ref_name }}
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "assets/pictures/**"]
+  pull_request:
+    paths-ignore: ["**.md", "assets/pictures/**"]
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+jobs:
+  test:
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+  app:
+    if: github.event_name == 'release'
+    # There are more of these, and they can build for Apple silicon as well.
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: sh setup/mac/build.sh
+      - name: Add it to the release, unless it has one
+        run: |
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -q '\.dmg$'; then
+            echo "There is one already."
+          else
+            gh release upload "$TAG" target/mac/Stowaway-*.dmg
+          fi

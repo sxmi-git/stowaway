@@ -1,0 +1,6 @@
+name = "Music"
+verdict = "yours"
+paths = ["{home}/Music"]
+what = "Your music, and the projects of GarageBand and Logic Pro."
+if_deleted = "This may be the only copy."
+icon = "music"

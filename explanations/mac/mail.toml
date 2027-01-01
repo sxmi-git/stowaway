@@ -1,0 +1,7 @@
+name = "Mail"
+verdict = "keep"
+paths = ["{library}/Mail"]
+what = "Your mail and everything attached to it, as the Mail app keeps it."
+if_deleted = "Mail downloads it again, except for mailboxes that are only on this Mac. Those are lost."
+how = "In Mail's settings, under Accounts, \"Download Attachments\" can be set to None or Recent."
+icon = "mail"

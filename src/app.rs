@@ -7,21 +7,23 @@ use crate::delete::{self, Target, Weight};
 use crate::found::{Found, follow, kids, map};
 use crate::index::Index;
 use crate::query::{self, Order, Query};
+use crate::page::Told;
 use crate::reader::Reader;
-use crate::scan::{self, Progress};
+use crate::scan::{self, Progress, SEP};
 use crate::settings::Settings;
 use crate::startup::{self, Start};
 use crate::tags::{self, Tags};
-use crate::window::{Line, Parent, Tell};
-use crate::{clock, compress, dupes, guard, history, memory, moving, system, update, watch};
+use crate::window::{self, Line, Tell};
+#[cfg(windows)]
+use crate::clock;
+use crate::{compress, dupes, guard, history, memory, moving, system, update, watch};
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
 /// Everything the page can ask for.
 #[derive(Debug)]
 pub enum Ask {
@@ -36,10 +38,15 @@ pub enum Ask {
     Kids { node: Vec<usize> },
     /// What an explained item is made of.
     Inside { item: usize },
-    Map { node: Vec<usize> },
+    /// In about so many pieces.
+    Map { node: Vec<usize>, pieces: u64 },
+    /// What the scan doesn't know about a file.
+    Peek { node: Vec<usize> },
     Tools,
     EmptyBin,
+    #[cfg(windows)]
     Hibernation { to: String },
+    #[cfg(windows)]
     PageFile { limit: bool },
     CompressItem { item: usize },
     CompressNode { node: Vec<usize> },
@@ -309,6 +316,9 @@ impl App {
         match ask {
             Ask::Drives => {
                 self.aside(|app| app.tell("drives", json!({ "drives": scan::drives() })));
+                if guard::sees_all() {
+                    self.tell("admin", json!({ "on": true }));
+                }
                 // The page is there now.
                 if let Some(place) = self.first.lock().unwrap().take() {
                     self.look_at(place);
@@ -318,7 +328,7 @@ impl App {
                 if scan::drives().iter().any(|d| d.letter == drive) {
                     app.scan(&drive, &p);
                 } else {
-                    app.tell("message", json!({ "text": format!("{drive} isn't there any more.") }));
+                    app.tell("message", json!({ "text": format!("{} isn't there any more.", scan::called(&drive)) }));
                     app.tell("drives", json!({ "drives": scan::drives() }));
                 }
             }),
@@ -331,10 +341,8 @@ impl App {
             Ask::ScanFolder => self.work(|app, p| {
                 let Some(folder) = app.pick("Choose a folder to look through") else { return };
                 let folder = folder.to_string_lossy().into_owned();
-                // Network folders have no drive letter and none of the rules fit them.
-                if folder.as_bytes().get(1) != Some(&b':') {
-                    let message = "Choose a folder on a drive that has a letter, such as C:.";
-                    return app.tell("message", json!({ "text": message }));
+                if let Some(problem) = scan::problem_with(&folder) {
+                    return app.tell("message", json!({ "text": problem }));
                 }
                 app.scan(&folder, &p);
             }),
@@ -343,12 +351,12 @@ impl App {
                 let found = self.found.lock().unwrap();
                 let item = found.as_ref().and_then(|f| f.items.get(item));
                 if let Some(path) = item.and_then(|i| i.paths.get(path)) {
-                    show_in_explorer(path);
+                    system::show(path);
                 }
             }
             Ask::OpenNode { node } => {
                 if let Some((path, _)) = self.path_of(&node) {
-                    show_in_explorer(&path);
+                    system::show(&path);
                 }
             }
             Ask::Kids { node } => {
@@ -363,16 +371,27 @@ impl App {
                     app.tell("inside", told);
                 }
             }),
-            Ask::Map { node } => {
-                let found = self.found.lock().unwrap();
-                if let Some(at) = found.as_ref().and_then(|f| follow(&f.root, &node)) {
-                    let smallest = (at.size / 4000).max(1);
-                    self.tell("map", json!({ "node": node, "map": map(at, 0, smallest, 0) }));
+            Ask::Map { node, pieces } => self.aside(move |app| {
+                let map = {
+                    let found = app.found.lock().unwrap();
+                    found.as_ref().and_then(|f| follow(&f.root, &node)).map(|at| map(at, at.size / pieces.max(1)))
+                };
+                if let Some(map) = map {
+                    app.to.send(Tell::Map(Box::new(Told::Map { node, map })));
                 }
-            }
+            }),
+            // The drive may have to wake up first.
+            Ask::Peek { node } => self.aside(move |app| {
+                let meta = app.path_of(&node).and_then(|(path, _)| std::fs::symlink_metadata(scan::long(&path)).ok());
+                if let Some(meta) = meta.filter(|meta| meta.is_file()) {
+                    let time = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs());
+                    app.tell("peek", json!({ "node": node, "time": time, "full": meta.len() }));
+                }
+            }),
             // Asks Windows about the bin and page file, which can be slow.
             Ask::Tools => self.aside(|app| app.tools(None)),
             Ask::EmptyBin => self.work(|app, _| app.tools(system::empty_bin(app.window).err())),
+            #[cfg(windows)]
             Ask::Hibernation { to } => {
                 let to = match to.as_str() {
                     "off" => system::Hibernation::Off,
@@ -382,6 +401,7 @@ impl App {
                 };
                 self.work(move |app, _| app.tools(system::set_hibernation(to).err()));
             }
+            #[cfg(windows)]
             Ask::PageFile { limit } => self.work(move |app, _| {
                 let result = system::set_page_file(limit);
                 let restart = result.is_ok();
@@ -460,7 +480,7 @@ impl App {
                 *app.plan.lock().unwrap() = None;
                 match moving::plan(&from, &into.to_string_lossy()) {
                     Ok(plan) => {
-                        let to = plan.to.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+                        let to = delete::plain(&plan.to);
                         app.tell("move_to", json!({ "to": to, "link": moving::can_link(&plan), "open": !moving::keeps_rules(&plan) }));
                         *app.plan.lock().unwrap() = Some(plan);
                     }
@@ -474,8 +494,7 @@ impl App {
                     Ok(moved) => {
                         // With a link the old path still leads there.
                         if !link && let Some(from) = app.moving.lock().unwrap().as_ref() {
-                            let from = from.to_string_lossy();
-                            let tags = app.tags(|tags| tags.follow(from.trim_start_matches(r"\\?\"), &moved.to));
+                            let tags = app.tags(|tags| tags.follow(&delete::plain(from), &moved.to));
                             app.tell("tags", json!({ "tags": tags }));
                         }
                         *app.moving.lock().unwrap() = None;
@@ -499,7 +518,7 @@ impl App {
                 let Some(path) = app.hit(at) else { return };
                 // Opened from here it would run as administrator too.
                 if show || guard::elevated() {
-                    show_in_explorer(&path);
+                    system::show(&path);
                 } else {
                     system::open(&path);
                 }
@@ -548,12 +567,12 @@ impl App {
             Ask::OpenSame { group, path } => {
                 let same = self.same.lock().unwrap();
                 if let Some(path) = same.get(group).and_then(|g| g.paths.get(path)).filter(|p| !p.is_empty()) {
-                    show_in_explorer(path);
+                    system::show(path);
                 }
             }
             Ask::OpenChange { change } => {
                 if let Some(change) = self.changes.lock().unwrap().get(change) {
-                    show_in_explorer(&change.path);
+                    system::show(&change.path);
                 }
             }
             Ask::Tags => self.aside(|app| {
@@ -638,20 +657,13 @@ impl App {
     }
 
     fn pick(&self, title: &str) -> Option<PathBuf> {
-        rfd::FileDialog::new().set_title(title).set_parent(&Parent(self.window)).pick_folder()
+        window::pick_folder(self.window, title)
     }
 
     fn scan(&self, base: &str, p: &Progress) {
-        let mut base = base.trim_end_matches('\\').to_string();
-        // A folder can be a link. What it shows is deleted by where it really is.
-        if base.len() > 2
-            && let Ok(real) = std::fs::canonicalize(scan::long(&base)).map(|real| delete::plain(&real))
-            && real.as_bytes().get(1) == Some(&b':')
-        {
-            base = real.trim_end_matches('\\').to_string();
-        }
-        let whole = base.len() == 2;
-        let drive = scan::drive(&base[..2]);
+        let base = scan::real(base);
+        let whole = scan::whole(&base);
+        let drive = scan::drive(scan::drive_of(&base));
         self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
         let read = self.watched(p, || self.read(&base, p, |index, all| (index.tree(), index.types(), all)));
         let Some((root, types, all)) = read else {
@@ -660,13 +672,9 @@ impl App {
         let compared = match &self.data {
             // What only an administrator may see isn't written down where any
             // program can read it, and so there is nothing to compare it with.
-            Some(data) if whole && !all => {
-                let mut what = base[..1].to_string();
-                // The next drive to be plugged in gets the same letter.
-                if drive.as_ref().is_some_and(|d| !d.fixed) {
-                    what += &format!(" {:08X}", scan::volume(&base[..2]).2);
-                }
-                history::compare(&data.join("Sizes"), &what, &base, &root, query::now())
+            Some(data) if whole && (!all || cfg!(target_os = "macos")) => {
+                let kept = drive.as_ref().map(scan::kept_as);
+                kept.and_then(|what| history::compare(&data.join("Sizes"), &what, &base, &root, query::now()))
             }
             _ => None,
         };
@@ -703,12 +711,20 @@ impl App {
             Some(Err(problem)) if now => self.tell("update", json!({ "problem": problem, "asked": now })),
             _ => {}
         }
+        #[cfg(windows)]
         if !now && Settings::load(data).notify && let Some(version) = update::to_mention(data) {
             self.to.send(Tell::Newer(update::written(version)));
         }
     }
 
+    /// On a Mac, getting the newest version is left to the person.
+    #[cfg(target_os = "macos")]
+    fn update(&self, _: &Progress) {
+        system::open_page(update::PAGE);
+    }
+
     /// Downloads and installs the newest version.
+    #[cfg(windows)]
     fn update(&self, p: &Progress) {
         let Some(data) = &self.data else { return };
         let _mine = update::FOLDER.lock();
@@ -748,12 +764,13 @@ impl App {
     fn startup(&self, start: Option<Start>, menu: Option<bool>) {
         let done = start.map_or(Ok(()), startup::set).and_then(|()| menu.map_or(Ok(()), startup::set_menu));
         let now = startup::now();
+        #[cfg(windows)]
         match start {
             Some(_) if now == Start::Clock => clock::start(),
             Some(_) => clock::stop(),
             None => {}
         }
-        let problem = done.err().map(|e| format!("Windows didn't save that. {e}"));
+        let problem = done.err().map(|e| format!(here!("Windows didn't save that. {}", "That couldn't be saved. {}"), e));
         self.tell("startup", json!({ "start": now, "menu": startup::in_menu(), "problem": problem }));
     }
 
@@ -768,7 +785,7 @@ impl App {
     }
 
     fn memory(&self, base: &str) -> Option<memory::Memory> {
-        let on = self.remember.load(Relaxed) && base.len() == 2;
+        let on = self.remember.load(Relaxed) && scan::whole(base);
         memory::Memory::of(&self.drives().filter(|_| on)?, base)
     }
 
@@ -793,7 +810,7 @@ impl App {
     /// Reads a whole drive with administrator rights, if the person wanted
     /// that. Says no if it has to be read the usual way.
     fn read_all(&self, base: &str, p: &Progress) -> bool {
-        if base.len() != 2 || scan::volume(base).1 != "NTFS" {
+        if !Reader::can(base) {
             return false;
         }
         let mut reader = self.reader.lock().unwrap();
@@ -829,17 +846,14 @@ impl App {
             return None;
         }
         let mut index = std::mem::take(&mut *p.index.lock().unwrap());
-        let seen = look(&index, all);
+        let seen = look(&index, all || guard::sees_all());
         if let Some(memory) = memory.filter(|_| self.remember.load(Relaxed)) {
             memory.keep(&index, p);
         }
         index.finish();
         index.watch = watch;
         let mut indexes = self.indexes.lock().unwrap();
-        let within = |inner: &str, outer: &str| {
-            let (inner, outer) = (inner.to_lowercase(), outer.to_lowercase());
-            inner == outer || inner.starts_with(&format!("{outer}\\"))
-        };
+        let within = |inner: &str, outer: &str| scan::within(&inner.to_lowercase(), &outer.to_lowercase());
         indexes.retain(|(_, old)| !within(&old.base, base));
         // A folder on a drive that is there already would be found twice.
         if !indexes.iter().any(|(_, old)| within(base, &old.base)) {
@@ -887,7 +901,7 @@ impl App {
 
     fn search(&self, id: u64, text: &str, order: Order, back: bool, again: bool) {
         const SHOWN: usize = 400;
-        /// Something changes on the Windows drive all the time, and nobody is
+        /// Something changes on the first drive all the time, and nobody is
         /// looking while they do something else.
         const AWAY: Duration = Duration::from_secs(15);
         let mut held = self.indexes.lock().unwrap();
@@ -904,7 +918,7 @@ impl App {
         };
         let mut answered = self.answered.lock().unwrap();
         let just = answered.as_ref().is_some_and(|((words, o, b, _), at)| words == text && (*o, *b) == (order, back) && at.elapsed() < AWAY);
-        if again && just && unsafe { GetForegroundWindow() } as isize != self.window {
+        if again && just && !window::in_front(self.window) {
             return self.tell("hits", json!({ "id": id, "same": true }));
         }
         let mut missed = false;
@@ -947,15 +961,7 @@ impl App {
     fn export(&self, text: &str, order: Order, back: bool) {
         let Ok(query) = Query::read(text, query::now()) else { return };
         let query = query.tagged(&self.tags.lock().unwrap());
-        let Some(file) = rfd::FileDialog::new()
-            .set_title("Save this list")
-            .set_parent(&Parent(self.window))
-            .set_file_name("Files.csv")
-            .add_filter("Table (CSV)", &["csv"])
-            .save_file()
-        else {
-            return;
-        };
+        let Some(file) = window::pick_table(self.window, "Save this list", "Files.csv") else { return };
         let held = self.indexes.lock().unwrap();
         let indexes: Vec<&Index> = held.iter().map(|(_, i)| i).collect();
         let (hits, total, _) = Self::matching(&indexes, &query, order, back, usize::MAX);
@@ -977,7 +983,7 @@ impl App {
 
     fn dupes(&self, p: &Progress) {
         self.index_all(p);
-        let windows = format!("{}\\", system::windows_folder().to_lowercase());
+        let not_ours = scan::not_ours();
         let mut paths = vec![];
         for (_, index) in self.indexes.lock().unwrap().iter_mut() {
             index.catch_up();
@@ -986,9 +992,8 @@ impl App {
                 if index.gone(i) || index.folder(i) || index.size(i) < dupes::SMALLEST {
                     continue;
                 }
-                // Windows needs its copies, and the bin is on its way out.
-                let lower = index.lower_path(i);
-                if !lower.starts_with(&windows) && !lower.contains(":\\$recycle.bin\\") {
+                // The system needs its copies, and the bin is on its way out.
+                if !not_ours(&index.lower_path(i)) {
                     paths.push(index.path(i));
                 }
             }
@@ -1112,7 +1117,7 @@ impl App {
         let mut lost = vec![];
         for (g, same) in self.same.lock().unwrap().iter_mut().enumerate() {
             for (n, path) in same.paths.iter_mut().enumerate().filter(|(_, p)| !p.is_empty()) {
-                if gone.iter().any(|gone| delete::within(&path.to_lowercase(), gone)) {
+                if gone.iter().any(|gone| scan::within(&path.to_lowercase(), gone)) {
                     path.clear();
                     lost.push([g, n]);
                 }
@@ -1183,7 +1188,7 @@ impl App {
         let (mut at, mut path) = (&found.root, found.base.clone());
         for i in node {
             at = at.kids.get(*i)?;
-            path = format!("{path}\\{}", at.name);
+            path = format!("{path}{SEP}{}", at.name);
         }
         Some((path, at.is_file))
     }
@@ -1191,24 +1196,14 @@ impl App {
 
 /// A name can have marks in it that make Windows show it back to front, so that
 /// `photo\u{202E}gpj.exe` looks like a picture. This shows where they are.
-fn honest(text: String) -> String {
+pub fn honest(text: String) -> String {
     let marks = |c: char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     if text.contains(marks) { text.replace(marks, "\u{FFFD}") } else { text }
-}
-
-fn show_in_explorer(path: &str) {
-    // Windows doesn't allow quotes in names, so this can't be broken out of.
-    if path.contains('"') {
-        return;
-    }
-    let explorer = format!("{}\\explorer.exe", system::windows_folder());
-    let _ = std::process::Command::new(explorer).raw_arg(format!("/select,\"{path}\"")).spawn();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn a_name_cannot_pretend_to_be_another() {
@@ -1219,6 +1214,7 @@ mod tests {
     /// cargo test --release where_the_time_goes -- --ignored --nocapture
     #[test]
     #[ignore]
+    #[cfg(windows)]
     fn where_the_time_goes() {
         use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
         let memory_used = || unsafe {
@@ -1226,6 +1222,7 @@ mod tests {
             K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut all as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
             all.PrivateUsage >> 20
         };
+        use std::time::Instant;
         let folder = std::env::temp_dir().join("stowaway-time-test");
         for drive in scan::drives().iter().filter(|d| d.fixed) {
             let letter = drive.letter.as_str();
@@ -1261,7 +1258,7 @@ mod tests {
                 let told = found.told().to_string();
                 step("told");
                 let _ = kids(&found.root).to_string();
-                let _ = map(&found.root, 0, found.root.size / 4000, 0).to_string();
+                let _ = map(&found.root, found.root.size / 60_000);
                 step("map");
                 drop(found);
                 step("clear the tree");

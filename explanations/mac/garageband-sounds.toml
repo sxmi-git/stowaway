@@ -1,0 +1,11 @@
+name = "Sounds for GarageBand and Logic"
+verdict = "yours"
+paths = [
+    "{drive}/Library/Application Support/GarageBand",
+    "{drive}/Library/Application Support/Logic",
+    "{drive}/Library/Audio/Apple Loops",
+]
+what = "Instruments, loops and lessons that GarageBand and Logic Pro use."
+if_deleted = "Projects that use them sound different until you download them again."
+how = "If you never make music, delete these folders in Finder. It asks for your password."
+icon = "music"

@@ -1,0 +1,10 @@
+name = "Safari"
+verdict = "keep"
+paths = [
+    "{library}/Safari",
+    "{library}/Containers/com.apple.Safari",
+]
+what = "Your Safari bookmarks, history, open tabs and extensions."
+if_deleted = "Anything that isn't in iCloud is lost."
+how = "In Safari's settings, under Privacy, \"Manage Website Data\" removes what websites have stored."
+icon = "web"

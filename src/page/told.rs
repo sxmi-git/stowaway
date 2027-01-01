@@ -1,9 +1,7 @@
 //! What the program tells the window, as the pages keep it.
 
-use crate::compress::Outcome;
 use crate::explain::Item;
 use crate::history::Change;
-use crate::moving::Moved;
 use crate::scan::Drive;
 use crate::startup::Start;
 use crate::system::Status;
@@ -14,10 +12,20 @@ use std::collections::HashMap;
 /// there, and so on.
 pub type Node = Vec<usize>;
 
-/// Part of a map: its number, name and size, whether it is a file, and what is
-/// in it.
-#[derive(Deserialize, Clone, Debug)]
-pub struct Block(pub usize, pub String, pub u64, pub bool, pub Vec<Block>);
+/// Part of a map: a file, or a folder with what is in it.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Block {
+    /// Its number in its folder.
+    pub at: usize,
+    pub name: String,
+    pub size: u64,
+    pub files: u64,
+    pub file: bool,
+    /// The largest first.
+    pub kids: Vec<Block>,
+    /// The types that take up the most of what is too small to be a block.
+    pub rest: Vec<(String, u64)>,
+}
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Found {
@@ -157,7 +165,7 @@ pub struct Hit {
 
 impl Hit {
     pub fn path(&self) -> String {
-        format!("{}\\{}", self.place, self.name)
+        format!("{}{}{}", self.place, crate::scan::SEP, self.name)
     }
 }
 
@@ -205,6 +213,9 @@ pub enum Told {
     Ready {},
     Kids { node: Node, kids: Kids },
     Map { node: Node, map: Block },
+    /// When a file was last changed, and how large it is when nothing makes it
+    /// smaller on the drive.
+    Peek { node: Node, time: u64, full: u64 },
     Inside(Inside),
     Tools { status: Status, problem: Option<String> },
     Target { paths: Vec<String>, problem: Option<String> },
@@ -237,4 +248,30 @@ pub enum Told {
     Update { version: Option<String>, notes: Option<String>, problem: Option<String>, asked: Option<bool> },
     Updating { size: Option<u64>, ready: Option<bool> },
     Updated { version: Option<String>, problem: Option<String> },
+}
+
+/// What shrinking files in place did, or would do.
+#[derive(serde::Serialize, serde::Deserialize, Default, Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub before: u64,
+    pub after: u64,
+    /// Files that are smaller (or, when undoing, back to full size).
+    pub changed: u64,
+    /// Files that would not have got smaller.
+    pub skipped: u64,
+    /// Files in use, or that need administrator rights.
+    pub refused: u64,
+    /// Files that were already shrunk, so undo has something to do.
+    pub already: u64,
+}
+
+/// A folder that is on another drive now.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub files: u64,
+    pub bytes: u64,
+    pub to: String,
+    pub link: bool,
+    /// Where the original still is, if some of it could not be deleted.
+    pub leftover: Option<String>,
 }

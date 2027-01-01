@@ -1,0 +1,10 @@
+name = "LM Studio AI models"
+verdict = "yours"
+paths = [
+    "{home}/.lmstudio/models",
+    "{home}/.cache/lm-studio/models",
+]
+what = "AI models you have downloaded to run on this Mac."
+if_deleted = "You download them again to use them, and they are large."
+how = "In LM Studio, open My Models and delete the ones you don't use."
+icon = "memory"

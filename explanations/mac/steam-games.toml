@@ -1,0 +1,11 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = [
+    "{support}/Steam/steamapps/common/*",
+    "**/steamapps/common/*",
+]
+what = "A game installed through Steam."
+if_deleted = "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder."
+how = "In Steam, right-click the game, then Manage > Uninstall."
+icon = "game"

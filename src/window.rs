@@ -51,6 +51,8 @@ const HOUR: u32 = 3_600_000;
 /// What the rest of the program has to say to the window.
 pub enum Tell {
     Page(String),
+    /// A map, which is too much to put in words first.
+    Map(Box<Told>),
     /// Brings the window to the front, for a folder or drive if there is one.
     Front(Option<String>),
     /// The same, to install a newer version.
@@ -76,7 +78,7 @@ impl Line {
 }
 
 /// Lets the folder box belong to the main window.
-pub struct Parent(pub isize);
+struct Parent(isize);
 
 impl rwh::HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
@@ -396,6 +398,7 @@ impl View {
                     Ok(told) => self.page.hear(told),
                     Err(e) => debug_assert!(false, "{e}: {text}"),
                 },
+                Tell::Map(told) => self.page.hear(*told),
                 Tell::Close => self.close(),
                 _ if self.app.closing() => {}
                 Tell::Front(place) => {
@@ -467,6 +470,8 @@ impl View {
             Pointer::Arrow => IDC_ARROW,
             Pointer::Hand => IDC_HAND,
             Pointer::Text => IDC_IBEAM,
+            Pointer::Down => IDC_SIZENS,
+            Pointer::Across => IDC_SIZEWE,
         };
         unsafe { SetCursor(LoadCursorW(null_mut(), name)) };
     }
@@ -768,6 +773,20 @@ fn paint_title_bar(window: HWND, dark: bool) {
             DwmSetWindowAttribute(window, what as u32, value as *const u32 as _, 4);
         }
     }
+}
+
+pub fn pick_folder(window: isize, title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).set_parent(&Parent(window)).pick_folder()
+}
+
+/// Asks where to put a table for a spreadsheet.
+pub fn pick_table(window: isize, title: &str, name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).set_parent(&Parent(window)).set_file_name(name).add_filter("Table (CSV)", &["csv"]).save_file()
+}
+
+/// Whether this is the window that is being used.
+pub fn in_front(window: isize) -> bool {
+    unsafe { GetForegroundWindow() as isize == window }
 }
 
 /// For when there is no page to say it on.

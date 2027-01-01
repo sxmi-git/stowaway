@@ -1,7 +1,9 @@
 # Guide
 
-What Stowaway does in detail, and what to know before it does it.
+What Stowaway does in detail, and what to know before it does it. Most of it is the same
+on Windows and on a Mac. [On a Mac](#on-a-mac) says what isn't.
 
+- [Folder tree and map](#folder-tree-and-map)
 - [Searching](#searching)
 - [Tags](#tags)
 - [Scanning](#scanning)
@@ -10,7 +12,20 @@ What Stowaway does in detail, and what to know before it does it.
 - [Freeing up space](#freeing-up-space)
 - [Installing and updating](#installing-and-updating)
 - [Opening it](#opening-it)
+- [On a Mac](#on-a-mac)
 - [What to know](#what-to-know)
+
+## Folder tree and map
+
+Settings has two looks: the explained list, and a folder tree above a map. Each block in
+the map is as large as the file it stands for, in the colour of its type. What is too small
+for a block of its own is shown together, in the same colours.
+
+- Rest the pointer on a block or a line for a card with the full path, the size, how much of
+  its folder and of the drive that is, when a file last changed, and whether it can go.
+- Double-click a folder in the map to zoom in, and press Escape to zoom out.
+- Drag the line between the tree and the map to make either larger. All the way up or down
+  only one of them is left. A double-click puts it back.
 
 ## Searching
 
@@ -151,6 +166,40 @@ Settings has a few ways to have it at hand. None of them is on until you say so.
   Stowaway*. Windows 11 keeps this under *Show more options*.
 - **When Stowaway opens**, it can scan a drive right away.
 
+## On a Mac
+
+One app for Apple silicon and Intel, for macOS 11 or newer. Where this guide says Ctrl it is
+Command here, and Finder, the Trash and the Dock do what File Explorer, the Recycle Bin and
+the taskbar do.
+
+**To install it**, open the downloaded file and drag Stowaway to Applications. Apple hasn't
+checked it, which needs a paid membership, so macOS won't open it the first time. Try once,
+then go to System Settings > Privacy & Security, scroll down, and press *Open Anyway* next
+to Stowaway. After that it opens like any other app.
+
+**To count everything**, press *Full Disk Access* on the start page or in Settings and
+switch Stowaway on in the list that opens. Without it macOS asks about some folders and
+keeps others closed, such as those of Mail, Messages and Safari. Stowaway says so when
+something was left out. It doesn't take administrator rights. After an update macOS may
+want this switched off and on again, because it can't tell that it is the same app.
+
+**What works differently:**
+
+- Stowaway says when there is a newer version and opens the page to download it from. It
+  doesn't install it by itself.
+- Every scan reads the whole drive. macOS has no log that is as reliable as that of NTFS.
+- There is no shrinking in place, page file or hibernation, and no icon that waits beside
+  the clock.
+- macOS starts from several volumes that look like one. Each is counted once, and what
+  only macOS uses is shown as its own.
+- Copies that macOS makes without using more space, as Finder does when you duplicate a
+  file, count in full each time. So the total can be more than what is in use.
+- To look through one folder, drop it on Stowaway, in the window or in the Dock.
+- A folder with something open in it isn't moved to another drive.
+
+Settings, tags and what Stowaway remembers are in `~/Library/Application Support/Stowaway`.
+To remove everything, put Stowaway in the Trash, and that folder too.
+
 ## What to know
 
 - The back button of your mouse goes one step back, up to choosing a drive. Alt and
@@ -165,7 +214,7 @@ Settings has a few ways to have it at hand. None of them is on until you say so.
   Stowaway uses the internet for.
 - To show what grew, it also remembers the names and sizes of folders over 10 MB
   from up to 12 scans per drive. That, the drives, your tags and the settings are in
-  `%LOCALAPPDATA%\Stowaway` and go when you uninstall. So does what the settings above
+  `%LOCALAPPDATA%\Stowaway` on Windows and go when you uninstall. So does what the settings above
   put in your part of the registry.
 - Unless you scan as administrator, other accounts and a few Windows folders can't
   be measured. It says how much that is.

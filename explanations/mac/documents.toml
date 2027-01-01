@@ -1,0 +1,6 @@
+name = "Documents"
+verdict = "yours"
+paths = ["{home}/Documents"]
+what = "Your documents."
+if_deleted = "This may be the only copy."
+icon = "doc"

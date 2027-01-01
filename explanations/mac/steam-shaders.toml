@@ -1,0 +1,9 @@
+name = "Steam shader cache"
+verdict = "safe"
+paths = [
+    "{support}/Steam/steamapps/shadercache",
+    "**/steamapps/shadercache",
+]
+what = "Graphics code prepared in advance so games stutter less."
+if_deleted = "It is made or downloaded again. Games may stutter for a while."
+icon = "game"

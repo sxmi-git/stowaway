@@ -1,0 +1,7 @@
+name = "{folder}"
+verdict = "yours"
+each = true
+paths = ["{drive}/Users/Shared/Riot Games/*"]
+what = "A game or launcher from Riot Games."
+if_deleted = "You download it again to play."
+icon = "game"

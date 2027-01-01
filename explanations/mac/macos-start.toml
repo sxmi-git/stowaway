@@ -1,0 +1,6 @@
+name = "What the Mac starts with"
+verdict = "keep"
+paths = ["{drive}/System/Volumes/Preboot"]
+what = "What a Mac needs to start, to unlock the drive and to protect macOS itself."
+if_deleted = "The Mac no longer starts."
+icon = "system"

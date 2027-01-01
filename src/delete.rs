@@ -8,10 +8,11 @@
 //! nobody can swap a folder for a link halfway and have something else
 //! deleted. That matters most when this runs as an administrator. See `guard`.
 
+use crate::explain::{Guide, Places, Verdict, split};
 use crate::guard;
-use crate::explain::{Explanation, Guide, Places, Verdict, split};
-use crate::index::Index;
-use crate::scan::{self, Node, Progress, long, wide};
+pub use crate::picked::{Tally, Target, Weight, weigh};
+use crate::picked::{Why, named, together};
+use crate::scan::{self, Progress, long, wide, within};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -21,51 +22,21 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::UI::Shell::*;
 
-/// Something that may be deleted.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Target {
-    /// The path as a scan or search found it.
-    pub asked: String,
-    /// The real one, with any links on the way to it followed.
-    pub path: PathBuf,
-    /// Only what is in it: programs expect to find the folder itself.
-    pub contents: bool,
-    /// What to know before deleting it.
-    pub note: String,
-    pub how: String,
-}
-
-#[derive(Default, Debug)]
-pub struct Tally {
-    pub in_use: AtomicU64,
-    /// Needs an administrator, or belongs to somebody else.
-    pub denied: AtomicU64,
-    pub other: AtomicU64,
-    /// Can't be put in the Recycle Bin: too large, or on a drive without one.
-    pub no_bin: AtomicU64,
-}
-
-impl Tally {
-    pub fn count(&self, which: fn(&Self) -> &AtomicU64) -> u64 {
-        which(self).load(Relaxed)
-    }
-
-    fn left(&self, problem: &io::Error) {
+/// Why something was left where it was.
+pub fn why(problem: &io::Error) -> Why {
+    match problem.raw_os_error() {
         // Sharing violation, lock violation, running program, mapped file.
-        let which = match problem.raw_os_error() {
-            Some(32 | 33 | 1224) => &self.in_use,
-            Some(5 | 1314) => &self.denied,
-            // Already gone, which is what was wanted.
-            Some(2 | 3) => return,
-            // Something in it was left, and that has been counted.
-            Some(145) => return,
-            _ => &self.other,
-        };
-        which.fetch_add(1, Relaxed);
+        Some(32 | 33 | 1224) => Why::InUse,
+        Some(5 | 1314) => Why::Denied,
+        // Already gone, which is what was wanted.
+        Some(2 | 3) => Why::Nothing,
+        // Something in it was left, and that has been counted.
+        Some(145) => Why::Nothing,
+        _ => Why::Other,
     }
 }
 
@@ -93,11 +64,6 @@ pub struct Fence {
 
 const WHOLE: &str = "Windows and your programs expect this folder to be there. Open it and delete what is inside instead.";
 const WINDOWS: &str = "This belongs to Windows, so it is off limits. Deleting it can stop the PC starting.";
-
-/// Whether a path is a folder or something in it. Both in lower case.
-pub fn within(inner: &str, outer: &str) -> bool {
-    !outer.is_empty() && inner.starts_with(outer) && matches!(inner.as_bytes().get(outer.len()), None | Some(b'\\'))
-}
 
 impl Fence {
     pub fn of_this_pc(data: Option<&Path>) -> Self {
@@ -145,24 +111,7 @@ impl Fence {
     /// they were found by a scan or search.
     pub fn check(&self, paths: &[String]) -> Result<Vec<Target>, String> {
         let mut guides: HashMap<String, Guide> = HashMap::new();
-        let mut targets: Vec<Target> = vec![];
-        for path in paths {
-            let target = self.check_one(path, &mut guides).map_err(|problem| match paths.len() {
-                1 => problem,
-                _ => format!("{}: {problem}", path.rsplit('\\').next().unwrap_or(path)),
-            })?;
-            targets.push(target);
-        }
-        // Something in a folder that goes as well needs no turn of its own.
-        targets.sort_by_key(|t| plain(&t.path).to_lowercase());
-        let lower = |t: &Target| plain(&t.path).to_lowercase();
-        let mut kept: Vec<Target> = vec![];
-        for target in targets {
-            if !kept.iter().any(|k| within(&lower(&target), &lower(k))) {
-                kept.push(target);
-            }
-        }
-        Ok(kept)
+        together(paths, |path| self.check_one(path, &mut guides))
     }
 
     /// The same question about moving a folder somewhere else. `real` has to
@@ -287,40 +236,6 @@ impl Fence {
         }
         Ok(Target { asked: String::new(), path: real.to_path_buf(), contents, note, how })
     }
-}
-
-fn named(e: &Explanation, path: &[String]) -> String {
-    e.name.replace("{folder}", path.last().map_or("", String::as_str))
-}
-
-/// How much something holds.
-#[derive(Default)]
-pub struct Weight {
-    pub bytes: u64,
-    pub files: u64,
-    pub types: Vec<(String, u64, u64)>,
-    /// None when it isn't there.
-    pub node: Option<Node>,
-}
-
-pub fn weigh(path: &Path, p: &Progress) -> Weight {
-    let Ok(meta) = fs::symlink_metadata(path) else { return Weight::default() };
-    if meta.file_type().is_symlink() {
-        return Weight { node: Some(Node { is_file: !meta.is_dir(), ..Default::default() }), ..Default::default() };
-    }
-    if meta.is_dir() {
-        *p.index.lock().unwrap() = Index::new(&plain(path), false);
-        scan::walk_into(path, 0, p);
-        let mut index = std::mem::take(&mut *p.index.lock().unwrap());
-        index.settle(1, &p.stop);
-        let node = index.tree();
-        return Weight { bytes: node.size, files: node.files, types: index.types(), node: Some(node) };
-    }
-    let bytes = scan::on_disk(path, meta.file_size(), meta.file_attributes());
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    let ending = name.rfind('.').filter(|at| *at > 0).map_or("", |at| &name[at + 1..]).to_string();
-    let node = Node { size: bytes, files: 1, is_file: true, ..Default::default() };
-    Weight { bytes, files: 1, types: vec![(ending, bytes, 1)], node: Some(node) }
 }
 
 /// The full length of everything in it, which is what the Recycle Bin counts.

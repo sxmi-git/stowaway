@@ -1,9 +1,17 @@
 //! Reads the drawings of icons, which are written the way SVG writes paths.
 //! Only what the icons use is understood.
 
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
-use windows_numerics::Vector2;
+use super::shape::Point;
+
+/// Draws what is read.
+pub trait Pen {
+    fn begin(&mut self, at: Point);
+    fn line(&mut self, to: Point);
+    fn curve(&mut self, a: Point, b: Point, to: Point);
+    /// Part of an oval that is `turn` degrees askew.
+    fn arc(&mut self, size: (f32, f32), turn: f32, large: bool, clockwise: bool, to: Point);
+    fn end(&mut self, closed: bool);
+}
 
 struct Reader<'a> {
     text: &'a [u8],
@@ -50,89 +58,79 @@ impl Reader<'_> {
     }
 }
 
-/// Draws a path with a pen that Direct2D gave.
-pub fn draw(path: &str, pen: &ID2D1GeometrySink) {
+pub fn draw(path: &str, pen: &mut dyn Pen) {
     let mut read = Reader { text: path.as_bytes(), at: 0 };
     let (mut x, mut y, mut from) = (0.0f32, 0.0f32, (0.0, 0.0));
     let mut open = false;
     let mut how = 0;
-    let spot = |x, y| Vector2 { X: x, Y: y };
-    unsafe {
-        loop {
-            let new = read.letter();
-            how = new.unwrap_or(how);
-            // More numbers after a move are lines.
-            if new.is_none() {
-                how = match how {
-                    b'M' => b'L',
-                    b'm' => b'l',
-                    other => other,
-                };
+    loop {
+        let new = read.letter();
+        how = new.unwrap_or(how);
+        // More numbers after a move are lines.
+        if new.is_none() {
+            how = match how {
+                b'M' => b'L',
+                b'm' => b'l',
+                other => other,
+            };
+        }
+        let (ox, oy) = if how.is_ascii_lowercase() { (x, y) } else { (0.0, 0.0) };
+        match how.to_ascii_uppercase() {
+            b'Z' if new.is_some() => {
+                pen.end(true);
+                (open, x, y) = (false, from.0, from.1);
+                continue;
             }
-            let (ox, oy) = if how.is_ascii_lowercase() { (x, y) } else { (0.0, 0.0) };
-            match how.to_ascii_uppercase() {
-                b'Z' if new.is_some() => {
-                    pen.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    (open, x, y) = (false, from.0, from.1);
-                    continue;
+            b'M' => {
+                let Some([nx, ny]) = read.numbers() else { break };
+                if open {
+                    pen.end(false);
                 }
-                b'M' => {
-                    let Some([nx, ny]) = read.numbers() else { break };
-                    if open {
-                        pen.EndFigure(D2D1_FIGURE_END_OPEN);
-                    }
-                    (x, y) = (ox + nx, oy + ny);
-                    from = (x, y);
-                    pen.BeginFigure(spot(x, y), D2D1_FIGURE_BEGIN_FILLED);
-                    open = true;
-                    continue;
-                }
-                _ => {}
-            }
-            if !open {
-                if new.is_none() {
-                    break;
-                }
-                pen.BeginFigure(spot(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                (x, y) = (ox + nx, oy + ny);
+                from = (x, y);
+                pen.begin(from);
                 open = true;
+                continue;
             }
-            match how.to_ascii_uppercase() {
-                b'L' => {
-                    let Some([nx, ny]) = read.numbers() else { break };
-                    (x, y) = (ox + nx, oy + ny);
-                    pen.AddLine(spot(x, y));
-                }
-                b'H' => {
-                    let Some(nx) = read.number() else { break };
-                    x = ox + nx;
-                    pen.AddLine(spot(x, y));
-                }
-                b'V' => {
-                    let Some(ny) = read.number() else { break };
-                    y = oy + ny;
-                    pen.AddLine(spot(x, y));
-                }
-                b'C' => {
-                    let Some([ax, ay, bx, by, nx, ny]) = read.numbers() else { break };
-                    (x, y) = (ox + nx, oy + ny);
-                    pen.AddBezier(&D2D1_BEZIER_SEGMENT { point1: spot(ox + ax, oy + ay), point2: spot(ox + bx, oy + by), point3: spot(x, y) });
-                }
-                b'A' => {
-                    let Some([rx, ry, turn, large, sweep, nx, ny]) = read.numbers() else { break };
-                    (x, y) = (ox + nx, oy + ny);
-                    pen.AddArc(&D2D1_ARC_SEGMENT {
-                        point: spot(x, y),
-                        size: D2D_SIZE_F { width: rx, height: ry },
-                        rotationAngle: turn,
-                        sweepDirection: if sweep > 0.0 { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
-                        arcSize: if large > 0.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
-                    });
-                }
-                _ => break,
+            _ => {}
+        }
+        if !open {
+            if new.is_none() {
+                break;
             }
+            pen.begin((x, y));
+            open = true;
         }
-        if open {
-            pen.EndFigure(D2D1_FIGURE_END_OPEN);
+        match how.to_ascii_uppercase() {
+            b'L' => {
+                let Some([nx, ny]) = read.numbers() else { break };
+                (x, y) = (ox + nx, oy + ny);
+                pen.line((x, y));
+            }
+            b'H' => {
+                let Some(nx) = read.number() else { break };
+                x = ox + nx;
+                pen.line((x, y));
+            }
+            b'V' => {
+                let Some(ny) = read.number() else { break };
+                y = oy + ny;
+                pen.line((x, y));
+            }
+            b'C' => {
+                let Some([ax, ay, bx, by, nx, ny]) = read.numbers() else { break };
+                (x, y) = (ox + nx, oy + ny);
+                pen.curve((ox + ax, oy + ay), (ox + bx, oy + by), (x, y));
+            }
+            b'A' => {
+                let Some([rx, ry, turn, large, sweep, nx, ny]) = read.numbers() else { break };
+                (x, y) = (ox + nx, oy + ny);
+                pen.arc((rx, ry), turn, large > 0.0, sweep > 0.0, (x, y));
+            }
+            _ => break,
         }
+    }
+    if open {
+        pen.end(false);
     }
 }

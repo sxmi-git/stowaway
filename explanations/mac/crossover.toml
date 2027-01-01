@@ -1,0 +1,7 @@
+name = "CrossOver bottles"
+verdict = "yours"
+paths = ["{support}/CrossOver/Bottles"]
+what = "Windows programs and games installed through CrossOver, with their saved files."
+if_deleted = "They have to be installed again, and what they saved is lost."
+how = "Delete the ones you don't use in CrossOver."
+icon = "app"

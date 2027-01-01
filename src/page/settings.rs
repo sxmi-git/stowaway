@@ -5,6 +5,7 @@ use super::bits::*;
 use super::map::{colour_of_type, squarify, tile};
 use crate::app::Ask;
 use crate::settings::{Colour as Wish, Inside, Look as Shows, Motion};
+use crate::scan::sign_of;
 use crate::startup::Start;
 use crate::ui::colour::{Colour, DARK, LIGHT};
 use crate::ui::el::{El, Parts, Place, Track, col, drawn, id, row, text};
@@ -44,7 +45,7 @@ impl Page {
             Wish::Light => 1,
             Wish::Dark => 2,
         };
-        let colours = [("Same as Windows", LIGHT.panel, DARK.panel, Wish::Windows), ("Light", LIGHT.panel, LIGHT.panel, Wish::Light), ("Dark", DARK.panel, DARK.panel, Wish::Dark)];
+        let colours = [(here!("Same as Windows", "Same as macOS"), LIGHT.panel, DARK.panel, Wish::Windows), ("Light", LIGHT.panel, LIGHT.panel, Wish::Light), ("Dark", DARK.panel, DARK.panel, Wish::Dark)];
         let colours: Vec<El> = colours
             .into_iter()
             .enumerate()
@@ -57,34 +58,41 @@ impl Page {
             Motion::On => 1,
             Motion::Off => 2,
         };
-        let motions = [("Same as Windows", Motion::Windows), ("On", Motion::On), ("Off", Motion::Off)];
+        let motions = [(here!("Same as Windows", "Same as macOS"), Motion::Windows), ("On", Motion::On), ("Off", Motion::Off)];
         let motions = motions.into_iter().enumerate().map(|(n, (name, wish))| self.option("motion", (n, 3), Some(now), None, name, move |page| page.keep(|s| s.motion = wish))).collect();
         all.push(part("Animations", three(motions), c));
 
         // Windows keeps these, and they can be changed there as well.
         let started = self.startup;
+        #[cfg(windows)]
         let starts = [("Don't open", Start::Nothing), ("Wait beside the clock", Start::Clock), ("Open the window", Start::Window)];
+        #[cfg(target_os = "macos")]
+        let starts = [("Don't open", Start::Nothing), ("Open the window", Start::Window)];
         let now = started.and_then(|(start, _)| starts.iter().position(|s| s.1 == start));
+        let many = starts.len();
         let starts = starts
             .into_iter()
             .enumerate()
-            .map(|(n, (name, start))| self.option("start", (n, 3), now, None, name, move |page| page.ask(Ask::Startup { start: Some(start), menu: None })))
+            .map(|(n, (name, start))| self.option("start", (n, many), now, None, name, move |page| page.ask(Ask::Startup { start: Some(start), menu: None })))
             .collect();
-        let beside = (now == Some(1)).then(|| {
+        #[cfg(windows)]
+        let beside = started.is_some_and(|(start, _)| start == Start::Clock).then(|| {
             let full = self.settings.full;
             let tick = self.tick("full", full, "Tell me when a drive is almost full", |page, on| page.keep(|s| s.full = on));
             let note = p("Only an icon, which opens Stowaway when you press it. It never scans by itself.", c.ink);
             wide(col((note, tick)), None, &c).above(16.0)
         });
-        all.push(part("When Windows starts", (three(starts), beside), c));
+        #[cfg(target_os = "macos")]
+        let beside = p("Drop a folder on Stowaway in the Dock to look through only that.", c.soft).above(16.0);
+        all.push(part(here!("When Windows starts", "When you log in"), (three(starts), beside), c));
 
         let first = self.settings.first;
         let mut opens = vec![(None, "Let me choose".to_string())];
         for d in self.drives.iter().flatten() {
-            let letter = d.letter.chars().next();
-            if d.fixed || letter == first {
-                let name = if d.label.is_empty() { d.letter.clone() } else { format!("{} ({})", d.label, d.letter) };
-                opens.push((letter, format!("Scan {name}")));
+            let sign = sign_of(d);
+            if sign.is_some() && (d.fixed || sign == first) {
+                let name = if d.label.is_empty() { d.letter.clone() } else { d.name() };
+                opens.push((sign, format!("Scan {name}")));
             }
         }
         let many = opens.len();
@@ -92,10 +100,34 @@ impl Page {
         let opens = opens.into_iter().enumerate().map(|(n, (letter, name))| self.option("first", (n, many), now, None, &name, move |page| page.keep(|s| s.first = letter))).collect();
         all.push(part("When Stowaway opens", three(opens), c));
 
-        let menu = started.is_some_and(|s| s.1);
+        if cfg!(windows) {
+            all.extend(self.windows_settings(started.is_some_and(|s| s.1)));
+        }
+
+        let news = self.news_panel(true);
+        all.push(part("Updates", news, c).id(id("updates")));
+
+        let always = self.settings.admin;
+        let tick = cfg!(windows).then(|| {
+            self.tick("admin", always, "Always scan as administrator (Windows asks once each time you open Stowaway)", |page, on| page.keep(|s| s.admin = on))
+        });
+        let note = here!(
+            "Counts the folders Windows keeps private too, and makes a first scan quicker. Only the part of Stowaway that reads drives gets these rights.",
+            "Counts the folders macOS keeps private too, such as Mail and Messages. You switch Stowaway on in System Settings, and after that it has to be opened again."
+        );
+        let button = self.admin_button();
+        all.push(part(here!("Administrator", "Full Disk Access"), wide(col((p(note, c.ink), tick)), Some(button), &c), c));
+        all.push(text("No ads and no tracking. Looking for updates is the only thing Stowaway uses the internet for.", LINE, c.soft).pad(14.0));
+        self.sheet(all)
+    }
+
+    /// What there is only on Windows: the menu of File Explorer, and drives that
+    /// are remembered.
+    fn windows_settings(&mut self, menu: bool) -> [El; 2] {
+        let c = self.ui.c;
         let tick = self.tick("menu", menu, "Add Stowaway to the right-click menu", |page, on| page.ask(Ask::Startup { start: None, menu: Some(on) }));
         let note = p("Right-click a folder or drive to see what is in it. Windows 11 has this under Show more options.", c.ink);
-        all.push(part("File Explorer", wide(col((note, tick)), None, &c), c));
+        let explorer = part("File Explorer", wide(col((note, tick)), None, &c), c);
 
         let room = match self.room {
             None => String::new(),
@@ -105,18 +137,7 @@ impl Page {
         let keep = self.settings.remember;
         let tick = self.tick("remember", keep, "Remember my drives", |page, on| page.keep(|s| s.remember = on));
         let note = p("Stowaway can remember the names and sizes on each drive. The next scan then only looks at what changed.", c.ink);
-        all.push(part("Scanning again", wide(col((note, tick, p(room, c.soft))), None, &c), c));
-
-        let news = self.news_panel(true);
-        all.push(part("Updates", news, c).id(id("updates")));
-
-        let always = self.settings.admin;
-        let tick = self.tick("admin", always, "Always scan as administrator (Windows asks once each time you open Stowaway)", |page, on| page.keep(|s| s.admin = on));
-        let note = p("Counts the folders Windows keeps private too, and makes a first scan quicker. Only the part of Stowaway that reads drives gets these rights.", c.ink);
-        let button = self.admin_button();
-        all.push(part("Administrator", wide(col((note, tick)), Some(button), &c), c));
-        all.push(text("No ads and no tracking. Looking for updates is the only thing Stowaway uses the internet for.", LINE, c.soft).pad(14.0));
-        self.sheet(all)
+        [explorer, part("Scanning again", wide(col((note, tick, p(room, c.soft))), None, &c), c)]
     }
 
     /// Changes something and keeps it.

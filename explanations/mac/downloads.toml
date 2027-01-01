@@ -1,0 +1,7 @@
+name = "Downloads"
+verdict = "yours"
+paths = ["{home}/Downloads"]
+what = "Everything you have downloaded from the web."
+if_deleted = "Whatever you delete is gone unless you can download it again."
+how = "Sort the folder by size and start with old .dmg, .pkg and ZIP files."
+icon = "down"

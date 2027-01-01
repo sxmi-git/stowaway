@@ -1,0 +1,6 @@
+name = "Firefox profile"
+verdict = "keep"
+paths = ["{support}/Firefox"]
+what = "Your Firefox bookmarks, passwords, history and extensions."
+if_deleted = "Anything that isn't synced to a Mozilla account is lost."
+icon = "web"

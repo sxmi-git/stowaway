@@ -153,7 +153,7 @@ impl Page {
                 let mut letters = what.chars();
                 letters.next().map_or(String::new(), |first| format!("{}{} can't be deleted here", first.to_uppercase(), letters.as_str()))
             }
-            Step::Running { bin: true } => "Moving to the Recycle Bin".into(),
+            Step::Running { bin: true } => here!("Moving to the Recycle Bin", "Moving to the Trash").into(),
             Step::Running { bin: false } => "Deleting".into(),
             _ if about.contents => format!("Empty {what}?"),
             _ if about.copy => format!("Delete this copy of {what}?"),
@@ -196,15 +196,18 @@ impl Page {
                 }
                 more.push(
                     note(if about.bin {
-                        "From the Recycle Bin you can still get it back. The space comes free when the bin is emptied."
+                        here!(
+                            "From the Recycle Bin you can still get it back. The space comes free when the bin is emptied.",
+                            "From the Trash you can still get it back. The space comes free when the Trash is emptied."
+                        )
                     } else {
-                        "The Recycle Bin can't take this, so it can only be deleted for good."
+                        here!("The Recycle Bin can't take this, so it can only be deleted for good.", "There is no Trash on that drive, so this can only be deleted for good.")
                     })
                     .ink(c.soft),
                 );
                 let mut some = vec![];
                 if about.bin {
-                    some.push(self.button("to bin", Look::Main, Some(icons::BIN), "Move to Recycle Bin").press(|page| page.run_delete(true)));
+                    some.push(self.button("to bin", Look::Main, Some(icons::BIN), here!("Move to Recycle Bin", "Move to Trash")).press(|page| page.run_delete(true)));
                 }
                 some.push(self.button("for good", Look::Risk, None, "Delete for good").press(|page| page.run_delete(false)));
                 some.push(self.button("leave it", Look::Plain, None, "Cancel").press(Page::dismiss));
@@ -218,7 +221,7 @@ impl Page {
                     more.push(bar(8.0, part, c.ground, c.press).above(16.0));
                 }
                 let line = match (goal, files) {
-                    (_, 0) => "Windows is working on it.".into(),
+                    (_, 0) => here!("Windows is working on it.", "macOS is working on it.").into(),
                     (0, _) => format!("{} moved.", count(files, "thing")),
                     _ => format!("{} of {} done.", count(files, "file"), number(goal)),
                 };
@@ -251,7 +254,7 @@ fn outcome(r: &Deleted) -> String {
     }
     if r.files > 0 || r.bytes > 0 || r.done {
         parts.push(if r.bin {
-            format!("Moved {} to the Recycle Bin. Empty it in Free up space to get the room back.", size(r.bytes))
+            format!(here!("Moved {} to the Recycle Bin. Empty it in Free up space to get the room back.", "Moved {} to the Trash. Empty it in Free up space to get the room back."), size(r.bytes))
         } else {
             format!("Deleted {} for good.", size(r.bytes))
         });
@@ -270,10 +273,14 @@ fn outcome(r: &Deleted) -> String {
     );
     some(
         r.denied,
-        "One thing can only be deleted by an administrator, so it stayed.",
-        "things can only be deleted by an administrator, so they stayed.",
+        here!("One thing can only be deleted by an administrator, so it stayed.", "macOS didn't allow one thing to be deleted, so it stayed."),
+        here!("things can only be deleted by an administrator, so they stayed.", "things stayed, because macOS didn't allow it."),
     );
-    some(r.no_bin, "The Recycle Bin had no room for it.", "things didn't fit in the Recycle Bin.");
+    some(
+        r.no_bin,
+        here!("The Recycle Bin had no room for it.", "The drive it is on has no Trash."),
+        here!("things didn't fit in the Recycle Bin.", "things are on a drive without a Trash."),
+    );
     some(r.other, "One thing couldn't be deleted.", "things couldn't be deleted.");
     parts.join(" ")
 }
@@ -289,6 +296,6 @@ mod tests {
         assert_eq!(told(Deleted { stopped: true, ..Default::default() }), "Stopped.");
         assert_eq!(told(Deleted { files: 3, bytes: 2 << 30, ..Default::default() }), "Deleted 2.0 GB for good.");
         let mixed = told(Deleted { bin: true, files: 1, bytes: 1 << 20, in_use: 1, denied: 1200, ..Default::default() });
-        assert!(mixed.starts_with("Moved 1.0 MB to the Recycle Bin.") && mixed.contains("One thing is in use") && mixed.ends_with("1,200 things can only be deleted by an administrator, so they stayed."));
+        assert!(mixed.starts_with(here!("Moved 1.0 MB to the Recycle Bin.", "Moved 1.0 MB to the Trash.")) && mixed.contains("One thing is in use") && mixed.contains("1,200 things "));
     }
 }

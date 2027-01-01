@@ -1,0 +1,7 @@
+name = "App caches"
+verdict = "safe"
+paths = ["{caches}"]
+what = "Things your apps have downloaded or worked out before, kept so that they start faster."
+if_deleted = "Apps make them again as they need them, and may be slower for a while."
+how = "Close your apps first."
+icon = "temp"

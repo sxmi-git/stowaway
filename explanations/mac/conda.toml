@@ -1,0 +1,14 @@
+name = "Conda"
+verdict = "keep"
+paths = [
+    "{home}/miniconda3",
+    "{home}/anaconda3",
+    "{home}/miniforge3",
+    "{home}/opt/anaconda3",
+    "{drive}/opt/anaconda3",
+    "{drive}/opt/miniconda3",
+]
+what = "Python with its packages, and every environment you have made."
+if_deleted = "Programs that use those environments stop working."
+how = "In Terminal, \"conda clean --all\" removes downloads that are no longer needed."
+icon = "code"

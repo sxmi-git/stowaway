@@ -1,0 +1,10 @@
+name = "Safari's saved web pages"
+verdict = "safe"
+paths = [
+    "{caches}/com.apple.Safari",
+    "{library}/Containers/com.apple.Safari/Data/Library/Caches",
+]
+what = "Copies of pictures and pages, kept so that websites load faster."
+if_deleted = "Websites load a little slower once. You stay signed in."
+how = "Close Safari first."
+icon = "web"

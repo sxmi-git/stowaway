@@ -47,7 +47,10 @@ impl Page {
 
     pub(super) fn copies_page(&mut self) -> El {
         let c = self.ui.c;
-        let note = "Finds files of 1 MB and up with exactly the same contents, whatever they are called. Windows' own files are left out.";
+        let note = here!(
+            "Finds files of 1 MB and up with exactly the same contents, whatever they are called. Windows' own files are left out.",
+            "Finds files of 1 MB and up with exactly the same contents, whatever they are called. Those of macOS and inside apps are left out."
+        );
         let mut all = vec![text("Duplicates", H1, c.ink), p(note, c.soft)];
         if self.copies.working {
             let line = match (self.copies.comparing, self.copies.files) {
@@ -127,7 +130,7 @@ impl Page {
             .underlined(on)
             .id(of)
             .shrink()
-            .tip("Show in File Explorer")
+            .tip(here!("Show in File Explorer", "Show in Finder"))
             .press(move |page| page.ask(Ask::OpenSame { group: g, path: n }));
         let toss = several.then(|| {
             self.small(("toss copy", g, n), icons::BIN, (24.0, 22.0, 15.0), c.ink, c.panel.mix(c.keep, 0.3))

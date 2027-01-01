@@ -1,9 +1,11 @@
 //! Goes through every page with the made-up PC, the way somebody would.
 
 use super::demo::Stage;
+use super::demo::made_up::*;
 use super::*;
 use super::bits::figure;
 use super::slate::Cut;
+use crate::scan::SEP;
 use crate::settings::{Colour, Inside};
 use crate::ui::colour::{Colour as Paint, DARK, LIGHT, Slate};
 use crate::ui::gfx::Gfx;
@@ -13,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// Tests don't depend on the day.
 const TODAY: u64 = 1_790_000_000;
+const BIN: &str = here!("Move to Recycle Bin", "Move to Trash");
 
 fn folder() -> PathBuf {
     PathBuf::from(std::env::var("STOWAWAY_PICTURES").expect("where to?"))
@@ -30,7 +33,7 @@ fn stage() -> Stage {
 
 fn scanned() -> Stage {
     let mut stage = stage();
-    stage.press("Windows (C:)");
+    stage.press(DRIVE);
     stage.run(2500.0);
     stage
 }
@@ -43,12 +46,12 @@ fn go(stage: &mut Stage, name: &str) {
 #[test]
 fn a_drive_is_scanned_and_explained() {
     let mut s = stage();
-    assert!(s.says("Windows (C:)") && s.says("Archive (D:)"));
-    s.press("Windows (C:)");
+    assert!(s.says(DRIVE) && s.says(OTHER_DRIVE));
+    s.press(DRIVE);
     s.run(500.0);
     assert!(s.page.scan.is_some());
     s.run(2000.0);
-    for name in ["Baldur's Gate 3", "Xbox games", "Videos"] {
+    for name in ["Baldur's Gate 3", GAMES, FILMS] {
         assert!(s.says(name), "{name}");
     }
 }
@@ -56,20 +59,20 @@ fn a_drive_is_scanned_and_explained() {
 #[test]
 fn something_is_deleted() {
     let mut s = scanned();
-    s.press("NVIDIA shader cache");
+    s.press(SAFE);
     s.run(900.0);
     s.press("Delete");
     s.run(900.0);
-    assert!(s.says("Move to Recycle Bin") && s.says("Delete for good"));
+    assert!(s.says(BIN) && s.says("Delete for good"));
     // Escape closes one thing at a time.
     s.key(Key::Escape);
     s.run(500.0);
-    assert!(!s.says("Move to Recycle Bin") && s.says("Safe to delete") && s.page.pop.is_some());
+    assert!(!s.says(BIN) && s.says("Safe to delete") && s.page.pop.is_some());
     s.press("Delete");
     s.run(900.0);
-    s.press("Move to Recycle Bin");
+    s.press(BIN);
     s.run(4000.0);
-    assert!(!s.says("NVIDIA shader cache"), "it is still there");
+    assert!(!s.says(SAFE), "it is still there");
     let asked = &s.pc.borrow().asked;
     assert!(asked.iter().any(|ask| ask.starts_with("Delete {") && ask.contains("bin: true")), "{asked:?}");
     assert!(!asked.iter().any(|ask| ask.contains("bin: false")));
@@ -78,7 +81,7 @@ fn something_is_deleted() {
 #[test]
 fn a_tag_is_given_and_searched_for() {
     let mut s = scanned();
-    s.menu("Windows");
+    s.menu(SYSTEM);
     s.run(400.0);
     s.page.typed("Not mine");
     s.key(Key::Enter);
@@ -100,7 +103,7 @@ fn a_tag_says_what_something_is() {
         let f = s.page.found.clone().unwrap();
         s.page.tags.look(f.items.iter().find(|i| i.name == name).unwrap())
     };
-    assert!(s.says("Not explained yet") && kind(&s, "Old laptop") != kind(&s, "Xbox games"));
+    assert!(s.says("Not explained yet") && kind(&s, "Old laptop") != kind(&s, GAMES));
     let give = |s: &mut Stage, on: &str, tag: &str| {
         s.menu(on);
         s.run(400.0);
@@ -113,8 +116,8 @@ fn a_tag_says_what_something_is() {
     s.press("Not explained yet");
     s.run(500.0);
     give(&mut s, "Old laptop", "Games");
-    assert_eq!(kind(&s, "Old laptop"), kind(&s, "Xbox games"));
-    assert!(!s.says("Not explained yet") && s.says("Xbox games"), "the list is about nothing");
+    assert_eq!(kind(&s, "Old laptop"), kind(&s, GAMES));
+    assert!(!s.says("Not explained yet") && s.says(GAMES), "the list is about nothing");
     const TOLD: &str = "You tagged it Games. Nobody has written an explanation for it yet, so look at what's in it before you delete it.";
     // It is further down the list than can be seen.
     let i = s.page.found.as_ref().unwrap().items.iter().position(|i| i.name == "Old laptop").unwrap();
@@ -123,9 +126,10 @@ fn a_tag_says_what_something_is() {
     assert!(s.page.pop.is_some() && s.says(TOLD));
     // Taken off again while it is open.
     give(&mut s, "Old laptop", "Games");
-    assert!(s.page.pop.is_some() && !s.says(TOLD) && kind(&s, "Old laptop") != kind(&s, "Xbox games"));
+    assert!(s.page.pop.is_some() && !s.says(TOLD) && kind(&s, "Old laptop") != kind(&s, GAMES));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_notification_installs_the_newer_version() {
     let mut s = stage();
@@ -147,6 +151,21 @@ fn a_notification_installs_the_newer_version() {
     assert_eq!(asked, 1);
 }
 
+/// A Mac doesn't let an app replace itself, so the page is only opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_newer_version_can_be_downloaded() {
+    let mut s = stage();
+    s.pc.borrow_mut().newer = Some("9.9.9");
+    s.page.ask_for_news();
+    s.run(200.0);
+    assert!(s.says("Stowaway 9.9.9 is out"));
+    s.press("Download");
+    s.run(200.0);
+    assert_eq!(s.pc.borrow().asked.last().unwrap(), "Update");
+    assert_eq!(s.page.far(), Far::Nothing);
+}
+
 #[test]
 fn going_back_leads_to_the_drives() {
     const DRIVES: &str = "What do you want to look through?";
@@ -158,45 +177,45 @@ fn going_back_leads_to_the_drives() {
     // From another page, and with something open on top of each other.
     go(&mut s, "Settings");
     back(&mut s);
-    assert!(s.page.at == At::Storage && s.says("Xbox games"));
-    s.press("NVIDIA shader cache");
+    assert!(s.page.at == At::Storage && s.says(GAMES));
+    s.press(SAFE);
     s.run(900.0);
     s.press("Delete");
     s.run(900.0);
     back(&mut s);
     assert!(s.page.asking.is_none() && s.page.pop.is_some());
     back(&mut s);
-    assert!(s.page.pop.is_none() && s.says("Xbox games"));
+    assert!(s.page.pop.is_none() && s.says(GAMES));
     back(&mut s);
-    assert!(s.says(DRIVES) && !s.says("Xbox games"));
+    assert!(s.says(DRIVES) && !s.says(GAMES));
     // There is nothing before that.
     back(&mut s);
     assert!(s.says(DRIVES));
     // Twice without waiting for what closes. Then a stack opens as always.
-    s.press("Windows (C:)");
+    s.press(DRIVE);
     s.run(2500.0);
-    s.press("Xbox games");
+    s.press(GAMES);
     s.run(900.0);
     s.page.back();
     s.run(30.0);
     back(&mut s);
     assert!(s.says(DRIVES) && s.page.pop.is_none());
-    s.press("Windows (C:)");
+    s.press(DRIVE);
     s.run(2500.0);
-    s.press("Xbox games");
+    s.press(GAMES);
     s.run(900.0);
-    assert!(s.page.pop.is_some() && s.says("Forza Horizon 5"));
+    assert!(s.page.pop.is_some() && s.says(GAME[0]));
     s.key(Key::Escape);
     s.run(700.0);
 
     // Storage shows what was found, and pressed once more the drives.
     go(&mut s, "Search");
     go(&mut s, "Storage");
-    assert!(s.says("Xbox games"));
+    assert!(s.says(GAMES));
     go(&mut s, "Storage");
     assert!(s.says(DRIVES));
     // It stops a scan.
-    s.press("Windows (C:)");
+    s.press(DRIVE);
     s.run(600.0);
     assert!(s.page.scan.is_some());
     back(&mut s);
@@ -204,7 +223,7 @@ fn going_back_leads_to_the_drives() {
 
     // The keyboard does the same, and a map zooms out first.
     s.page.settings.look = Look::Tree;
-    s.press("Windows (C:)");
+    s.press(DRIVE);
     s.run(2500.0);
     s.page.zoom_in(vec![0]);
     s.run(700.0);
@@ -216,6 +235,104 @@ fn going_back_leads_to_the_drives() {
     assert!(s.page.key(Key::Left, alt));
     s.run(700.0);
     assert!(s.says(DRIVES));
+}
+
+fn with_tree(drawn: Option<f32>, colour: Colour) -> Stage {
+    let mut s = Stage::new(Settings { look: Look::Tree, colour, ..Settings::default() }, (1200.0, 790.0), drawn, TODAY);
+    s.run(300.0);
+    s.press(DRIVE);
+    s.run(2800.0);
+    s
+}
+
+/// The middle of the first block of the map with this name.
+fn block(s: &Stage, name: &str) -> Point {
+    let map = s.page.tree.as_ref().unwrap().map.clone();
+    let r = s.page.ui.rect(id("map")).unwrap();
+    let steps = |long: f32| (0..(long / 4.0) as usize).map(|n| n as f32 * 4.0 + 1.0);
+    let named = |p: &Point| map.borrow().at(*p).and_then(|spot| map.borrow().about(spot)).is_some_and(|about| about.name == name);
+    let all: Vec<Point> = steps(r.h).flat_map(|y| steps(r.w).map(move |x| (x, y))).filter(named).collect();
+    let p = all[all.len() / 2];
+    (r.x + p.0, r.y + p.1)
+}
+
+/// The pointer rests on something, and a card beside it says what that is.
+#[test]
+fn a_card_says_what_is_under_the_pointer() {
+    let mut s = with_tree(Some(1.0), Colour::Dark);
+    let at = block(&s, "Recording 1.mp4");
+    s.page.pointer_moves(Some(at));
+    s.run(40.0);
+    assert!(s.page.ui.card().is_none(), "it is there too soon");
+    s.run(300.0);
+    let card = s.page.ui.card().cloned().unwrap();
+    assert_eq!((card.title.as_str(), card.path.as_str()), ("Recording 1.mp4", format!("{HOME}{SEP}{FILMS}{SEP}Recording 1.mp4").as_str()));
+    let fact = |name: &str| card.facts.iter().find(|fact| fact.0 == name).map_or("", |fact| fact.1.as_str());
+    assert!(fact("Size").starts_with("15.3 GB (16,") && fact("Share").contains(here!("of Videos, 2.6% of C:", "of Movies, 2.6% of Macintosh HD")), "{:?}", card.facts);
+    assert_eq!((fact("Type"), fact("Changed").len() > 8, fact("In full")), (".mp4", true, ""));
+    assert_eq!(card.note.unwrap().1, "Your call");
+    // From one to the next there is no wait.
+    s.page.pointer_moves(Some(block(&s, "Recording 2.mp4")));
+    s.step(16.0);
+    assert_eq!(s.page.ui.card().unwrap().title, "Recording 2.mp4");
+    // It goes when something is pressed, and when the pointer is elsewhere.
+    s.press_at(at, 1);
+    s.run(300.0);
+    assert!(s.page.ui.card().is_none());
+    s.page.pointer_moves(Some((at.0 + 1.0, at.1)));
+    s.run(300.0);
+    assert!(s.page.ui.card().is_some());
+    s.page.pointer_moves(None);
+    s.run(300.0);
+    assert!(s.page.ui.card().is_none());
+
+    // The list does the same, a little later.
+    let line = s.page.ui.find_text(TOP).unwrap().middle();
+    s.page.pointer_moves(Some(line));
+    s.run(300.0);
+    assert!(s.page.ui.card().is_none());
+    s.run(300.0);
+    let card = s.page.ui.card().unwrap();
+    assert_eq!((card.path.as_str(), card.facts.len()), (format!("{BASE}{SEP}{TOP}").as_str(), 3));
+    assert!(card.facts[1].1.ends_with(here!(" of C:", " of Macintosh HD")), "{:?}", card.facts);
+    assert!(s.page.ui.next().is_none_or(|ms| ms > 1.0), "it never stands still");
+}
+
+#[test]
+fn the_map_can_be_made_larger() {
+    let mut s = with_tree(None, Colour::Dark);
+    let high = |s: &Stage| s.page.ui.rect(id("map")).unwrap().h;
+    let was = high(&s);
+    let at = s.page.ui.rect(id("divide")).unwrap().middle();
+    let drag = |s: &mut Stage, from: Point, to: Point| {
+        s.page.pointer_down(from, Mods::default(), 1);
+        s.step(16.0);
+        s.page.pointer_moves(Some(to));
+        s.step(16.0);
+        s.page.pointer_up(to);
+        s.run(600.0);
+    };
+    drag(&mut s, at, (at.0, at.1 - 100.0));
+    assert!((high(&s) - was - 100.0).abs() < 1.0, "{was} to {}", high(&s));
+    assert!((s.page.ui.rect(id("divide")).unwrap().middle().1 - at.1 + 100.0).abs() < 1.0);
+    // All the way up the list goes away, and back it comes.
+    drag(&mut s, (at.0, at.1 - 100.0), (at.0, 40.0));
+    assert!(s.page.ui.rect(id("lines")).is_none() && s.page.settings.split == 0.0);
+    s.page.press(id(("small", "map only")));
+    s.run(600.0);
+    assert!(s.page.ui.rect(id("lines")).is_some() && (high(&s) - was).abs() < 1.0);
+    s.page.press(id(("small", "map only")));
+    s.run(600.0);
+    assert!(s.page.ui.rect(id("lines")).is_none() && high(&s) > was + 200.0);
+    let top = s.page.ui.rect(id("divide")).unwrap().middle();
+    s.press_at(top, 2);
+    s.run(600.0);
+    assert!((high(&s) - was).abs() < 1.0);
+    // And down, until only the list is there.
+    drag(&mut s, at, (at.0, 760.0));
+    assert!(s.page.ui.rect(id("map")).is_none() && s.page.ui.rect(id("lines")).is_some());
+    let saved = s.pc.borrow().asked.iter().filter(|ask| ask.starts_with("Save")).count();
+    assert!(saved >= 4, "{saved}");
 }
 
 /// Everything that has a name in the menu opens, in both colours and at the
@@ -248,7 +365,7 @@ fn pictures_of_every_page() {
         let kind = word(colour);
         let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("{name}-{part}-{kind}.png")));
         keep(&mut s, "start");
-        s.press("Windows (C:)");
+        s.press(DRIVE);
         s.run(420.0);
         keep(&mut s, "scanning");
         s.run(2600.0);
@@ -256,7 +373,7 @@ fn pictures_of_every_page() {
         if tree {
             return;
         }
-        s.press("Xbox games");
+        s.press(GAMES);
         s.run(1200.0);
         keep(&mut s, "inside");
         s.key(Key::Escape);
@@ -276,6 +393,43 @@ fn pictures_of_every_page() {
     });
 }
 
+/// The map in every size, and the card.
+#[test]
+#[ignore]
+fn pictures_of_the_map() {
+    let folder = folder();
+    let shot = |colour: Colour| {
+        let mut s = with_tree(Some(1.5), colour);
+        let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("map-{part}-{}.png", word(colour))));
+        keep(&mut s, "whole");
+        for name in ["Recording 3.mp4", here!("System32", "Frameworks"), here!("Baldurs Gate 3", "Steam")] {
+            let at = block(&s, name);
+            s.page.pointer_moves(Some(at));
+            s.run(400.0);
+            keep(&mut s, &format!("card-{name}"));
+        }
+        let line = s.page.ui.find_text("Users").unwrap().middle();
+        s.page.pointer_moves(Some(line));
+        s.run(700.0);
+        keep(&mut s, "card-line");
+        s.page.press(id(("small", "map only")));
+        for n in 0..4 {
+            s.run(85.0);
+            keep(&mut s, &format!("grows-{n}"));
+        }
+        s.run(600.0);
+        s.page.pointer_moves(None);
+        s.run(300.0);
+        keep(&mut s, "large");
+    };
+    std::thread::scope(|all| {
+        for colour in [Colour::Dark, Colour::Light] {
+            let shot = &shot;
+            all.spawn(move || shot(colour));
+        }
+    });
+}
+
 /// The boxes and what else is only there for a moment.
 #[test]
 #[ignore]
@@ -284,7 +438,7 @@ fn pictures_of_the_rest() {
     let scanned = |settings: Settings, size: (f32, f32)| {
         let mut s = Stage::new(settings, size, Some(1.0), TODAY);
         s.run(300.0);
-        s.press("Windows (C:)");
+        s.press(DRIVE);
         s.run(2800.0);
         s
     };
@@ -292,12 +446,12 @@ fn pictures_of_the_rest() {
     let boxes = |colour: Colour| {
         let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("box-{part}-{}.png", word(colour))));
         let mut s = scanned(Settings { colour, ..Settings::default() }, whole);
-        s.menu("Videos");
+        s.menu(FILMS);
         s.run(500.0);
         keep(&mut s, "tags");
         s.key(Key::Escape);
         s.run(500.0);
-        s.press("NVIDIA shader cache");
+        s.press(SAFE);
         s.run(1600.0);
         keep(&mut s, "about");
         s.press("Delete");
@@ -324,7 +478,7 @@ fn pictures_of_the_rest() {
     let lists = |colour: Colour| {
         let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("box-{part}-{}.png", word(colour))));
         let mut s = scanned(Settings { colour, inside: Inside::List, ..Settings::default() }, whole);
-        s.press("Xbox games");
+        s.press(GAMES);
         s.run(1200.0);
         keep(&mut s, "list");
         s.key(Key::Escape);
@@ -345,7 +499,7 @@ fn pictures_of_the_rest() {
         let mut s = scanned(Settings { look, colour: Colour::Dark, ..Settings::default() }, (820.0, 560.0));
         s.keep(&folder.join(format!("small-{name}.png")));
         if matches!(look, Look::Explained) {
-            s.press("Xbox games");
+            s.press(GAMES);
             s.run(1200.0);
             s.keep(&folder.join("small-inside.png"));
             s.key(Key::Escape);
@@ -379,7 +533,7 @@ fn pictures_of_the_readme() {
     let scanned = |settings: Settings, tall: f32, scale: f32| {
         let mut s = Stage::new(settings, (1200.0, tall), Some(scale), today);
         s.run(300.0);
-        s.press("Windows (C:)");
+        s.press(DRIVE);
         s.run(2800.0);
         s
     };
@@ -394,7 +548,7 @@ fn pictures_of_the_readme() {
         keep(&mut s, "tags", colour);
         s.key(Key::Escape);
         s.run(500.0);
-        s.press("NVIDIA shader cache");
+        s.press(SAFE);
         s.run(1200.0);
         s.press("Delete");
         s.run(900.0);
@@ -421,8 +575,11 @@ fn pictures_of_the_readme() {
             s.key(Key::Right);
             s.run(300.0);
         }
-        s.press("Videos");
+        s.press(FILMS);
         s.run(700.0);
+        let film = block(&s, "Recording 4.mp4");
+        s.page.pointer_moves(Some(film));
+        s.run(500.0);
         keep(&mut s, "map", colour);
     };
     std::thread::scope(|all| {
@@ -437,7 +594,7 @@ fn pictures_of_the_readme() {
     });
 }
 
-/// Xbox games is opened, looked at and closed again, thirty pictures a second.
+/// The games are opened, looked at and closed again, thirty pictures a second.
 /// A list beside them says where the pointer was in each.
 fn film(mut s: Stage, folder: &Path) {
     const EACH: f64 = 1000.0 / 30.0;
@@ -462,7 +619,7 @@ fn film(mut s: Stage, folder: &Path) {
     s.page.pointer_moves(Some(rest));
     s.run(700.0);
     shoot(&mut s, rest, false, 1100.0);
-    let name = s.page.ui.find_text("Xbox games").unwrap().middle();
+    let name = s.page.ui.find_text(GAMES).unwrap().middle();
     let game = (name.0 + 60.0, name.1 + 8.0);
     glide(&mut s, &mut shoot, rest, game, 16);
     s.page.pointer_down(game, Mods::default(), 1);
@@ -473,25 +630,25 @@ fn film(mut s: Stage, folder: &Path) {
         s.step(EACH);
         shoot(&mut s, game, false, if i == 26 { 600.0 } else { EACH });
     }
-    let halo = s.page.ui.find_text("Halo Infinite").unwrap().middle();
-    let forza = s.page.ui.find_text("Forza Horizon 5").unwrap().middle();
-    glide(&mut s, &mut shoot, game, forza, 14);
+    let second = s.page.ui.find_text(GAME[1]).unwrap().middle();
+    let first = s.page.ui.find_text(GAME[0]).unwrap().middle();
+    glide(&mut s, &mut shoot, game, first, 14);
     for _ in 0..8 {
         s.step(EACH);
-        shoot(&mut s, forza, false, EACH);
+        shoot(&mut s, first, false, EACH);
     }
-    glide(&mut s, &mut shoot, forza, halo, 10);
+    glide(&mut s, &mut shoot, first, second, 10);
     for _ in 0..10 {
         s.step(EACH);
-        shoot(&mut s, halo, false, EACH);
+        shoot(&mut s, second, false, EACH);
     }
-    shoot(&mut s, halo, false, 1300.0);
+    shoot(&mut s, second, false, 1300.0);
     s.key(Key::Escape);
     for _ in 0..20 {
         s.step(EACH);
-        shoot(&mut s, halo, false, EACH);
+        shoot(&mut s, second, false, EACH);
     }
-    glide(&mut s, &mut shoot, halo, rest, 14);
+    glide(&mut s, &mut shoot, second, rest, 14);
     std::fs::write(folder.join("list.txt"), list).unwrap();
 }
 
@@ -522,7 +679,7 @@ fn cover(folder: &Path) {
     };
     draw("cover", SIZE, &|g, l, c| {
         line(g, l, "Stowaway", Font { tight: 0.6, ..figure(62.0, 76.0) }, (0.0, 70.0), c.ink);
-        for (i, text) in ["See what is filling up your PC,", "and what you can delete."].iter().enumerate() {
+        for (i, text) in ["See what is filling up your computer,", "and what you can delete."].iter().enumerate() {
             line(g, l, text, Font::new(21.0, 30.0), (3.0, 156.0 + i as f32 * 30.0), c.soft);
         }
         const X: f32 = 548.0;
@@ -530,7 +687,7 @@ fn cover(folder: &Path) {
         let parts = [
             (c.safe, 22.0, "Safe to delete", "Comes back when needed"),
             (c.yours, 74.0, "Your call", "Games, videos, downloads"),
-            (c.keep, 34.0, "Leave alone", "Windows and what it needs"),
+            (c.keep, 34.0, "Leave alone", "What the system needs"),
             (c.unknown, 26.0, "Not explained yet", "Give it a tag of your own"),
         ];
         const GAP: f32 = 17.0;
@@ -548,9 +705,49 @@ fn cover(folder: &Path) {
             line(g, l, about, Font::new(12.0, 17.0), (X + A + 32.0, middle), c.soft);
         }
     });
-    draw("download", BUTTON, &|g, l, c| {
-        g.fill(&Rect::new(0.0, 0.0, BUTTON.0, BUTTON.1), 8.0, c.press);
-        g.icon(icons::DOWN, &Rect::new(20.0, 14.0, 20.0, 20.0), c.press_ink, None);
-        line(g, l, "Download for Windows", Font { weight: 600, ..Font::new(16.0, 22.0) }, (50.0, 13.0), c.press_ink);
-    });
+    for (name, words) in [("download", "Download for Windows"), ("download-mac", "Download for Mac")] {
+        draw(name, BUTTON, &|g, l, c| {
+            let text = l.shape(words, Font { weight: 600, ..Font::new(16.0, 22.0) }, None, Wrap::Cut, Side::Left, &vec![]);
+            let left = (BUTTON.0 - text.w - 30.0) / 2.0;
+            g.fill(&Rect::new(0.0, 0.0, BUTTON.0, BUTTON.1), 8.0, c.press);
+            g.icon(icons::DOWN, &Rect::new(left, 14.0, 20.0, 20.0), c.press_ink, None);
+            g.letters(&text, (left + 30.0, 13.0), c.press_ink);
+        });
+    }
+}
+
+/// What stands for the app on a Mac, where icons are tiles. Drawn like `cover`.
+#[test]
+#[ignore]
+fn pictures_of_the_icon() {
+    const SHARP: f32 = 4.0;
+    const TILE: (f32, f32) = (25.0, 206.0);
+    let folder = folder();
+    for (on, ground) in [("black", Paint::hex(0)), ("white", Paint::WHITE)] {
+        let mut g = Gfx::for_picture((1024, 1024), SHARP).unwrap();
+        g.begin(ground);
+        let (at, a) = TILE;
+        for i in 0..64 {
+            // Lighter at the top, a line at a time inside the tile.
+            let part = i as f32 / 63.0;
+            g.layer(1.0, Some((&Rect::new(at, at, a, a), 46.0)));
+            g.fill(&Rect::new(at, at + a * i as f32 / 64.0, a, a / 64.0 + 0.5), 0.0, Paint::hex(0x36414b).mix(Paint::hex(0x1a2026), part));
+            g.unlayer();
+        }
+        const A: f32 = 70.0;
+        let parts: [(u32, f32, f32); 4] = [(0x8dbba0, 25.0, 0.0), (0x74879a, 25.0, 3.0), (0xb09c6c, 27.0, -3.0), (0xa9685c, 28.0, 0.0)];
+        let mut tops = vec![];
+        let mut y = 79.0;
+        for part in &parts {
+            tops.push(y);
+            y += part.1 + 2.0;
+        }
+        slate::shadow(&mut g, (128.0, y - 4.0), A * 0.9);
+        for (i, (colour, thick, aside)) in parts.iter().enumerate().rev() {
+            let cut = Cut { a: A - aside.abs() / 2.0, thick: *thick, colour: Paint::hex(*colour), seed: i as u32 + 5, glow: 0.02 };
+            slate::slab(&mut g, (128.0 + aside, tops[i]), cut);
+        }
+        g.end().unwrap();
+        super::demo::keep(&g, &folder.join(format!("icon-{on}.png")));
+    }
 }

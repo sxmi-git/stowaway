@@ -1,4 +1,4 @@
-//! A made-up PC to try the pages with. It answers what the page asks for, a
+//! A made-up PC, or a Mac, to try the pages with. It answers what the page asks for, a
 //! little later, the way the program does. The clock belongs to the test, and
 //! no window is opened.
 
@@ -6,11 +6,17 @@ use super::*;
 use crate::app::Thing;
 use crate::explain::Item;
 use crate::query::Order;
+use crate::scan::SEP;
 use crate::ui::gfx::Gfx;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+#[cfg_attr(windows, path = "demo/pc.rs")]
+#[cfg_attr(target_os = "macos", path = "demo/mac.rs")]
+pub mod made_up;
+use made_up::*;
 
 pub const GB: f64 = (1u64 << 30) as f64;
 const MB: f64 = (1u64 << 20) as f64;
@@ -20,69 +26,15 @@ const FILES: f64 = 1076.0;
 /// Name, verdict, GB, icon, tool, path, what it is, what happens, how.
 type Row = (&'static str, &'static str, f64, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
 
-#[rustfmt::skip]
-const ITEMS: &[Row] = &[
-    ("Baldur's Gate 3", "yours", 146.0, "game", "", r"C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3",
-     "A game installed through Steam.",
-     "You download it again to play. Many games keep saves online or in Documents, but some keep them in this folder.", "In Steam, right-click the game, then Manage > Uninstall."),
-    ("Xbox games", "yours", 212.0, "game", "", r"C:\XboxGames\Forza Horizon 5",
-     "Installed through the Xbox app.",
-     "The game breaks and Windows still thinks it is installed.", "Uninstall games in the Xbox app."),
-    ("Videos", "yours", 61.2, "film", "", r"C:\Users\sam\Videos",
-     "Your videos. Screen and game recordings usually land here.",
-     "This may be the only copy.", "Old recordings are often the largest. Moving them to another drive frees the same space."),
-    ("iPhone and iPad backups", "yours", 38.4, "phone", "", r"C:\Users\sam\Apple\MobileSync\Backup",
-     "Full backups of an iPhone or iPad made on this PC.",
-     "You can't restore a device from them. This may be the only copy of older photos and messages.", ""),
-    ("Windows", "keep", 24.1, "system", "", r"C:\Windows",
-     "Windows itself. Parts with their own explanation, such as downloaded updates, are listed separately.",
-     "The PC stops working.", ""),
-    ("Capture", "unknown", 17.8, "folder", "", r"C:\Users\sam\Capture",
-     "",
-     "", ""),
-    ("Page file", "keep", 14.0, "memory", "page-file", r"C:\pagefile.sys",
-     "Disk space Windows uses when memory runs short. It can't be compressed, but it can be given a smaller limit.",
-     "Windows won't let you while it is running. Without it, demanding programs can crash.", ""),
-    ("Hibernation file", "yours", 12.7, "memory", "hibernation", r"C:\hiberfil.sys",
-     "Holds what is in memory while the PC hibernates. Fast start-up uses it too.",
-     "You lose hibernation and fast start-up.", ""),
-    ("NVIDIA shader cache", "safe", 11.3, "game", "", r"C:\Users\sam\AppData\Local\NVIDIA\DXCache",
-     "Graphics code the NVIDIA driver prepares once for each game.",
-     "It is made again. Games may stutter the first time you play.", ""),
-    ("Downloads", "yours", 9.6, "down", "", r"C:\Users\sam\Downloads",
-     "Everything you have downloaded from the web.",
-     "Whatever you delete is gone unless you can download it again.", "Sort the folder by size and start with old installers and ZIP files."),
-    ("Temporary files", "safe", 8.2, "temp", "", r"C:\Users\sam\AppData\Local\Temp",
-     "Scratch files programs leave behind. They are meant to be thrown away.",
-     "Nothing, as long as your programs are closed. Windows refuses to delete the ones in use.", ""),
-    ("Windows Installer files", "keep", 7.4, "system", "", r"C:\Windows\Installer",
-     "Setup files Windows keeps so that installed programs can be updated, repaired and removed.",
-     "Some programs can no longer be updated or uninstalled.", ""),
-    ("Old laptop", "unknown", 6.6, "folder", "", r"C:\Users\sam\Old laptop",
-     "",
-     "", ""),
-    ("Downloaded Windows updates", "safe", 4.9, "system", "", r"C:\Windows\SoftwareDistribution\Download",
-     "Update files that Windows has downloaded. Most have already been installed.",
-     "Windows downloads again anything it still needs.", ""),
-    ("Recycle Bin", "yours", 3.1, "bin", "recycle-bin", r"C:\$Recycle.Bin",
-     "Files you have deleted but can still get back.",
-     "They are gone for good.", ""),
-    ("Discord's saved pictures", "safe", 0.9, "chat", "", r"C:\Users\sam\AppData\Roaming\discord\Cache",
-     "Pictures and videos you have scrolled past in Discord.",
-     "Discord loads them again when you see them.", ""),
-];
-
-const XBOX: [&str; 5] = ["Forza Horizon 5", "Halo Infinite", "Sea of Thieves", "Grounded", "Minecraft for Windows"];
-
 fn items() -> Vec<Item> {
     let item = |&(name, verdict, gb, icon, tool, path, what, gone, how): &Row| {
-        let paths = if name == "Xbox games" { XBOX.map(|game| format!(r"C:\XboxGames\{game}")).to_vec() } else { vec![path.to_string()] };
+        let paths = if name == GAMES { GAME.map(|game| format!("{GAMES_AT}{SEP}{game}")).to_vec() } else { vec![path.to_string()] };
         let can = matches!(verdict, "safe" | "unknown") || name == "iPhone and iPad backups";
         serde_json::from_value(json!({
             "name": name, "verdict": verdict, "size": (gb * GB) as u64, "files": (gb * FILES).round() as u64, "paths": paths,
             "what": what, "if_deleted": gone, "how": how, "icon": icon, "tool": if tool.is_empty() { None } else { Some(tool) },
             "pattern": if name == "Capture" { "{home}/Capture" } else { "" },
-            "compress": (verdict == "yours" && tool != "hibernation" && tool != "recycle-bin") || name == "Capture", "delete": can,
+            "compress": cfg!(windows) && (verdict == "yours" && tool != "hibernation" && tool != "recycle-bin" || name == "Capture"), "delete": can,
         }))
         .unwrap()
     };
@@ -90,13 +42,15 @@ fn items() -> Vec<Item> {
 }
 
 #[derive(Clone, Default)]
-struct Folder {
+pub struct Folder {
     name: String,
     size: f64,
     files: u64,
     file: bool,
     gone: bool,
     kids: Vec<Folder>,
+    /// The types of what is too small to have a name here.
+    rest: Vec<(String, u64)>,
 }
 
 fn file(name: &str, gb: f64) -> Folder {
@@ -104,10 +58,16 @@ fn file(name: &str, gb: f64) -> Folder {
 }
 
 fn dir<const N: usize>(name: &str, kids: [Vec<Folder>; N]) -> Vec<Folder> {
-    let mut kids = kids.concat();
+    let (rest, mut kids): (Vec<_>, Vec<_>) = kids.concat().into_iter().partition(|k| k.name.is_empty());
     kids.sort_by(|a, b| b.size.total_cmp(&a.size));
-    let size = kids.iter().map(|k| k.size).sum::<f64>() + 40.0 * MB;
-    vec![Folder { name: name.into(), size, files: (size / GB * FILES).round() as u64, kids, ..Default::default() }]
+    let size = kids.iter().chain(&rest).map(|k| k.size).sum::<f64>() + 40.0 * MB;
+    let rest = rest.into_iter().flat_map(|k| k.rest).collect();
+    vec![Folder { name: name.into(), size, files: (size / GB * FILES).round() as u64, kids, rest, ..Default::default() }]
+}
+
+/// Files that are too small to be there one by one.
+fn small(gb: f64, kinds: &[(&str, f64)]) -> Vec<Folder> {
+    vec![Folder { size: gb * GB, rest: kinds.iter().map(|(kind, part)| (kind.to_string(), (gb * part * GB) as u64)).collect(), ..Default::default() }]
 }
 
 /// So many files that take up so much together, each smaller than the last.
@@ -115,43 +75,6 @@ fn many(n: usize, start: &str, kind: &str, gb: f64) -> Vec<Folder> {
     let part = |i: usize| 1.0 / (i as f64 + 1.5);
     let all: f64 = (0..n).map(part).sum();
     (0..n).map(|i| file(&format!("{start} {}.{kind}", i + 1), gb * part(i) / all)).collect()
-}
-
-#[rustfmt::skip]
-fn everything() -> Folder {
-    let one = |name, gb| vec![file(name, gb)];
-    dir("", [
-        dir("Program Files (x86)", [dir("Steam", [dir("steamapps", [dir("common", [dir("Baldurs Gate 3", [
-            dir("Data", [many(24, "Textures", "pak", 145.0)]), dir("bin", [one("bg3.exe", 0.5), one("engine.dll", 0.3)]),
-        ])])])])]),
-        dir("Program Files", [many(6, "library", "dll", 7.6)]),
-        dir("XboxGames", [
-            dir("Forza Horizon 5", [dir("Content", [dir("media", [many(16, "Tracks", "zip", 96.0)]), dir("audio", [many(9, "Radio", "bank", 14.5)]), one("ForzaHorizon5.exe", 0.4)])]),
-            dir("Halo Infinite", [dir("Content", [dir("deploy", [many(18, "module", "bin", 46.0)]), one("HaloInfinite.exe", 0.2)])]),
-            dir("Sea of Thieves", [dir("Content", [many(12, "Athena", "pak", 38.4)])]),
-            dir("Grounded", [dir("Content", [many(7, "Maine", "pak", 11.6)])]),
-            dir("Minecraft for Windows", [dir("Content", [many(6, "data", "bin", 1.7)])]),
-        ]),
-        dir("Users", [dir("sam", [
-            dir("Videos", [many(14, "Recording", "mp4", 61.16)]),
-            dir("Apple", [dir("MobileSync", [dir("Backup", [many(8, "Backup", "zip", 38.32)])])]),
-            dir("Capture", [many(6, "Take", "wav", 17.76)]),
-            dir("Downloads", [many(8, "setup", "exe", 9.56)]),
-            dir("Old laptop", [dir("Desktop", [many(40, "Scan", "pdf", 3.2)]), dir("Documents", [many(40, "Notes", "docx", 3.28)])]),
-            dir("Pictures", [many(9, "Panorama", "tif", 5.6)]),
-            dir("AppData", [
-                dir("Local", [dir("NVIDIA", [dir("DXCache", [many(12, "shaders", "bin", 11.2)])]), dir("Temp", [many(7, "part", "tmp", 8.1)])]),
-                dir("Roaming", [dir("discord", [dir("Cache", [many(3, "data", "bin", 0.8)])])]),
-            ]),
-        ])]),
-        dir("Windows", [
-            dir("System32", [many(9, "driver", "dll", 14.0)]), dir("WinSxS", [many(5, "part", "cab", 9.8)]),
-            dir("Installer", [many(6, "setup", "msi", 7.3)]), dir("SoftwareDistribution", [dir("Download", [many(4, "update", "cab", 4.8)])]),
-        ]),
-        dir("$Recycle.Bin", [many(3, "old", "zip", 3.0)]),
-        one("pagefile.sys", 14.0), one("hiberfil.sys", 12.7),
-    ])
-    .remove(0)
 }
 
 struct Hit {
@@ -205,33 +128,35 @@ impl Pc {
             for (i, kid) in folder.kids.iter().enumerate() {
                 let days = ((i * 37 + (all.len() + 1) * 11) % 900) as u64;
                 all.push(Hit { at: (1, all.len() as u32), name: kid.name.clone(), place: place.into(), size: kid.size as u64, time: today - days * 86400, folder: !kid.file });
-                list(all, kid, &format!(r"{place}\{}", kid.name), today);
+                list(all, kid, &format!("{place}{SEP}{}", kid.name), today);
             }
         }
         let root = everything();
         let mut hits = vec![];
-        list(&mut hits, &root, "C:", today);
+        list(&mut hits, &root, BASE, today);
         let mut items = items();
-        let games: f64 = root.kids.iter().find(|k| k.name == "XboxGames").unwrap().kids.iter().map(|k| k.size).sum();
-        items.iter_mut().find(|i| i.name == "Xbox games").unwrap().size = games as u64;
+        let games: u64 = GAME.iter().map(|game| hits.iter().find(|h| h.name == *game).unwrap().size).sum();
+        items.iter_mut().find(|i| i.name == GAMES).unwrap().size = games;
         items.sort_by_key(|i| std::cmp::Reverse(i.size));
         let size = |name: &str| hits.iter().find(|h| h.name == name).unwrap().size;
-        let group = |name: &str, places: &[&str]| (size(name), places.iter().map(|p| format!(r"C:\Users\sam\{p}\{name}")).collect::<Vec<_>>());
+        let near = |place: &str| format!("{HOME}/{place}").replace('/', std::path::MAIN_SEPARATOR_STR);
+        let group = |name: &str, places: &[&str]| (size(name), places.iter().map(|p| near(&format!("{p}/{name}"))).collect::<Vec<_>>());
         let mut groups = vec![
-            group("Panorama 4.tif", &["Pictures", r"Downloads\phone"]),
-            group("Recording 6.mp4", &["Videos", r"Desktop\to edit"]),
-            group("setup 3.exe", &["Downloads", r"Downloads\old", "Desktop"]),
+            group("Panorama 4.tif", &["Pictures", "Downloads/phone"]),
+            group("Recording 6.mp4", &[FILMS, "Desktop/to edit"]),
+            group(here!("setup 3.exe", "setup 3.dmg"), &["Downloads", "Downloads/old", "Desktop"]),
         ];
         groups.sort_by_key(|g| std::cmp::Reverse(g.0 * g.1.len() as u64));
+        let backups = here!("Apple/MobileSync/Backup", "Library/Application Support/MobileSync/Backup");
         let tags = [
-            (r"c:\users\sam\capture", vec!["Music", "Band practice"]),
-            (r"c:\users\sam\videos", vec!["Check later"]),
-            (r"c:\users\sam\downloads", vec!["Can go"]),
-            (r"c:\users\sam\pictures", vec!["Photos", "Keep"]),
-            (r"c:\xboxgames\grounded", vec!["Can go"]),
-            (r"c:\users\sam\apple\mobilesync\backup", vec!["Backups"]),
+            (near("Capture"), vec!["Music", "Band practice"]),
+            (near(FILMS), vec!["Check later"]),
+            (near("Downloads"), vec!["Can go"]),
+            (near("Pictures"), vec!["Photos", "Keep"]),
+            (format!("{GAMES_AT}{SEP}{}", GAME[3]), vec!["Can go"]),
+            (near(backups), vec!["Backups"]),
         ];
-        let tags = tags.into_iter().map(|(path, tags)| (path.to_string(), tags.into_iter().map(String::from).collect())).collect();
+        let tags = tags.into_iter().map(|(path, tags)| (path.to_lowercase(), tags.into_iter().map(String::from).collect())).collect();
         Pc {
             due: vec![],
             now: 0.0,
@@ -265,7 +190,7 @@ impl Pc {
     }
 
     fn path(&self, node: &[usize]) -> String {
-        (1..=node.len()).fold("C:".into(), |path, n| format!(r"{path}\{}", self.at(&node[..n]).name))
+        (1..=node.len()).fold(BASE.into(), |path, n| format!("{path}{SEP}{}", self.at(&node[..n]).name))
     }
 
     fn node_of(&self, path: &str) -> Vec<usize> {
@@ -275,7 +200,7 @@ impl Pc {
             folder = &folder.kids[i];
             i
         };
-        path.split('\\').skip(1).map(find).collect()
+        path.split(SEP).skip(1).map(find).collect()
     }
 
     fn kids(&self, node: &[usize]) -> Value {
@@ -290,37 +215,32 @@ impl Pc {
 
     fn drives(&self) -> Value {
         json!([
-            { "letter": "C:", "label": "Windows", "total": (931.0 * GB) as u64, "free": self.free as u64, "fixed": true },
-            { "letter": "D:", "label": "Archive", "total": (1863.0 * GB) as u64, "free": (1204.0 * GB) as u64, "fixed": true },
+            { "letter": BASE, "label": LABEL, "total": (931.0 * GB) as u64, "free": self.free as u64, "fixed": true },
+            { "letter": OTHER, "label": "Archive", "total": (1863.0 * GB) as u64, "free": (1204.0 * GB) as u64, "fixed": true },
         ])
     }
 
     fn found(&self) -> Value {
-        const TYPES: [(&str, f64, u64); 11] = [
-            ("pak", 195.0, 1012), ("zip", 137.3, 230), ("mp4", 61.1, 96), ("bin", 59.7, 8062), ("sys", 27.2, 940), ("dll", 21.9, 30211),
-            ("wav", 17.7, 58), ("cab", 14.6, 1630), ("bank", 14.5, 9), ("exe", 10.6, 2212), ("", 3.0, 40122),
-        ];
         let types: Vec<_> = TYPES.iter().map(|(name, gb, files)| json!({ "name": name, "size": (gb * GB) as u64, "files": files })).collect();
         let small = (14.0 * GB) as u64;
         let counted = self.items.iter().map(|i| i.size).sum::<u64>() + small;
-        json!({ "base": "C:", "drive": self.drives()[0], "whole": true, "items": self.items, "small": small, "counted": counted, "files": 402118, "types": types })
+        json!({ "base": BASE, "drive": self.drives()[0], "whole": true, "items": self.items, "small": small, "counted": counted, "files": 402118, "types": types })
     }
 
     fn changes() -> Value {
-        const ALL: [(&str, f64, f64); 6] = [
-            (r"Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3", 118.0, 146.0), (r"Users\sam\Videos", 43.7, 61.2),
-            (r"Users\sam\AppData\Local\Temp", 1.1, 8.2), ("Windows.old", 21.4, 0.0), (r"Users\sam\Capture", 0.0, 17.8), (r"Users\sam\Downloads", 12.9, 9.6),
-        ];
-        let mut all = ALL.to_vec();
+        let mut all = CHANGES.to_vec();
         all.sort_by(|a, b| (b.2 - b.1).abs().total_cmp(&(a.2 - a.1).abs()));
-        all.iter().map(|(path, was, now)| json!({ "path": format!(r"C:\{path}"), "was": (was * GB) as u64, "now": (now * GB) as u64 })).collect()
+        all.iter().map(|(path, was, now)| json!({ "path": format!("{BASE}{SEP}{path}"), "was": (was * GB) as u64, "now": (now * GB) as u64 })).collect()
     }
 
     fn doom(&mut self, paths: Vec<String>, bytes: f64, gone: Gone, more: Value) {
-        const OFF: [&str; 5] = [r"C:\pagefile.sys", r"C:\hiberfil.sys", r"C:\Users", r"C:\Users\sam", r"C:\Program Files (x86)"];
         let mut all = json!({ "paths": paths.iter().take(5).collect::<Vec<_>>(), "many": paths.len(), "copy": false });
-        if paths[0].starts_with(r"C:\Windows") || OFF.contains(&paths[0].as_str()) {
-            all["problem"] = "This belongs to Windows, so it is off limits. Deleting it can stop the PC starting.".into();
+        if paths[0].starts_with(OFF[0]) || OFF.contains(&paths[0].as_str()) {
+            all["problem"] = here!(
+                "This belongs to Windows, so it is off limits. Deleting it can stop the PC starting.",
+                "This belongs to macOS, so it is off limits. Deleting it can stop the Mac starting."
+            )
+            .into();
             return self.tell("doomed", all);
         }
         let files = ((bytes / GB * FILES).round() as u64).max(1);
@@ -365,7 +285,7 @@ impl Pc {
             Gone::Node(node) => {
                 let path = self.path(&node);
                 all["cuts"] = json!([self.cut(&node)]);
-                if let Some(i) = self.items.iter().position(|i| i.paths.iter().any(|p| format!(r"{path}\").starts_with(&format!(r"{p}\")))) {
+                if let Some(i) = self.items.iter().position(|i| i.paths.iter().any(|p| format!("{path}{SEP}").starts_with(&format!("{p}{SEP}")))) {
                     let item = &mut self.items[i];
                     item.size -= bytes as u64;
                     item.paths.retain(|p| *p != path);
@@ -387,7 +307,7 @@ impl Pc {
             Thing::Item(i, None) => self.items[*i].paths.clone(),
             Thing::Item(i, Some(n)) => vec![self.items[*i].paths[*n].clone()],
             Thing::Node(node) => vec![self.path(node)],
-            Thing::Hits(list) => self.hits.iter().filter(|h| list.contains(&h.at)).map(|h| format!(r"{}\{}", h.place, h.name)).collect(),
+            Thing::Hits(list) => self.hits.iter().filter(|h| list.contains(&h.at)).map(|h| format!("{}{SEP}{}", h.place, h.name)).collect(),
             Thing::Same(group, path) => vec![self.groups[*group].1[*path].clone()],
         }
     }
@@ -400,7 +320,7 @@ impl Pc {
         let plain = tag.map_or(text.clone(), |tag| text.replace(&format!("tag:\"{tag}\""), "").replace(&format!("tag:{tag}"), ""));
         let words: Vec<&str> = plain.split_whitespace().filter(|w| !w.contains(':')).collect();
         let fits = |h: &&Hit| {
-            let tags = self.tags.get(&format!(r"{}\{}", h.place, h.name).to_lowercase());
+            let tags = self.tags.get(&format!("{}{SEP}{}", h.place, h.name).to_lowercase());
             words.iter().all(|w| h.name.to_lowercase().contains(w))
                 && (!words.is_empty() || tag.is_some() || !h.folder)
                 && (!text.contains("video:") || h.name.ends_with("mp4"))
@@ -417,7 +337,7 @@ impl Pc {
         }
         let bytes: u64 = hits.iter().filter(|h| !h.folder).map(|h| h.size).sum();
         let list: Vec<_> = hits.iter().map(|h| json!({ "at": h.at, "name": h.name, "place": h.place, "size": h.size, "time": h.time, "folder": h.folder })).collect();
-        let all = json!({ "id": id, "total": list.len(), "hits": list, "bytes": bytes, "bases": ["C:"], "missed": false });
+        let all = json!({ "id": id, "total": list.len(), "hits": list, "bytes": bytes, "bases": [BASE], "missed": false });
         self.tell_in(5.0, "hits", all);
     }
 
@@ -426,7 +346,7 @@ impl Pc {
         match ask {
             Ask::Drives => self.tell("drives", json!({ "drives": self.drives() })),
             Ask::Scan { .. } | Ask::Again => {
-                self.tell("scanning", json!({ "base": "C:", "drive": self.drives()[0], "whole": true }));
+                self.tell("scanning", json!({ "base": BASE, "drive": self.drives()[0], "whole": true }));
                 for i in 1..6u64 {
                     self.tell_in(i as f64 * 120.0, "progress", json!({ "bytes": i * 70 * GB as u64, "files": i * 61234 }));
                 }
@@ -453,16 +373,20 @@ impl Pc {
                 let kids = if only { self.kids(&nodes[0].1) } else { Value::Null };
                 self.tell_in(5.0, "inside", json!({ "item": item, "parts": parts, "more": 0, "kids": kids }));
             }
-            Ask::Map { node } => {
+            Ask::Map { node, .. } => {
                 fn block(i: usize, folder: &Folder) -> Value {
                     let kids: Vec<_> = folder.kids.iter().enumerate().filter(|(_, k)| !k.gone).map(|(i, k)| block(i, k)).collect();
-                    json!([i, folder.name, folder.size as u64, folder.file, kids])
+                    json!({ "at": i, "name": folder.name, "size": folder.size as u64, "files": folder.files, "file": folder.file, "kids": kids, "rest": folder.rest })
                 }
                 self.tell("map", json!({ "node": node, "map": block(0, self.at(&node)) }));
             }
+            Ask::Peek { node } => {
+                let days = node.iter().sum::<usize>() as u64 * 37 + 11;
+                self.tell_in(5.0, "peek", json!({ "node": node, "time": self.today - days * 86400, "full": self.at(&node).size as u64 }));
+            }
             Ask::Tools => {
                 let gb = |gb: f64| (gb * GB) as u64;
-                let status = json!({ "drive": "C:", "bin_size": gb(3.1), "bin_items": 214, "hibernation": "full", "hibernation_size": gb(12.7), "page": "automatic", "page_size": gb(14.0), "page_limit": 6, "memory": gb(32.0) });
+                let status = json!({ "drive": BASE, "closed": false, "bin_size": gb(3.1), "bin_items": 214, "hibernation": "full", "hibernation_size": gb(12.7), "page": "automatic", "page_size": gb(14.0), "page_limit": 6, "memory": gb(32.0) });
                 self.tell("tools", json!({ "status": status, "problem": null }));
             }
             Ask::CompressItem { item } => {
@@ -491,7 +415,7 @@ impl Pc {
                 self.tell_in(1200.0, "moved", json!({ "moved": { "files": files, "bytes": bytes, "to": self.moved_to(), "link": link, "leftover": null } }));
             }
             Ask::IndexAll => {
-                self.tell("indexing", json!({ "base": "C:" }));
+                self.tell("indexing", json!({ "base": BASE }));
                 self.tell_in(400.0, "indexed", json!({}));
             }
             Ask::Search { id, text, order, back, .. } => self.search(id, &text, order, back),
@@ -564,7 +488,7 @@ impl Pc {
     }
 
     fn moved_to(&self) -> String {
-        format!(r"D:\{}", self.items[self.moving].paths[0].rsplit('\\').next().unwrap())
+        format!("{OTHER}{SEP}{}", self.items[self.moving].paths[0].rsplit(SEP).next().unwrap())
     }
 }
 

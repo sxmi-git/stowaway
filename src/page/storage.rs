@@ -9,7 +9,7 @@ use super::told::{Away, Found};
 use super::{At, Page, icons};
 use crate::app::{Ask, Thing};
 use crate::explain::{Item, Verdict};
-use crate::scan::Drive;
+use crate::scan::{Drive, called};
 use crate::ui::el::{El, Id, Place, Poke, Track, canvas, col, icon, id, layers, row, text};
 use crate::ui::motion::{Curve, LONG, Play, QUICK, SOON};
 use crate::ui::text::{Font, Wrap};
@@ -17,6 +17,9 @@ use crate::ui::{Fresh, Pointer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// To see what the system keeps to itself.
+pub const ALL: &str = here!("Scan as administrator", "Full Disk Access");
 
 /// What is being looked through.
 pub struct Scan {
@@ -100,7 +103,7 @@ pub fn place_of(item: &Item) -> String {
 /// What was scanned, its size, and for a folder where it is.
 pub fn heading(f: &Found) -> (String, Option<String>) {
     match &f.drive {
-        Some(d) if f.whole => (format!("{} has {} free of {}", f.base, size(d.free), size(d.total)), None),
+        Some(d) if f.whole => (format!("{} has {} free of {}", called(&f.base), size(d.free), size(d.total)), None),
         _ => (format!("{} takes up {}", name_of(&f.base), size(f.counted)), Some(f.base.clone())),
     }
 }
@@ -199,8 +202,11 @@ impl Page {
         let folder = self.button("folder", Look::Plain, Some(icons::FOLDER), "Choose a folder").press(|page| page.ask(Ask::ScanFolder));
         let folder = wide(col((text("Just one folder", H2, c.ink), p("See what is taking up space inside any folder. You can also drop one on this window.", c.soft))), Some(folder), &c);
         let admin = self.admin_button();
-        let note = "Includes the folders Windows keeps private, and makes a first scan quicker.";
-        let admin = wide(col((text("Scan as administrator", H2, c.ink), p(note, c.soft))), Some(admin), &c).above(18.0);
+        let note = here!(
+            "Includes the folders Windows keeps private, and makes a first scan quicker.",
+            "Mail, Messages and some other folders stay closed to every app until you allow it. macOS then has Stowaway open again."
+        );
+        let admin = wide(col((text(ALL, H2, c.ink), p(note, c.soft))), Some(admin), &c).above(18.0);
         col((
             text("What do you want to look through?", H1, c.ink),
             p("Scanning only reads names and sizes. Nothing is changed or sent anywhere.", c.soft),
@@ -229,12 +235,11 @@ impl Page {
         let over = self.ui.over(of);
         let on = self.ui.on(of) as u8 as f32;
         let up = 4.0 * self.ui.ease(id((of, "up")), on, SOON, Curve::Rest);
-        let name = if d.label.is_empty() { format!("Drive {}", d.letter) } else { format!("{} ({})", d.label, d.letter) };
         let letter = d.letter.clone();
         let card = panel(
             (
                 canvas(picture).size(210.0, 165.0).own(Place::Middle).margins(-up, 0.0, 8.0 + up, 0.0),
-                text(name, figure(16.0, 24.0), c.ink),
+                text(d.name(), figure(16.0, 24.0), c.ink),
                 p(format!("{} free of {}", size(d.free), size(d.total)), c.soft),
             ),
             &c,
@@ -255,7 +260,7 @@ impl Page {
     /// smaller part that only reads drives.
     pub(super) fn admin_button(&mut self) -> El {
         if self.admin {
-            return p("On until you close Stowaway", self.ui.c.soft).wrap(Wrap::Cut);
+            return p(here!("On until you close Stowaway", "On"), self.ui.c.soft).wrap(Wrap::Cut);
         }
         self.button("admin", Look::Plain, Some(icons::SHIELD), "Turn on").press(|page| page.ask(Ask::Admin))
     }
@@ -275,7 +280,7 @@ impl Page {
         };
         scan.pour.borrow_mut().goal = goal.min(1.0);
         let line = format!("{} so far, taking up {}.", count(files.round() as u64, "file"), size(bytes as u64));
-        let (picture, title) = (scan.pour.clone(), format!("Looking through {}", scan.base));
+        let (picture, title) = (scan.pour.clone(), format!("Looking through {}", called(&scan.base)));
         let stop = self.button("stop scan", Look::Plain, None, "Stop").press(|page| page.ask(Ask::Stop));
         col((
             canvas(picture).size(300.0, 300.0),
@@ -294,7 +299,7 @@ impl Page {
     pub(super) fn top(&mut self, f: &Found, more: Option<String>) -> El {
         let c = self.ui.c;
         let (title, place) = heading(f);
-        let again = self.button("again", Look::Plain, Some(icons::AGAIN), "Scan again").tip("Or press F5").press(|page| _ = page.scan_again());
+        let again = self.button("again", Look::Plain, Some(icons::AGAIN), "Scan again").tip(here!("Or press F5", "Or press Command and R")).press(|page| _ = page.scan_again());
         let other = self.button("else", Look::Plain, Some(icons::DRIVE), "Scan something else").tip("Or press the back button of your mouse").press(Page::to_drives);
         let words = col((
             path(title, H1, c.ink),
@@ -408,13 +413,19 @@ impl Page {
             let much = unseen > used / 100;
             let mut words = format!("Smaller things add up to {}.", size(f.small));
             if much && f.all {
-                words += &format!(" Another {} isn't in any file, such as the drive's own records.", size(unseen));
+                words += &format!(here!(" Another {} isn't in any file, such as the drive's own records.", " Another {} isn't in any file, such as snapshots and what macOS has set aside."), size(unseen));
             } else if much {
-                words += &format!(" Another {} is in places Windows keeps private, such as restore points and other accounts.", size(unseen));
+                words += &format!(
+                    here!(
+                        " Another {} is in places Windows keeps private, such as restore points and other accounts.",
+                        " Another {} is in places macOS keeps private, or in snapshots and what it has set aside."
+                    ),
+                    size(unseen)
+                );
             }
             let base = f.base.clone();
             let see = (much && !f.all).then(|| {
-                self.button("see all", Look::Plain, Some(icons::SHIELD), "Scan as administrator")
+                self.button("see all", Look::Plain, Some(icons::SHIELD), ALL)
                     .press(move |page| page.see_all(base.clone()))
                     .margins(0.0, 0.0, 14.0, 14.0)
                     .own(Place::Start)

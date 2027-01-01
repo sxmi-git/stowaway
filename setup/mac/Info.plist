@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Stowaway</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.sxmi-git.stowaway</string>
+	<key>CFBundleExecutable</key>
+	<string>Stowaway</string>
+	<key>CFBundleIconFile</key>
+	<string>Stowaway</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>VERSION</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<!-- Two at once would write over each other's settings. -->
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<!-- A folder can be dropped on the icon in the Dock. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder or drive</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.volume</string>
+			</array>
+		</dict>
+	</array>
+	<!-- What macOS shows when it asks whether Stowaway may look somewhere. -->
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Stowaway measures how much room the things on your desktop take up.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Stowaway measures how much room your documents take up.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Stowaway measures how much room your downloads take up.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Stowaway measures how much room everything on this drive takes up.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Stowaway measures how much room everything on this drive takes up.</string>
+	<key>NSAppDataUsageDescription</key>
+	<string>Stowaway measures how much room the data of your apps takes up.</string>
+</dict>
+</plist>

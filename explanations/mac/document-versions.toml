@@ -1,0 +1,6 @@
+name = "Earlier versions of documents"
+verdict = "keep"
+paths = ["{drive}/.DocumentRevisions-V100"]
+what = "What lets you go back to an earlier version of a document in apps such as Pages and TextEdit."
+if_deleted = "The earlier versions are gone. The documents stay."
+icon = "copies"

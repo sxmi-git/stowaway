@@ -1,0 +1,7 @@
+name = "Go libraries"
+verdict = "safe"
+paths = ["{home}/go/pkg/mod"]
+what = "Code libraries Go has downloaded."
+if_deleted = "They download again when a project needs them."
+how = "In Terminal run: go clean -modcache"
+icon = "code"

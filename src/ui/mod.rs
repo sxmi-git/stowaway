@@ -2,20 +2,30 @@
 //! `layout.rs` puts that in its place, `paint.rs` draws it with `gfx.rs`, and
 //! `events.rs` passes on what the pointer and the keyboard do.
 
+pub mod card;
+#[cfg_attr(target_os = "macos", path = "../mac/clipboard.rs")]
 pub mod clipboard;
 pub mod colour;
 pub mod edit;
 pub mod el;
 mod events;
+#[cfg_attr(target_os = "macos", path = "../mac/gfx.rs")]
 pub mod gfx;
+#[cfg(windows)]
 mod glyphs;
 mod layout;
+#[cfg_attr(target_os = "macos", path = "../mac/matrix.rs")]
+pub mod matrix;
 pub mod motion;
 mod paint;
 mod path;
+#[cfg_attr(target_os = "macos", path = "../mac/setter.rs")]
+mod setter;
 pub mod shape;
+mod soft;
 pub mod text;
 
+use card::Shown;
 use colour::{Colour, LIGHT, Slate};
 use el::{Act, El, Id, Now, What, id};
 use gfx::{Gfx, Picture};
@@ -43,6 +53,8 @@ pub enum Key {
     Escape,
     Backspace,
     Delete,
+    /// No Mac has this one.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Insert,
     Menu,
     F(u8),
@@ -64,6 +76,9 @@ pub enum Pointer {
     Arrow,
     Hand,
     Text,
+    /// For what can be moved up and down, or to the sides.
+    Down,
+    Across,
 }
 
 /// Where something that scrolls is.
@@ -148,6 +163,8 @@ enum Drag {
     Bar(Id, f32),
     Text(Id, u32),
     Field(Id),
+    /// Where it was taken, from its corner.
+    Pull(Id, Point),
 }
 
 pub struct Ui {
@@ -191,11 +208,15 @@ pub struct Ui {
     /// Since when the pointer is still, and the tip that is shown.
     still: f64,
     tip: Option<(String, Point)>,
+    /// The card beside the pointer. Nothing is shown after a press until the
+    /// pointer moves again.
+    shown: Option<Shown>,
+    quiet: bool,
     was: Option<(Picture, f64)>,
 }
 
 impl Ui {
-    pub fn new(gfx: Option<Gfx>, scale: f32, size: (f32, f32)) -> windows::core::Result<Ui> {
+    pub fn new(gfx: Option<Gfx>, scale: f32, size: (f32, f32)) -> gfx::Result<Ui> {
         Ok(Ui {
             gfx,
             letters: Letters::new(scale)?,
@@ -230,6 +251,8 @@ impl Ui {
             chosen: None,
             still: 0.0,
             tip: None,
+            shown: None,
+            quiet: false,
             was: None,
         })
     }
@@ -291,6 +314,11 @@ impl Ui {
     pub fn held(&mut self, of: Id) -> bool {
         self.watched.insert(of);
         self.held == Some(of) && self.under.contains(&of)
+    }
+
+    /// Whether something is being dragged.
+    pub fn pulled(&self, of: Id) -> bool {
+        matches!(self.drag, Some(Drag::Pull(what, _)) if what == of)
     }
 
     /// Whether the keyboard is at something, and shows it.
@@ -429,6 +457,7 @@ impl Ui {
     /// No tip until the pointer moves again.
     pub fn hush(&mut self) {
         (self.tip, self.still) = (None, f64::MAX);
+        self.no_card();
         self.stale = true;
     }
 
@@ -523,9 +552,10 @@ impl Ui {
         if self.stale || self.moving {
             return Some(0.0);
         }
-        let tip = (self.tip.is_none() && self.mouse.is_some() && self.drag.is_none() && self.tip_here().is_some()).then(|| self.still + TIP);
+        let tip = (self.tip.is_none() && self.shown.is_none() && self.mouse.is_some() && self.drag.is_none() && self.tip_here().is_some()).then(|| self.still + TIP);
+        let card = self.shown.as_ref().map(|shown| shown.from).filter(|from| *from > self.now);
         let blink = self.field().map(|(_, since)| self.now + 530.0 - (self.now - since).rem_euclid(530.0));
-        let first = self.later.iter().map(|l| l.0).chain(tip).chain(blink).fold(f64::INFINITY, f64::min);
+        let first = self.later.iter().map(|l| l.0).chain(tip).chain(card).chain(blink).fold(f64::INFINITY, f64::min);
         first.is_finite().then(|| (first - self.now).max(1.0))
     }
 

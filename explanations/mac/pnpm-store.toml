@@ -1,0 +1,7 @@
+name = "pnpm store"
+verdict = "safe"
+paths = ["{library}/pnpm/store"]
+what = "Code libraries pnpm has downloaded, which your projects share."
+if_deleted = "They download again when a project needs them."
+how = "In Terminal, \"pnpm store prune\" removes only what no project uses."
+icon = "code"

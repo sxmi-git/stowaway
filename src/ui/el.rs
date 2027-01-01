@@ -6,7 +6,7 @@ use super::edit::Edit;
 use super::gfx::Gfx;
 use super::shape::{Point, Rect};
 use super::text::{Font, Letters, Marks, Side, Wrap};
-use super::{Key, Mods};
+use super::{Key, Mods, Pointer};
 use crate::page::Page;
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -26,6 +26,8 @@ pub type Act = Rc<dyn Fn(&mut Page)>;
 pub type KeyAct = Rc<dyn Fn(&mut Page, Key, Mods) -> bool>;
 pub type PokeAct = Rc<dyn Fn(&mut Page, Poke, Point)>;
 pub type MenuAct = Rc<dyn Fn(&mut Page, Point)>;
+/// Where something is dragged to, and whether it was let go there.
+pub type PullAct = Rc<dyn Fn(&mut Page, Point, bool)>;
 
 /// What the pointer does on a drawing.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -140,6 +142,8 @@ pub struct On {
     pub keys: Option<KeyAct>,
     pub poke: Option<PokeAct>,
     pub over: Option<Rc<dyn Fn(&mut Page, bool)>>,
+    /// It can be dragged, with the pointer looking like this.
+    pub pull: Option<(PullAct, Pointer)>,
     /// The text in it has changed.
     pub change: Option<Act>,
 }
@@ -532,6 +536,11 @@ impl El {
         self
     }
 
+    pub fn pull(mut self, pointer: Pointer, act: impl Fn(&mut Page, Point, bool) + 'static) -> El {
+        self.on.pull = Some((Rc::new(act), pointer));
+        self
+    }
+
     pub fn change(mut self, act: impl Fn(&mut Page) + 'static) -> El {
         self.on.change = Some(Rc::new(act));
         self
@@ -565,7 +574,7 @@ impl El {
 
     /// Whether the pointer means anything here.
     pub fn answers(&self) -> bool {
-        self.on.press.is_some() || self.on.poke.is_some() || self.on.twice.is_some() || self.on.down.is_some() || matches!(self.what, What::Field(_))
+        self.on.press.is_some() || self.on.poke.is_some() || self.on.twice.is_some() || self.on.down.is_some() || self.on.pull.is_some() || matches!(self.what, What::Field(_))
     }
 
     /// The first part with this name, itself included.

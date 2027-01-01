@@ -1,0 +1,7 @@
+name = "Simulator cache"
+verdict = "safe"
+paths = ["{library}/Developer/CoreSimulator/Caches"]
+what = "Files that make simulators start faster."
+if_deleted = "They are made again. Simulators start slower once."
+how = "Close Xcode and Simulator first."
+icon = "phone"

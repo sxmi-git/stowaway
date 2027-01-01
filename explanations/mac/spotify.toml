@@ -1,0 +1,8 @@
+name = "Spotify songs"
+verdict = "yours"
+paths = ["{support}/Spotify/PersistentCache"]
+what = "Songs you have played or downloaded for listening offline."
+if_deleted = "Offline songs have to download again. Your playlists are kept online."
+how = "In Spotify, open Settings > Storage and choose \"Clear cache\", which keeps your downloads."
+icon = "music"
+delete = true

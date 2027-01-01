@@ -1,0 +1,7 @@
+name = "Rust toolchains"
+verdict = "yours"
+paths = ["{home}/.rustup/toolchains"]
+what = "The versions of Rust you have installed."
+if_deleted = "You can't build Rust programs until you install them again."
+how = "In Terminal, \"rustup toolchain list\" shows them and \"rustup toolchain uninstall\" with a name removes one."
+icon = "code"

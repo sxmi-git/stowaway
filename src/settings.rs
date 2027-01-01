@@ -24,7 +24,15 @@ pub struct Settings {
     pub first: Option<char>,
     /// Say when a drive is almost full, while waiting beside the clock.
     pub full: bool,
+    /// How much of the page the folder tree gets, the map having the rest: from
+    /// 0 to 1. And how wide the list of file types is.
+    pub split: f32,
+    pub types: f32,
 }
+
+/// Unless somebody has made them larger or smaller.
+pub const SPLIT: f32 = 0.48;
+pub const TYPES: f32 = 250.0;
 
 impl Settings {
     pub fn load(data: &Path) -> Settings {
@@ -50,6 +58,8 @@ impl Default for Settings {
             notify: true,
             first: None,
             full: true,
+            split: SPLIT,
+            types: TYPES,
         }
     }
 }
@@ -105,7 +115,7 @@ mod tests {
         Settings { inside: Inside::List, ..settings }.save(&data);
         let settings = Settings::load(&data);
         assert!(settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));
-        assert!(matches!(settings.inside, Inside::List));
+        assert!(matches!(settings.inside, Inside::List) && settings.split == SPLIT);
         std::fs::remove_dir_all(&data).unwrap();
     }
 }

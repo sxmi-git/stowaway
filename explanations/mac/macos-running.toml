@@ -1,0 +1,7 @@
+name = "What macOS works with"
+verdict = "keep"
+paths = ["{drive}/private/var"]
+what = "Logs, databases and other files that macOS keeps while it runs."
+if_deleted = "The Mac may stop working."
+how = "macOS clears most of this up by itself. Restarting the Mac gives it the chance to."
+icon = "system"

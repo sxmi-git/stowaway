@@ -2,7 +2,7 @@
 //! where it is going.
 
 use super::shape::Rect;
-use windows_numerics::{Matrix3x2, Vector2};
+use super::matrix::{Matrix3x2, Vector2};
 
 /// Answers to the pointer, and whatever goes away. In milliseconds.
 pub const QUICK: f32 = 130.0;

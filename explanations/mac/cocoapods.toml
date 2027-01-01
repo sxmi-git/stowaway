@@ -1,0 +1,9 @@
+name = "CocoaPods"
+verdict = "safe"
+paths = [
+    "{caches}/CocoaPods",
+    "{home}/.cocoapods/repos/trunk",
+]
+what = "Code libraries for iPhone and Mac apps, and the list of them."
+if_deleted = "They download again when a project needs them."
+icon = "code"

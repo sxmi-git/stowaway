@@ -1,0 +1,6 @@
+name = "Microsoft Edge profile"
+verdict = "keep"
+paths = ["{support}/Microsoft Edge"]
+what = "Your Microsoft Edge bookmarks, passwords, history and extensions."
+if_deleted = "Anything that isn't synced to a Microsoft account is lost."
+icon = "web"

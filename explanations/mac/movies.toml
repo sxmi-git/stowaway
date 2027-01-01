@@ -1,0 +1,7 @@
+name = "Movies"
+verdict = "yours"
+paths = ["{home}/Movies"]
+what = "Your videos, and the projects of iMovie and Final Cut Pro."
+if_deleted = "This may be the only copy."
+how = "In Final Cut Pro, File > Delete Generated Library Files makes a library much smaller and keeps your work."
+icon = "film"

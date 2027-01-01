@@ -1,0 +1,9 @@
+name = "App logs"
+verdict = "safe"
+paths = [
+    "{library}/Logs",
+    "{support}/CrashReporter",
+]
+what = "Notes that apps write about what they did, and reports about crashes."
+if_deleted = "Nothing, unless somebody is helping you with a problem and asks for them."
+icon = "doc"

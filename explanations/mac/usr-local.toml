@@ -1,0 +1,7 @@
+name = "Tools for Terminal"
+verdict = "yours"
+paths = ["{drive}/usr/local", "{drive}/opt"]
+what = "Programs for Terminal that didn't come with macOS, such as tools for programmers."
+if_deleted = "Those programs are gone, and others that need them may stop working."
+how = "Most have their own way to be removed. Look that up first."
+icon = "code"

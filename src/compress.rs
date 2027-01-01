@@ -4,9 +4,10 @@
 //! opens them as before. A file that a program later writes to goes back to
 //! its full size by itself.
 
+use crate::page::Outcome;
 use crate::guard;
-use crate::scan::{Progress, long, on_disk, volume};
-use crate::delete::within;
+use crate::scan::{Progress, long, squeezed, volume};
+use crate::scan::within;
 use rayon::prelude::*;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -38,20 +39,6 @@ const POINTLESS: &[&str] = &[
     "jpg", "m4a", "m4v", "mkv", "mov", "mp3", "mp4", "msix", "ogg", "opus", "png", "pptx", "rar",
     "vhd", "vhdx", "vmdk", "webm", "webp", "wma", "wmv", "xlsx", "xz", "zip", "zst",
 ];
-
-#[derive(serde::Serialize, serde::Deserialize, Default, Debug, Clone, PartialEq)]
-pub struct Outcome {
-    pub before: u64,
-    pub after: u64,
-    /// Files that are smaller (or, when undoing, back to full size).
-    pub changed: u64,
-    /// Files that would not have got smaller.
-    pub skipped: u64,
-    /// Files in use, or that need administrator rights.
-    pub refused: u64,
-    /// Files that were already shrunk, so undo has something to do.
-    pub already: u64,
-}
 
 struct File {
     path: PathBuf,
@@ -155,7 +142,7 @@ fn list(folders: &[PathBuf], p: &Progress) -> Vec<File> {
 
 /// The size on disk of any file, however small.
 fn disk(path: &Path, length: u64) -> u64 {
-    on_disk(path, length, FILE_ATTRIBUTE_SPARSE_FILE)
+    squeezed(path, length, FILE_ATTRIBUTE_SPARSE_FILE)
 }
 
 /// Tries the compression on samples from across the folder, in memory.
@@ -358,7 +345,7 @@ mod tests {
 
         // The scanner sees the smaller size as well.
         let words = dir.join("words.txt");
-        assert!(on_disk(&words, text.len() as u64, 0) < text.len() as u64);
+        assert!(squeezed(&words, text.len() as u64, 0) < text.len() as u64);
 
         drop(busy);
         let back = undo(&folders, &Progress::default()).unwrap();

@@ -1,0 +1,6 @@
+name = "Rust package cache"
+verdict = "safe"
+paths = ["{home}/.cargo/registry"]
+what = "Rust libraries Cargo has downloaded."
+if_deleted = "They download again on the next build, so you need to be online."
+icon = "code"

@@ -1,0 +1,7 @@
+name = "Data for apps"
+verdict = "keep"
+paths = ["{library}/Containers"]
+what = "Settings and saved files of apps that macOS keeps apart from each other, such as those from the App Store."
+if_deleted = "Those apps lose their settings, and possibly your work."
+how = "Look for things to clear in the settings of each app, or remove the apps you don't use."
+icon = "app"

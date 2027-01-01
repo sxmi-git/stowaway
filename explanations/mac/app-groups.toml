@@ -1,0 +1,7 @@
+name = "Data that apps share"
+verdict = "keep"
+paths = ["{library}/Group Containers"]
+what = "What apps by the same maker share with each other, such as messages, mail and notes."
+if_deleted = "Those apps lose their settings, and possibly your work."
+how = "Look for things to clear in the settings of each app."
+icon = "app"

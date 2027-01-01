@@ -1,0 +1,11 @@
+name = "Discord's saved pictures"
+verdict = "safe"
+paths = [
+    "{support}/discord/Cache",
+    "{support}/discord/Code Cache",
+    "{support}/discord/GPUCache",
+]
+what = "Pictures and videos you have scrolled past in Discord."
+if_deleted = "Discord loads them again when you see them. Your messages are kept online."
+how = "Quit Discord first."
+icon = "chat"

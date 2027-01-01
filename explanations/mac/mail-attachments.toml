@@ -1,0 +1,6 @@
+name = "Attachments opened in Mail"
+verdict = "safe"
+paths = ["{library}/Containers/com.apple.mail/Data/Library/Mail Downloads"]
+what = "Copies of attachments that you have opened."
+if_deleted = "The mails they came with still have them, unless you have deleted those."
+icon = "mail"

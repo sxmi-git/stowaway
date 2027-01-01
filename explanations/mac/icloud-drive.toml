@@ -1,0 +1,7 @@
+name = "iCloud Drive"
+verdict = "yours"
+paths = ["{library}/Mobile Documents"]
+what = "Files kept on this Mac and in iCloud. Files that are only online take up no space and are not counted."
+if_deleted = "They are deleted from iCloud as well, on all your devices."
+how = "Right-click a folder in Finder and choose \"Remove Download\". The files stay in iCloud and download when you open them."
+icon = "cloud"

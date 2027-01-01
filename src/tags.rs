@@ -3,7 +3,7 @@
 //! They are kept in one small file on this PC. Nothing is written to the files
 //! themselves, and a tag never changes what Stowaway allows to be deleted.
 
-use crate::delete::within;
+use crate::scan::within;
 use crate::guard;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -121,7 +121,31 @@ impl Tags {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Keeps a file from being opened until it is let go of.
+    #[cfg(windows)]
+    fn hold(file: &Path) -> impl Drop + use<> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
+        struct Held(#[allow(dead_code)] fs::File);
+        impl Drop for Held {
+            fn drop(&mut self) {}
+        }
+        Held(held)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hold(file: &Path) -> impl Drop + use<> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(std::path::PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap();
+        Held(file.to_path_buf())
+    }
 
     #[test]
     fn tags_that_cannot_be_read_are_not_written_over() {
@@ -130,7 +154,7 @@ mod tests {
         let add = |word: &'static str| Tags::change(&dir, move |t| _ = t.put(r"C:\a", word));
         assert!(add("Games").is_ok());
         let whole = fs::read(dir.join(FILE)).unwrap();
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(FILE)).unwrap();
+        let held = hold(&dir.join(FILE));
         assert!(add("Music").is_err());
         drop(held);
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), whole);
@@ -149,26 +173,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(Tags::load(&dir), Tags::default());
         Tags::change(&dir, |t| {
-            assert!(t.put(r"C:\Users\sam\Capture", "  Keep\tthis \" "));
-            assert!(t.put(r"c:\users\SAM\capture", "KEEP THIS"));
-            assert!(t.put(r"C:\Users\sam\Capture\Take 1.wav", "Music"));
-            assert!(t.put(r"C:\Users\sam\Captured", "Other"));
-            assert!(!t.put(r"C:\a", " \" \n"));
+            assert!(t.put(here!(r"C:\Users\sam\Capture", "/Users/sam/Capture"), "  Keep\tthis \" "));
+            assert!(t.put(here!(r"c:\users\SAM\capture", "/users/SAM/capture"), "KEEP THIS"));
+            assert!(t.put(here!(r"C:\Users\sam\Capture\Take 1.wav", "/Users/sam/Capture/Take 1.wav"), "Music"));
+            assert!(t.put(here!(r"C:\Users\sam\Captured", "/Users/sam/Captured"), "Other"));
+            assert!(!t.put(here!(r"C:\a", "/a"), " \" \n"));
             assert!(!t.put("", "x"));
         })
         .unwrap();
         let tags = Tags::load(&dir);
-        assert_eq!(tags.0[r"c:\users\sam\capture"], ["Keep this"]);
+        assert_eq!(tags.0[here!(r"c:\users\sam\capture", "/users/sam/capture")], ["Keep this"]);
         assert_eq!(tags.paths("keep").count(), 1);
         assert_eq!(tags.paths("").count(), 3);
 
         // Only what is in the folder goes along, not what merely begins the same.
-        let tags = Tags::change(&dir, |t| t.follow(r"C:\Users\sam\Capture", r"D:\Capture")).unwrap();
+        let tags = Tags::change(&dir, |t| t.follow(here!(r"C:\Users\sam\Capture", "/Users/sam/Capture"), here!(r"D:\Capture", "/Volumes/D/Capture"))).unwrap();
         let paths: Vec<_> = tags.0.keys().map(String::as_str).collect();
-        assert_eq!(paths, [r"c:\users\sam\captured", r"d:\capture", r"d:\capture\take 1.wav"]);
+        assert_eq!(paths, [here!(r"c:\users\sam\captured", "/users/sam/captured"), here!(r"d:\capture", "/volumes/d/capture"), here!(r"d:\capture\take 1.wav", "/volumes/d/capture/take 1.wav")]);
         let tags = Tags::change(&dir, |t| {
-            t.take(r"D:\CAPTURE", "keep THIS");
-            t.forget(r"C:\Users\sam\Captured");
+            t.take(here!(r"D:\CAPTURE", "/Volumes/D/CAPTURE"), "keep THIS");
+            t.forget(here!(r"C:\Users\sam\Captured", "/Users/sam/Captured"));
         })
         .unwrap();
         assert_eq!(tags.0.len(), 1);

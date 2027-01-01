@@ -1,0 +1,7 @@
+name = "Google Drive's own files"
+verdict = "keep"
+paths = ["{support}/Google/DriveFS"]
+what = "Copies of files from Google Drive, and changes that may not be online yet."
+if_deleted = "Changes that aren't online yet are lost."
+how = "In the settings of Google Drive, choose \"Stream files\", or make fewer files available offline."
+icon = "cloud"

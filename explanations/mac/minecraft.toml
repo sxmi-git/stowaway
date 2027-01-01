@@ -1,0 +1,7 @@
+name = "Minecraft"
+verdict = "yours"
+paths = ["{support}/minecraft"]
+what = "Minecraft's files, including your single-player worlds, mods and resource packs."
+if_deleted = "Your worlds are gone. They are not stored online."
+how = "Copy the \"saves\" folder somewhere safe before you remove anything."
+icon = "game"

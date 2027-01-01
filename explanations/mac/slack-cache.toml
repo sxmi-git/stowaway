@@ -1,0 +1,11 @@
+name = "Slack's saved files"
+verdict = "safe"
+paths = [
+    "{support}/Slack/Cache",
+    "{support}/Slack/Code Cache",
+    "{support}/Slack/Service Worker/CacheStorage",
+]
+what = "Pictures and files you have scrolled past in Slack."
+if_deleted = "Slack loads them again when you see them. Your messages are kept online."
+how = "Quit Slack first."
+icon = "chat"

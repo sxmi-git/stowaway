@@ -4,6 +4,7 @@
 //! spaces mean "and", | means "or", ! means "not", * and ? stand for letters.
 
 use crate::index::Index;
+use crate::scan::SEP;
 use crate::tags::Tags;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
@@ -48,11 +49,11 @@ pub struct Query {
 
 const TYPES: [(&str, &str); 6] = [
     ("video", "mp4 mkv avi mov wmv webm m4v mpg mpeg ts m2ts flv 3gp"),
-    ("audio", "mp3 flac wav m4a aac ogg opus wma aiff mid"),
+    ("audio", "mp3 flac wav m4a aac ogg opus wma aif aiff caf mid"),
     ("pic", "jpg jpeg png gif webp bmp tif tiff heic raw cr2 cr3 nef arw dng psd svg ico avif"),
     ("doc", "pdf doc docx xls xlsx ppt pptx txt rtf odt ods odp csv md epub"),
-    ("zip", "zip rar 7z tar gz xz bz2 zst iso cab img vhd vhdx"),
-    ("exe", "exe msi msix msixbundle appx bat cmd ps1 com scr"),
+    ("zip", "zip rar 7z tar tgz gz xz bz2 zst iso cab img vhd vhdx dmg xip sparseimage"),
+    ("exe", "exe msi msix msixbundle appx bat cmd ps1 com scr pkg mpkg command"),
 ];
 
 pub fn now() -> u64 {
@@ -184,7 +185,7 @@ impl Query {
         let text = clean(word);
         Ok(if text.is_empty() {
             None
-        } else if text.contains('\\') {
+        } else if text.contains(SEP) {
             Some(self.path(text))
         } else if text.contains(['*', '?']) {
             Some(Test::Pattern(text.chars().collect()))
@@ -281,7 +282,7 @@ const LEADS: u8 = 2;
 
 /// Looks at the paths of folders only. What is in them follows from that.
 fn folders_with(index: &Index, part: &str) -> Vec<u8> {
-    let before = part.rsplit_once('\\').map(|(before, _)| before);
+    let before = part.rsplit_once(SEP).map(|(before, _)| before);
     (0..index.len())
         .into_par_iter()
         .map(|i| {
@@ -301,7 +302,7 @@ fn in_path(index: &Index, part: &str, folders: &[u8], i: usize) -> bool {
     }
     let around = folders[index.parent(i)];
     around & HOLDS != 0
-        || match part.rsplit_once('\\') {
+        || match part.rsplit_once(SEP) {
             Some((_, start)) => around & LEADS != 0 && index.lower(i).starts_with(start),
             None => index.lower(i).contains(part),
         }
@@ -462,6 +463,7 @@ pub fn first(indexes: &[&Index], hits: &mut Vec<(u8, u32)>, order: Order, back: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::MAIN_SEPARATOR_STR;
     use crate::index::made_up;
 
     const NOW: u64 = 1_800_000_000;
@@ -520,7 +522,8 @@ mod tests {
         ] {
             // The last one depends on NOW being in January 2027.
             let expected = if text.starts_with("dm:2025") { "notes.txt" } else { expected };
-            assert_eq!(find(text), expected, "{text}");
+            let text = text.replace('\\', MAIN_SEPARATOR_STR);
+            assert_eq!(find(&text), expected, "{text}");
         }
         assert!(Query::read("size:>lots", NOW).is_err());
         assert!(Query::read("dm:<2023-15", NOW).is_err());
@@ -535,10 +538,11 @@ mod tests {
     fn tags_are_found() {
         let index = index();
         let mut tags = Tags::default();
-        tags.put(r"C:\Holiday Videos\BEACH.mp4", "Keep");
-        tags.put(r"C:\Holiday Videos\More", "Check later");
-        tags.put(r"C:\notes.txt", "keep");
-        tags.put(r"C:\Not here", "Keep");
+        let mut put = |path: &str, word: &str| tags.put(&path.replace('\\', MAIN_SEPARATOR_STR), word);
+        put(r"C:\Holiday Videos\BEACH.mp4", "Keep");
+        put(r"C:\Holiday Videos\More", "Check later");
+        put(r"C:\notes.txt", "keep");
+        put(r"C:\Not here", "Keep");
         for (text, expected) in [
             ("tag:keep", "Beach.MP4, notes.txt"),
             ("tag:keep size:>1gb", "Beach.MP4"),

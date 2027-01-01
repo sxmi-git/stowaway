@@ -1,0 +1,7 @@
+name = "Pictures"
+verdict = "yours"
+paths = ["{home}/Pictures"]
+what = "Your photos and other pictures."
+if_deleted = "This may be the only copy."
+how = "If they are backed up online, check that you can open them there first."
+icon = "photo"

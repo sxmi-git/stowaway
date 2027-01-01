@@ -3,6 +3,7 @@
 
 use super::Page;
 use super::icons::TICK;
+use crate::scan::SEP;
 use crate::ui::colour::{Colour, Slate};
 use crate::ui::el::{El, Id, Parts, Place, col, drawn, icon, id, layers, row, text};
 use crate::ui::gfx::Gfx;
@@ -66,28 +67,21 @@ pub fn percent(part: u64, all: u64) -> String {
     if share < 10.0 { format!("{share:.1}%") } else { format!("{share:.0}%") }
 }
 
-/// `12 Mar 2025`, in the time of this PC.
+/// `12 Mar 2025`, in the time of this computer.
 pub fn day(time: u64) -> String {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    // Windows counts tenths of microseconds since 1601.
-    let ticks = (time + 11_644_473_600).saturating_mul(10_000_000);
-    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let mut there: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    let mut here = there;
-    let known = time > 0 && unsafe { FileTimeToSystemTime(&file, &mut there) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &there, &mut here) != 0 };
-    if known { format!("{} {} {}", here.wDay, MONTHS[(here.wMonth as usize).clamp(1, 12) - 1], here.wYear) } else { String::new() }
+    let known = Some(time).filter(|time| *time > 0).and_then(crate::system::day_of);
+    known.map_or_else(String::new, |(day, month, year)| format!("{day} {} {year}", MONTHS[(month as usize).clamp(1, 12) - 1]))
 }
 
 /// The last part of a path.
 pub fn name_of(path: &str) -> &str {
-    path.rsplit('\\').next().unwrap_or(path)
+    path.rsplit(SEP).next().unwrap_or(path)
 }
 
 /// The folder that something is in.
 pub fn around(path: &str) -> &str {
-    path.rfind('\\').map_or("", |at| &path[..at])
+    path.rfind(SEP).map_or("", |at| &path[..at])
 }
 
 // ---- Text -------------------------------------------------------------------

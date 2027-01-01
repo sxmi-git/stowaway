@@ -11,6 +11,7 @@
 
 use crate::compress::allowed;
 use crate::guard;
+use crate::page::Moved;
 use crate::scan::{Progress, drive, long, readers, volume};
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -36,16 +37,6 @@ pub struct Plan {
     pub from: PathBuf,
     /// The full path the folder will have.
     pub to: PathBuf,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
-pub struct Moved {
-    pub files: u64,
-    pub bytes: u64,
-    pub to: String,
-    pub link: bool,
-    /// Where the original still is, if some of it could not be deleted.
-    pub leftover: Option<String>,
 }
 
 fn plain(path: &Path) -> String {

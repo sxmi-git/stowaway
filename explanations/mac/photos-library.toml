@@ -1,0 +1,7 @@
+name = "Photos library"
+verdict = "yours"
+paths = ["{home}/Pictures/Photos Library.photoslibrary"]
+what = "Every picture and video in the Photos app."
+if_deleted = "All of them are gone from this Mac. Without iCloud Photos this may be the only copy."
+how = "Delete pictures in Photos itself. With iCloud Photos, \"Optimize Mac Storage\" in its settings keeps only small copies here."
+icon = "photo"

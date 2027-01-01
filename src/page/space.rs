@@ -6,9 +6,11 @@ use super::slate::{Slab, pile};
 use super::told::Told;
 use super::{At, Far, Page};
 use crate::app::Ask;
-use crate::compress::Outcome;
-use crate::moving::Moved;
-use crate::system::{self, Hibernation, Status};
+use super::told::{Moved, Outcome};
+use crate::scan::{called, drive_of};
+use crate::system::Status;
+#[cfg(windows)]
+use crate::system::{self, Hibernation};
 use crate::ui::colour::Colour;
 use crate::ui::el::{Canvas, El, Now, Place, Track, canvas, col, id, row, space, text};
 use crate::ui::gfx::{Gfx, Picture};
@@ -210,34 +212,48 @@ impl Page {
 
     pub(super) fn space_page(&mut self) -> El {
         let c = self.ui.c;
-        let mut jobs = vec![self.move_job(), self.shrink_job()];
+        let mut jobs = vec![self.move_job()];
+        if cfg!(windows) {
+            jobs.push(self.shrink_job());
+        }
         // What was just started from a scan comes first.
         if self.space.target.is_some() && self.space.mover.is_none() {
             jobs.reverse();
         }
         let tools = self.space.tools.clone();
         if let Some(t) = &tools {
+            jobs.push(self.bin_job(t));
+            #[cfg(windows)]
             jobs.extend(self.windows_jobs(t));
         }
         let columns = if self.ui.size.0 <= 960.0 { 2 } else { 3 };
-        let note = "The hibernation and page files belong to Windows, so it asks for permission before changing them.";
+        let note = cfg!(windows).then_some("The hibernation and page files belong to Windows, so it asks for permission before changing them.");
         self.sheet((
             text("Free up space", H1, c.ink),
             p("Nothing here happens until you press a button.", c.soft),
             col(jobs).grid(vec![Track::Share(1.0); columns]).gap(16.0).margins(20.0, 0.0, 14.0, 0.0),
-            tools.map(|_| p(note, c.soft)),
+            note.filter(|_| tools.is_some()).map(|note| p(note, c.soft)),
         ))
     }
 
-    fn windows_jobs(&mut self, t: &Status) -> [El; 3] {
+    fn bin_job(&mut self, t: &Status) -> El {
         let note = if t.bin_items > 0 {
-            format!("Holds {} from all your drives. Emptying it can't be undone, so Windows asks you to confirm.", count(t.bin_items, "deleted item"))
+            format!(
+                here!(
+                    "Holds {} from all your drives. Emptying it can't be undone, so Windows asks you to confirm.",
+                    "Holds {}. Emptying it can't be undone, so you are asked to confirm."
+                ),
+                count(t.bin_items, "deleted item")
+            )
         } else {
-            "It's empty.".into()
+            t.closed_bin().unwrap_or("It's empty.").into()
         };
-        let empty = (t.bin_items > 0).then(|| self.starts("empty bin", Look::Plain, "Empty the Recycle Bin", Job::Windows, || Ask::EmptyBin));
-        let bin = self.job("bin", "Recycle Bin", self.ui.c.yours, t.bin_size, &note, empty.into_iter().collect());
+        let empty = (t.bin_items > 0).then(|| self.starts("empty bin", Look::Plain, here!("Empty the Recycle Bin", "Empty the Trash"), Job::Windows, || Ask::EmptyBin));
+        self.job("bin", here!("Recycle Bin", "Trash"), self.ui.c.yours, t.bin_size, &note, empty.into_iter().collect())
+    }
 
+    #[cfg(windows)]
+    fn windows_jobs(&mut self, t: &Status) -> [El; 2] {
         let note = match t.hibernation {
             Hibernation::Full => {
                 "Windows saves memory to this file when the PC hibernates, and for fast start-up. The smaller version keeps fast start-up but not hibernation."
@@ -274,7 +290,7 @@ impl Page {
             _ => vec![],
         };
         let page = self.job("page", "Page file", self.ui.c.keep, t.page_size, &note, some);
-        [bin, hibernation, page]
+        [hibernation, page]
     }
 
     /// The slab in each picture is as thick as the file is large.
@@ -411,7 +427,7 @@ impl Page {
         let bytes = mover.as_ref().map_or(0, |m| m.bytes);
         let thick = if bytes > 0 { (8.0 + bytes as f32 / GB * 1.2).min(58.0) } else { 34.0 };
         let there = mover.as_ref().is_some_and(|m| m.moved.is_some());
-        let drive = |path: Option<&str>| path.and_then(|p| p.get(..2)).map(str::to_uppercase);
+        let drive = |path: Option<&str>| path.map(|path| called(drive_of(path)));
         let to = mover.as_ref().and_then(|m| m.moved.as_ref().map(|moved| moved.to.as_str()).or(m.to.as_deref()));
         let names = [drive(mover.as_ref().map(|m| m.from.as_str())), drive(to)];
         let under = names.map(|name| name.into_iter().map(|name| text(name, figure(18.0, 23.4), c.ink)).collect::<Vec<_>>());
@@ -454,7 +470,10 @@ impl Page {
         if let Some(to) = &m.to {
             words.push(line(&format!("It will go to {to}")));
             if m.open && m.problem.is_none() {
-                words.push(line("Windows can't keep files private on that drive, so anybody who uses the drive can open them."));
+                words.push(line(here!(
+                    "Windows can't keep files private on that drive, so anybody who uses the drive can open them.",
+                    "That drive doesn't keep files private, so anybody who uses it can open them."
+                )));
             }
         }
         if let Some(problem) = &m.problem {

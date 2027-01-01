@@ -1,0 +1,7 @@
+name = "Spotlight's index"
+verdict = "keep"
+paths = ["{drive}/.Spotlight-V100"]
+what = "The list that makes searching with Spotlight quick."
+if_deleted = "Searching is slow and incomplete until macOS builds it again."
+how = "If it is very large, add the drive to Search Privacy in System Settings > Spotlight and take it out again, so that macOS starts afresh."
+icon = "search"

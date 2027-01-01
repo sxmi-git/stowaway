@@ -1,12 +1,16 @@
 //! What a scan found: every folder, and what those are that are explained.
 
-use crate::delete::{self, Weight};
+use crate::app::honest;
+use crate::delete::Weight;
 use crate::explain::{self, Item, Places};
-use crate::scan::{self, Node};
+use crate::page::{Block, type_of};
+use crate::scan::{self, Node, SEP};
 use serde_json::{Value, json};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 pub struct Found {
-    /// What was scanned: `C:` or a folder.
+    /// What was scanned: a drive or a folder.
     pub base: String,
     pub root: Node,
     pub items: Vec<Item>,
@@ -18,7 +22,7 @@ pub struct Found {
 
 impl Found {
     pub fn explain(&mut self) {
-        let places = Places::of_this_pc(&self.base[..2]);
+        let places = Places::of_this_pc(scan::drive_of(&self.base));
         let report = explain::sort(&self.root, &self.base, &places, &explain::load());
         (self.items, self.small) = (report.items, report.small_size);
     }
@@ -28,7 +32,7 @@ impl Found {
         let below = path.get(self.base.len()..)?;
         let mut at = &self.root;
         let mut node = vec![];
-        for name in below.split('\\').filter(|n| !n.is_empty()) {
+        for name in below.split(SEP).filter(|n| !n.is_empty()) {
             // Of two with this name, one deleted earlier, the last one counts.
             let i = at.kids.iter().rposition(|k| !k.gone && k.name == name)?;
             at = &at.kids[i];
@@ -79,8 +83,8 @@ impl Found {
         json!({
             "base": self.base,
             // Asked again: a scan takes a while and the drive is in use.
-            "drive": scan::drive(&self.base[..2]),
-            "whole": self.base.len() == 2,
+            "drive": scan::drive(scan::drive_of(&self.base)),
+            "whole": scan::whole(&self.base),
             "items": self.items,
             "small": self.small,
             "counted": self.root.size,
@@ -94,7 +98,7 @@ impl Found {
     /// folder on the way there. Gives nothing if it was somewhere else.
     pub fn cut(&mut self, path: &str, was: &Weight, now: Weight) -> Option<Value> {
         let (path, base) = (path.to_lowercase(), self.base.to_lowercase());
-        if !delete::within(&path, &base) {
+        if !scan::within(&path, &base) {
             return None;
         }
         let parts = explain::split(&path[base.len()..]);
@@ -157,16 +161,32 @@ pub fn kids(node: &Node) -> Value {
     json!({ "shown": shown, "rest": node.size - size, "rest_files": node.files - files })
 }
 
-/// The folder as nested blocks, leaving out what would be too small to see:
-/// [number, name, size, is file, [blocks inside]].
-pub fn map(node: &Node, number: usize, smallest: u64, depth: usize) -> Value {
-    let mut inside: Vec<(usize, &Node)> = match depth {
-        ..14 => node.kids.iter().enumerate().filter(|(_, k)| k.size >= smallest).collect(),
-        _ => vec![],
-    };
-    inside.sort_by_key(|(_, k)| std::cmp::Reverse(k.size));
-    let inside: Vec<Value> = inside.into_iter().map(|(i, k)| map(k, i, smallest, depth + 1)).collect();
-    json!([number, node.name, node.size, node.is_file, inside])
+/// The folder as nested blocks. Of what would be too small to see, only the
+/// types are there.
+pub fn map(node: &Node, smallest: u64) -> Block {
+    block(node, 0, smallest.max(1), 0)
+}
+
+fn block(node: &Node, at: usize, smallest: u64, depth: usize) -> Block {
+    const DEEPEST: usize = 100;
+    let there = node.kids.iter().enumerate().filter(|(_, k)| !k.gone);
+    let (mut large, small): (Vec<_>, Vec<_>) = there.partition(|(_, k)| k.size >= smallest && depth < DEEPEST);
+    // After a deletion the sizes may be out of order.
+    large.sort_by_key(|(_, k)| Reverse(k.size));
+    let mut types = HashMap::new();
+    small.iter().for_each(|(_, k)| add_types(k, &mut types));
+    let mut rest: Vec<(String, u64)> = types.into_iter().collect();
+    rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rest.truncate(6);
+    let kids = large.into_iter().map(|(i, k)| block(k, i, smallest, depth + 1)).collect();
+    Block { at, name: honest(node.name.clone()), size: node.size, files: node.files, file: node.is_file, kids, rest }
+}
+
+fn add_types(node: &Node, types: &mut HashMap<String, u64>) {
+    if node.is_file && !node.gone {
+        *types.entry(type_of(&node.name)).or_default() += node.size;
+    }
+    node.kids.iter().for_each(|k| add_types(k, types));
 }
 
 #[cfg(test)]
@@ -184,14 +204,14 @@ mod tests {
             ..Default::default()
         };
         const GB: u64 = 1 << 30;
-        let games = folder("Xbox Games", vec![folder("Farming", vec![leaf("a", GB)]), folder("Racing", vec![leaf("b", 3 * GB)])]);
+        let games = folder(here!("Xbox Games", "Epic Games"), vec![folder("Farming", vec![leaf("a", GB)]), folder("Racing", vec![leaf("b", 3 * GB)])]);
         let photos = folder("Photos", vec![leaf("one.tif", GB), leaf("two.tif", 2 * GB)]);
         let root = folder("", vec![games, photos]);
-        let mut found = Found { base: "C:".into(), root, items: vec![], small: 0, types: vec![] };
+        let mut found = Found { base: here!("C:", "").into(), root, items: vec![], small: 0, types: vec![] };
         found.explain();
         let at = |name: &str| found.items.iter().position(|i| i.name == name).unwrap_or_else(|| panic!("no {name}"));
 
-        let told = found.inside(at("Xbox games")).unwrap();
+        let told = found.inside(at(here!("Xbox games", "Epic games"))).unwrap();
         let names = |list: &Value| -> Vec<(String, u64)> {
             list.as_array().unwrap().iter().map(|k| (k["name"].as_str().unwrap().to_string(), k["size"].as_u64().unwrap() / GB)).collect()
         };
@@ -202,12 +222,12 @@ mod tests {
         let told = found.inside(at("Photos")).unwrap();
         assert_eq!(names(&told["kids"]["shown"]), [("two.tif".to_string(), 2), ("one.tif".to_string(), 1)]);
         assert_eq!(told["parts"][0]["node"], json!([1]));
-        let games = at("Xbox games");
+        let games = at(here!("Xbox games", "Epic games"));
         found.items[games].paths.reverse();
         let told = found.inside(games).unwrap();
         assert_eq!(names(&told["parts"]), [("Racing".to_string(), 3), ("Farming".to_string(), 1)], "by the size that is shown");
-        assert_eq!((&told["parts"][0]["node"], &told["parts"][0]["path"]), (&json!([0, 1]), &json!(r"C:\Xbox Games\Racing")));
+        assert_eq!((&told["parts"][0]["node"], &told["parts"][0]["path"]), (&json!([0, 1]), &json!(here!(r"C:\Xbox Games\Racing", "/Epic Games/Racing"))));
         assert!(found.inside(99).is_none());
-        assert_eq!(found.node_of(r"C:\Photos\three.tif"), None);
+        assert_eq!(found.node_of(here!(r"C:\Photos\three.tif", "/Photos/three.tif")), None);
     }
 }

@@ -5,16 +5,13 @@
 //! judged by name. If more than a few hundred agree in the first step, the rest
 //! of those is left out.
 
-use crate::scan::{ONLINE_ONLY, Progress, long, readers};
+use crate::scan::{Progress, drive_of, identity, is_here, long, read_at, readers};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hasher};
 use std::io;
-use std::os::windows::fs::{FileExt, MetadataExt};
-use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::Ordering::Relaxed;
-use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
 
 /// Smaller files are not worth anybody's time.
 pub const SMALLEST: u64 = 1 << 20;
@@ -38,8 +35,7 @@ pub fn find(paths: Vec<String>, p: &Progress) -> Vec<Same> {
         .filter(|_| !p.stop.load(Relaxed))
         .filter_map(|path| {
             let meta = fs::symlink_metadata(long(&path)).ok()?;
-            // Reading an online-only file would download it.
-            let here = meta.is_file() && meta.file_attributes() & ONLINE_ONLY == 0;
+            let here = meta.is_file() && is_here(&meta);
             (here && meta.len() >= SMALLEST).then_some((meta.len(), path))
         })
         .collect();
@@ -50,7 +46,7 @@ pub fn find(paths: Vec<String>, p: &Progress) -> Vec<Same> {
     groups.sort_by_key(|(length, paths)| std::cmp::Reverse(length * paths.len() as u64));
 
     // As many at a time as the slowest drive can take.
-    let drives: HashSet<&str> = groups.iter().flat_map(|g| &g.1).filter_map(|path| path.get(..2)).collect();
+    let drives: HashSet<&str> = groups.iter().flat_map(|g| &g.1).map(|path| drive_of(path)).collect();
     let threads = drives.into_iter().map(readers).min().unwrap_or(2);
     let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else { return vec![] };
     let mut found: Vec<Same> = pool.install(|| {
@@ -146,7 +142,7 @@ fn compare(mut paths: Vec<String>, size: u64, p: &Progress) -> Vec<Vec<String>> 
 /// Fails if the file ends before the block is full.
 fn fill(file: &File, mut block: &mut [u8], mut at: u64) -> io::Result<()> {
     while !block.is_empty() {
-        let n = file.seek_read(block, at)?;
+        let n = read_at(file, block, at)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -156,15 +152,11 @@ fn fill(file: &File, mut block: &mut [u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn identity(file: &File) -> Option<(u32, u32, u32)> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
-    (ok != 0).then_some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::MAIN_SEPARATOR_STR;
+    use crate::scan::SEP;
 
     #[test]
     fn only_exact_copies_count() {
@@ -174,7 +166,7 @@ mod tests {
         let mut data = vec![7u8; 3 << 20];
         let write = |name: &str, data: &[u8]| {
             fs::write(dir.join(name), data).unwrap();
-            dir.join(name).to_str().unwrap().replace('/', "\\")
+            dir.join(name).to_str().unwrap().replace('/', MAIN_SEPARATOR_STR)
         };
         let mut paths = vec![write("a", &data), write("b", &data)];
         // The same start, a different end.
@@ -185,13 +177,13 @@ mod tests {
         paths.push(write("small1", b"x"));
         paths.push(write("small2", b"x"));
         fs::hard_link(dir.join("a"), dir.join("a again")).unwrap();
-        paths.push(format!("{}\\a again", dir.to_str().unwrap()));
-        paths.push(format!("{}\\missing", dir.to_str().unwrap()));
+        paths.push(format!("{}{SEP}a again", dir.to_str().unwrap()));
+        paths.push(format!("{}{SEP}missing", dir.to_str().unwrap()));
 
         let found = find(paths, &Progress::default());
         let names: Vec<Vec<&str>> = found
             .iter()
-            .map(|s| s.paths.iter().map(|p| p.rsplit('\\').next().unwrap()).collect())
+            .map(|s| s.paths.iter().map(|p| p.rsplit(SEP).next().unwrap()).collect())
             .collect();
         assert_eq!(names.len(), 2);
         assert!(names.contains(&vec!["a", "b"]) && names.contains(&vec!["c", "d"]), "{names:?}");
@@ -211,7 +203,7 @@ mod tests {
             data[..4].copy_from_slice(&i.min(258).to_le_bytes());
             let path = dir.join(format!("{i:03}"));
             fs::write(&path, &data).unwrap();
-            paths.push(path.to_str().unwrap().replace('/', "\\"));
+            paths.push(path.to_str().unwrap().replace('/', MAIN_SEPARATOR_STR));
         }
         let last = paths[258..].to_vec();
         let found = find(paths, &Progress::default());
@@ -231,7 +223,7 @@ mod tests {
             data[(1 << 19) + 5] = (i % 3) as u8;
             let path = dir.join(format!("{i:02}"));
             fs::write(&path, &data).unwrap();
-            paths.push(path.to_str().unwrap().replace('/', "\\"));
+            paths.push(path.to_str().unwrap().replace('/', MAIN_SEPARATOR_STR));
         }
         let found = find(paths, &Progress::default());
         assert_eq!(found.iter().map(|s| s.paths.len()).collect::<Vec<_>>(), [10, 10, 10]);

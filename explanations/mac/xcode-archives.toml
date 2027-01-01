@@ -1,0 +1,8 @@
+name = "Xcode archives"
+verdict = "yours"
+paths = ["{library}/Developer/Xcode/Archives"]
+what = "Finished versions of your apps, as you sent them to the App Store."
+if_deleted = "You can't read crash reports of those versions as easily any more."
+how = "In Xcode, open Window > Organizer and delete old ones."
+icon = "code"
+delete = true

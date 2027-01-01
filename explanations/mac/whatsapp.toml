@@ -1,0 +1,7 @@
+name = "WhatsApp"
+verdict = "keep"
+paths = ["{library}/Group Containers/group.net.whatsapp.WhatsApp.shared"]
+what = "Your WhatsApp chats with all photos and videos in them."
+if_deleted = "You have to connect WhatsApp to your phone again, and older media may not come back."
+how = "In WhatsApp, open Settings > Storage and data to delete the largest chats."
+icon = "chat"

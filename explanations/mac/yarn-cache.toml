@@ -1,0 +1,10 @@
+name = "Yarn cache"
+verdict = "safe"
+paths = [
+    "{caches}/Yarn",
+    "{home}/.yarn/berry/cache",
+]
+what = "Code libraries Yarn has downloaded, kept for next time."
+if_deleted = "They download again when a project needs them."
+how = "In Terminal run: yarn cache clean"
+icon = "code"

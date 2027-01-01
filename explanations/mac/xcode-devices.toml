@@ -1,0 +1,12 @@
+name = "Xcode's files for devices"
+verdict = "safe"
+paths = [
+    "{library}/Developer/Xcode/iOS DeviceSupport",
+    "{library}/Developer/Xcode/watchOS DeviceSupport",
+    "{library}/Developer/Xcode/tvOS DeviceSupport",
+    "{library}/Developer/Xcode/visionOS DeviceSupport",
+]
+what = "Files copied from each iPhone or Watch you have connected, one set for every version it had."
+if_deleted = "Xcode copies them again when you next connect a device, which takes a few minutes."
+how = "Close Xcode first."
+icon = "phone"
