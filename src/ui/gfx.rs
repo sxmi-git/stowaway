@@ -6,17 +6,24 @@ use super::shape::{Point, Rect};
 use super::soft::soft_corner;
 use super::text::Shaped;
 use std::collections::HashMap;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use windows::Win32::Foundation::{CloseHandle, DXGI_STATUS_OCCLUDED, HANDLE, HMODULE, HWND};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 pub use windows::core::Result;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute};
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 
 const FORMAT: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
@@ -36,18 +43,120 @@ impl Picture {
     }
 }
 
-/// What a window shows. `wait` is set when the screen is ready for the next
-/// picture.
+/// What a window shows. Windows gets it as a surface, as from its own apps, and
+/// not as a chain of pictures, as from games. Programs that show how fast a game
+/// runs would take this for one, and write their figures over it.
 struct Shown {
-    chain: IDXGISwapChain2,
-    wait: HANDLE,
+    window: HWND,
+    card: ID3D11Device,
+    now: ID3D11DeviceContext,
+    device: IDCompositionDevice,
+    target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    /// The picture that is drawn, and what it is put on when it is done.
+    picture: Option<(ID3D11Texture2D, IDCompositionSurface)>,
+    pace: Pace,
+}
+
+impl Shown {
+    unsafe fn new(card: ID3D11Device, dxgi: &IDXGIDevice1, window: HWND) -> Result<Shown> {
+        unsafe {
+            let device: IDCompositionDevice = DCompositionCreateDevice(dxgi)?;
+            let target = device.CreateTargetForHwnd(window, true)?;
+            let visual = device.CreateVisual()?;
+            target.SetRoot(&visual)?;
+            Ok(Shown { window, now: card.GetImmediateContext()?, card, device, target, visual, picture: None, pace: Pace::new()? })
+        }
+    }
+
+    /// Makes both for a window of so many pixels, and gives the first to draw on.
+    unsafe fn resize(&mut self, (w, h): (u32, u32)) -> Result<IDXGISurface> {
+        let (w, h) = (w.max(1), h.max(1));
+        let how = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut drawn = None;
+        unsafe {
+            self.card.CreateTexture2D(&how, None, Some(&mut drawn))?;
+            let drawn = drawn.ok_or_else(windows::core::Error::empty)?;
+            let surface = self.device.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_IGNORE)?;
+            self.visual.SetContent(&surface)?;
+            let onto = drawn.cast()?;
+            self.picture = Some((drawn, surface));
+            Ok(onto)
+        }
+    }
+
+    /// Puts what was drawn on the screen. Says whether anybody could see it.
+    unsafe fn show(&self) -> Result<bool> {
+        let Some((drawn, surface)) = &self.picture else { return Ok(false) };
+        let (mut at, mut hidden) = (POINT::default(), 0u32);
+        unsafe {
+            let onto: IDXGISurface = surface.BeginDraw(None, &mut at)?;
+            self.now.CopySubresourceRegion(&onto.cast::<ID3D11Resource>()?, 0, at.x as u32, at.y as u32, 0, drawn, 0, None);
+            surface.EndDraw()?;
+            self.device.Commit()?;
+            self.pace.next();
+            // On another desktop, for one.
+            DwmGetWindowAttribute(self.window.0, DWMWA_CLOAKED as u32, &raw mut hidden as _, 4);
+        }
+        Ok(hidden == 0)
+    }
 }
 
 impl Drop for Shown {
     fn drop(&mut self) {
+        // The window has to be free for the next one.
         unsafe {
-            let _ = CloseHandle(self.wait);
+            let _ = self.target.SetRoot(None);
+            let _ = self.device.Commit();
         }
+    }
+}
+
+/// Keeps to the screen: waits for it on a thread of its own, so that the window
+/// can hear what happens in the meantime.
+struct Pace {
+    shown: Sender<()>,
+    /// Set when the screen is ready for the next picture.
+    ready: Arc<OwnedHandle>,
+}
+
+impl Pace {
+    fn new() -> Result<Pace> {
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 1, std::ptr::null()) };
+        if event.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let ready = Arc::new(unsafe { OwnedHandle::from_raw_handle(event) });
+        let (shown, each) = channel();
+        let set = ready.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            while each.recv().is_ok() {
+                // While its size changes, a window is drawn without waiting.
+                while each.try_recv().is_ok() {}
+                let flushed = unsafe { DwmFlush() } >= 0;
+                // No screen is that fast: there is none to wait for.
+                let least = Duration::from_millis(if flushed { 1 } else { 8 });
+                std::thread::sleep(least.saturating_sub(last.elapsed()));
+                last = Instant::now();
+                unsafe { SetEvent(set.as_raw_handle()) };
+            }
+        });
+        Ok(Pace { shown, ready })
+    }
+
+    fn next(&self) {
+        let _ = self.shown.send(());
     }
 }
 
@@ -90,27 +199,9 @@ impl Gfx {
         unsafe {
             let card = card(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| card(D3D_DRIVER_TYPE_WARP))?;
             let dxgi: IDXGIDevice1 = card.cast()?;
-            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
-            let how = DXGI_SWAP_CHAIN_DESC1 {
-                Width: size.0.max(1),
-                Height: size.1.max(1),
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_NONE,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
-                ..Default::default()
-            };
-            let chain: IDXGISwapChain2 = factory.CreateSwapChainForHwnd(&card, window, &how, None, None)?.cast()?;
-            // Alt and Enter is for games.
-            factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
-            chain.SetMaximumFrameLatency(1)?;
-            let wait = chain.GetFrameLatencyWaitableObject();
-            let mut g = Gfx::on(&dxgi, Some(Shown { chain, wait }), scale)?;
-            g.aim()?;
+            let shown = Shown::new(card, &dxgi, window)?;
+            let mut g = Gfx::on(&dxgi, Some(shown), scale)?;
+            g.aim(size)?;
             Ok(g)
         }
     }
@@ -192,13 +283,13 @@ impl Gfx {
     }
 
     /// Draws to what the window shows next.
-    fn aim(&mut self) -> Result<()> {
-        let Some(Shown { chain, .. }) = &self.shown else { return Ok(()) };
+    fn aim(&mut self, size: (u32, u32)) -> Result<()> {
+        let Some(shown) = &mut self.shown else { return Ok(()) };
         let dpi = 96.0 * self.scale;
         let solid = D2D1_PIXEL_FORMAT { alphaMode: D2D1_ALPHA_MODE_IGNORE, ..FORMAT };
         let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: solid, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, dpiX: dpi, dpiY: dpi, ..Default::default() };
         unsafe {
-            let surface: IDXGISurface = chain.GetBuffer(0)?;
+            let surface = shown.resize(size)?;
             let onto = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&how))?;
             self.dc.SetTarget(&onto);
             self.onto = Some(onto);
@@ -215,18 +306,13 @@ impl Gfx {
                 self.scale = scale;
                 self.shadows.clear();
             }
-            if let Some(Shown { chain, .. }) = &self.shown {
-                self.dc.SetTarget(None);
-                self.onto = None;
-                chain.ResizeBuffers(0, size.0.max(1), size.1.max(1), DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)?;
-            }
         }
-        self.aim()
+        self.aim(size)
     }
 
     /// Set when the screen is ready for the next picture.
     pub fn ready(&self) -> Option<HANDLE> {
-        self.shown.as_ref().map(|shown| shown.wait)
+        self.shown.as_ref().map(|shown| HANDLE(shown.pace.ready.as_raw_handle()))
     }
 
     pub fn begin(&mut self, ground: Colour) {
@@ -243,10 +329,7 @@ impl Gfx {
     pub fn end(&mut self) -> Result<bool> {
         unsafe {
             self.dc.EndDraw(None, None)?;
-            let Some(Shown { chain, .. }) = &self.shown else { return Ok(true) };
-            let shown = chain.Present(1, DXGI_PRESENT(0));
-            shown.ok()?;
-            Ok(shown != DXGI_STATUS_OCCLUDED)
+            self.shown.as_ref().map_or(Ok(true), |shown| shown.show())
         }
     }
 

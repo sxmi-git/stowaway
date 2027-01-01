@@ -27,7 +27,7 @@ pub mod text;
 
 use card::Shown;
 use colour::{Colour, LIGHT, Slate};
-use el::{Act, El, Id, Now, What, id};
+use el::{Act, El, Id, What, id};
 use gfx::{Gfx, Picture};
 pub use layout::BAR;
 use motion::{Curve, Ease, Play, Pose, QUICK};
@@ -257,10 +257,6 @@ impl Ui {
         })
     }
 
-    pub fn time(&self) -> Now {
-        Now { ms: self.now, calm: self.calm }
-    }
-
     /// Something has changed, so the page is written anew.
     pub fn stale(&mut self) {
         self.stale = true;
@@ -427,6 +423,17 @@ impl Ui {
         self.stale = true;
     }
 
+    /// The same, but it goes there instead of jumping.
+    pub fn slide_part(&mut self, of: Id, (from, to): (f32, f32)) {
+        let scroll = self.scrolls.entry(of).or_default();
+        if from < scroll.goal {
+            scroll.glide(from);
+        } else if to > scroll.goal + scroll.view {
+            scroll.glide(to - scroll.view);
+        }
+        self.stale = true;
+    }
+
     /// Which rows of a long list can be seen, when they are all this high and
     /// begin so far down.
     pub fn seen(&self, of: Id, top: f32, high: f32, n: usize) -> std::ops::Range<usize> {
@@ -441,6 +448,12 @@ impl Ui {
 
     pub fn focused(&self) -> Option<Id> {
         self.focus
+    }
+
+    /// The part of a list that it is in.
+    pub fn focused_in(&self, list: Id) -> Option<Id> {
+        let focus = self.focus?;
+        self.tree.find(list)?.kids.iter().find(|kid| kid.find(focus).is_some()).map(|kid| kid.id)
     }
 
     pub fn focus(&mut self, of: Id) {
@@ -515,6 +528,8 @@ impl Ui {
         if again {
             forget(&mut tree);
             tree.arrange(&mut self.letters, everything, &mut self.scrolls);
+            // Long lists only have the lines in them that could be seen before.
+            self.stale = true;
         }
         self.tree = tree;
         for (list, fresh, rows) in before {

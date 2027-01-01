@@ -39,12 +39,13 @@ pub enum Poke {
     Menu,
 }
 
-/// The time, for whatever moves by itself.
+/// How a drawing is seen: when, and which part of the window can show it.
 #[derive(Clone, Copy)]
 pub struct Now {
     pub ms: f64,
     /// Nothing should move.
     pub calm: bool,
+    pub seen: Rect,
 }
 
 /// Something that draws itself, such as a stack.
@@ -185,6 +186,8 @@ pub struct El {
     pub kids: Vec<El>,
     pub on: On,
     pub tip: Option<String>,
+    /// Turning the wheel over it scrolls this.
+    pub rolls: Option<Id>,
     pub stops: bool,
     pub off: bool,
     /// Nothing below it can be reached.
@@ -236,6 +239,7 @@ impl El {
             kids: vec![],
             on: On::default(),
             tip: None,
+            rolls: None,
             stops: false,
             off: false,
             modal: false,
@@ -548,6 +552,11 @@ impl El {
 
     pub fn tip(mut self, text: impl Into<String>) -> El {
         self.tip = Some(text.into());
+        self
+    }
+
+    pub fn rolls(mut self, what: Id) -> El {
+        self.rolls = Some(what);
         self
     }
 

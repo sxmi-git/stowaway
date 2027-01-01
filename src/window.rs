@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
+use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{
     APPCOMMAND_BROWSER_BACKWARD, GC_PAN, GC_PAN_WITH_GUTTER, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY,
@@ -497,7 +497,17 @@ impl View {
             WM_ENDSESSION if w != 0 => self.keep_place(),
 
             // ---- What it looks like
-            WM_ERASEBKGND => return Some(1),
+            // What is seen of a window that is made larger, until it is drawn.
+            WM_ERASEBKGND => unsafe {
+                let mut all: RECT = std::mem::zeroed();
+                GetClientRect(self.window, &mut all);
+                let ground = self.page.ui.c.ground;
+                let [r, g, b] = [ground.r, ground.g, ground.b].map(|part| (part * 255.0).round() as u32);
+                let brush = CreateSolidBrush(r | g << 8 | b << 16);
+                FillRect(w as HDC, &all, brush);
+                DeleteObject(brush);
+                return Some(1);
+            },
             WM_PAINT => {
                 unsafe { ValidateRect(self.window, null()) };
                 if self.shown {
@@ -826,6 +836,82 @@ mod tests {
             s.run(50.0);
         }
         assert!(s.page.ui.gfx.is_some());
+        unsafe { DestroyWindow(window) };
+    }
+
+    /// Whether the picture really arrives, and as often as the screen is drawn.
+    /// Windows draws this window too, but shows it to nobody:
+    /// STOWAWAY_PICTURES=folder cargo test --release arrives_on_the_screen -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn a_picture_arrives_on_the_screen() {
+        use crate::page::demo::{Stage, png};
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::Storage::Xps::PrintWindow;
+        let window = unsafe { make() };
+        unsafe {
+            let on = 1u32;
+            assert!(DwmSetWindowAttribute(window, DWMWA_CLOAK as u32, &raw const on as _, 4) >= 0);
+            SetWindowLongPtrW(window, GWL_EXSTYLE, (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize);
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+        let (size, scale) = (size_of_inside(window), scale_of(window));
+        let gfx = Gfx::for_window(windows::Win32::Foundation::HWND(window), size, scale).unwrap();
+        let mut s = Stage::on(Settings::default(), Ui::new(Some(gfx), scale, inside(size, scale)).unwrap(), 1_790_000_000);
+        s.run(500.0);
+        s.press("Windows (C:)");
+        let (mut times, mut drawing, mut last) = (vec![], vec![], Instant::now());
+        for _ in 0..900 {
+            let ready = s.page.ui.gfx.as_ref().and_then(Gfx::ready).unwrap();
+            assert_eq!(unsafe { WaitForSingleObject(ready.0, 500) }, WAIT_OBJECT_0, "the screen never came");
+            let passed = last.elapsed().as_secs_f64() * 1000.0;
+            last = Instant::now();
+            times.push(passed);
+            s.page.ui.stale();
+            s.step(passed);
+            drawing.push(last.elapsed().as_secs_f64() * 1000.0);
+        }
+        for (what, mut all) in [("from one to the next", times), ("drawing", drawing)] {
+            all.drain(..20);
+            all.sort_by(f64::total_cmp);
+            let at = |part: f64| all[((all.len() - 1) as f64 * part) as usize];
+            println!("{what}: half within {:.2} ms, 19 of 20 within {:.2}, all within {:.2}", at(0.5), at(0.95), at(1.0));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let screen = GetDC(null_mut());
+            let (dc, map) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, w, h));
+            let was = SelectObject(dc, map);
+            // Only what is inside its frame, and everything Windows has of it.
+            assert!(PrintWindow(window, dc, 3) != 0);
+            SelectObject(dc, was);
+            let mut how: BITMAPINFO = std::mem::zeroed();
+            how.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            GetDIBits(dc, map, 0, h as u32, pixels.as_mut_ptr() as _, &mut how, DIB_RGB_COLORS);
+            DeleteObject(map);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+        }
+        if let Ok(folder) = std::env::var("STOWAWAY_PICTURES") {
+            std::fs::write(PathBuf::from(folder).join("window.png"), png(size.0, size.1, &pixels)).unwrap();
+        }
+        let ground = s.page.ui.c.ground;
+        let wanted = [ground.b, ground.g, ground.r].map(|part| (part * 255.0).round() as i32);
+        let corner = &pixels[pixels.len() - 4 * 4..][..3];
+        assert!(corner.iter().zip(wanted).all(|(is, should)| (*is as i32 - should).abs() <= 1), "{corner:?} instead of {wanted:?}");
+        // The graphics card can go away, and everything is made again then.
+        drop(s);
+        for _ in 0..3 {
+            let mut gfx = Gfx::for_window(windows::Win32::Foundation::HWND(window), size, scale).unwrap();
+            for size in [size, (300, 200), (2000, 1200)] {
+                gfx.resize(size, scale).unwrap();
+                gfx.begin(ground);
+                assert!(!gfx.end().unwrap(), "nobody can see it");
+            }
+        }
         unsafe { DestroyWindow(window) };
     }
 

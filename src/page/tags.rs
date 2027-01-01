@@ -1,7 +1,8 @@
-//! Tags: right-click anything with a path and pick one that is ready, or make
-//! one up. The program keeps them on this PC; nothing is written to the files.
+//! What a right-click on anything with a path brings: showing where it is,
+//! copying its path, and tags. One of those is ready to be picked, or made up.
+//! The program keeps them on this PC; nothing is written to the files.
 
-use super::bits::{BODY, BOLD, Look};
+use super::bits::{BODY, BOLD, Look, copied, copy_paths};
 use super::{Page, icons, told};
 use crate::app::{Ask, Thing};
 use crate::explain::{Item, Verdict};
@@ -51,12 +52,27 @@ pub fn hue(tag: &str, c: &Slate) -> Colour {
     c.hues[ready(tag).map_or_else(|| tag.to_lowercase().chars().fold(7u32, |sum, c| sum.wrapping_mul(31).wrapping_add(c as u32)) as usize % 6, |r| READY[r].2)]
 }
 
-/// What gets a tag.
+/// What was right-clicked.
 #[derive(Clone)]
 pub struct Tagged {
     pub name: String,
     pub paths: Vec<String>,
     pub what: Thing,
+}
+
+impl Tagged {
+    /// Shows where it is. Several things are in several places.
+    fn show(&self) -> Option<Ask> {
+        Some(match &self.what {
+            Thing::Item(item, path) => Ask::OpenItem { item: *item, path: path.unwrap_or(0) },
+            Thing::Node(node) => Ask::OpenNode { node: node.clone() },
+            Thing::Hits(at) => match at[..] {
+                [at] => Ask::OpenHit { at, show: true },
+                _ => return None,
+            },
+            Thing::Same(group, path) => Ask::OpenSame { group: *group, path: *path },
+        })
+    }
 }
 
 /// The tags of each path, which is in lower case.
@@ -114,13 +130,15 @@ impl Tags {
     }
 }
 
-/// The box that gives tags to something.
+/// The box that a right-click opens.
 pub struct Tagger {
     about: Tagged,
     /// Where the pointer was, and where that puts the box.
     at: Point,
     place: Option<Point>,
     typed: Rc<RefCell<Edit>>,
+    /// The path was copied, or couldn't be.
+    copied: Option<bool>,
     /// What had the keyboard before.
     back: Option<Id>,
 }
@@ -156,7 +174,7 @@ impl Page {
 
     pub(super) fn open_tagger(&mut self, about: Tagged, at: Point) {
         let back = self.tagger.take().map_or(self.ui.focused(), |old| old.back);
-        self.tagger = Some(Tagger { about, at, place: None, typed: Rc::new(RefCell::new(Edit::new(32))), back });
+        self.tagger = Some(Tagger { about, at, place: None, typed: Rc::new(RefCell::new(Edit::new(32))), copied: None, back });
         self.ui.settle(id("tagger"));
         self.ui.play(id("tagger"), Play::new(Pose::moved(0.0, -6.0).a(0.0), Pose::STILL));
         self.ui.focus(id("own tag"));
@@ -170,6 +188,32 @@ impl Page {
             self.ui.focus(back);
         }
         self.ui.stale();
+    }
+
+    /// Opens the folder it is in, and that is all somebody wanted here.
+    fn show_tagged(&mut self) {
+        if let Some(ask) = self.tagger.as_ref().and_then(|tagger| tagger.about.show()) {
+            self.ask(ask);
+            self.close_tagger();
+        }
+    }
+
+    /// Says for a moment that it worked, and goes.
+    fn copy_tagged(&mut self) {
+        let Some(tagger) = &mut self.tagger else { return };
+        let done = copy_paths(&tagger.about.paths);
+        tagger.copied = Some(done);
+        self.ui.stale();
+        if done {
+            let typed = Rc::downgrade(&tagger.typed);
+            let gone = move |page: &mut Page| {
+                // Unless it is about something else by now, or somebody went on.
+                if page.tagger.as_ref().is_some_and(|now| now.copied.is_some() && Rc::downgrade(&now.typed).ptr_eq(&typed)) {
+                    page.close_tagger();
+                }
+            };
+            self.ui.later(700.0, Rc::new(gone));
+        }
     }
 
     /// Those that are ready are always in the same place. Made-up ones come
@@ -188,8 +232,10 @@ impl Page {
     }
 
     fn give_tag(&mut self, tag: &str, on: bool) {
-        if let Some(tagger) = &self.tagger {
-            self.ask(Ask::Tag { what: tagger.about.what.clone(), tag: tag.to_string(), on });
+        if let Some(tagger) = &mut self.tagger {
+            tagger.copied = None;
+            let what = tagger.about.what.clone();
+            self.ask(Ask::Tag { what, tag: tag.to_string(), on });
         }
     }
 
@@ -208,27 +254,38 @@ impl Page {
         let Some(tagger) = &self.tagger else { return false };
         let own = id("own tag");
         let typing = self.ui.focused() == Some(own);
-        let mut all: Vec<Id> = self.tag_choices(tagger).iter().map(|(tag, _)| choice_id(tag)).collect();
-        all.push(own);
-        let at = self.ui.focused().and_then(|f| all.iter().position(|id| *id == f)).unwrap_or(all.len() - 1);
-        // Three beside each other, so up and down skip two.
-        let to = match key {
+        let empty = tagger.typed.borrow().text().trim().is_empty();
+        let choices: Vec<Id> = self.tag_choices(tagger).iter().map(|(tag, _)| choice_id(tag)).collect();
+        // The rows, as they can be seen.
+        let first: Vec<Id> = tagger.about.show().map(|_| show_id()).into_iter().chain([copy_id()]).collect();
+        let rows: Vec<Vec<Id>> = [first].into_iter().chain(choices.chunks(3).map(<[Id]>::to_vec)).chain([vec![own]]).collect();
+        let last = rows.len() - 1;
+        let place = |of: Id| rows.iter().enumerate().find_map(|(y, row)| Some((y, row.iter().position(|id| *id == of)?)));
+        let (y, x) = self.ui.focused().and_then(place).unwrap_or((last, 0));
+        let (y, x) = match key {
             Key::Escape => {
                 self.close_tagger();
+                return true;
+            }
+            // With nothing typed it does what comes first in the box.
+            Key::Enter if typing && empty => {
+                self.show_tagged();
                 return true;
             }
             Key::Enter if typing => {
                 self.give_own_tag();
                 return true;
             }
-            Key::Down if typing => 0,
-            Key::Down => at + 3,
-            Key::Up => at.saturating_sub(if typing { 1 } else { 3 }),
-            Key::Right if !typing => at + 1,
-            Key::Left if !typing => at.saturating_sub(1),
+            Key::Down if typing => (0, 0),
+            Key::Down => (y + 1, x),
+            Key::Up => (y.saturating_sub(1), x),
+            Key::Right if !typing && x + 1 < rows[y].len() => (y, x + 1),
+            Key::Right if !typing => ((y + 1).min(last), 0),
+            Key::Left if !typing && x == 0 && y > 0 => (y - 1, rows[y - 1].len() - 1),
+            Key::Left if !typing => (y, x.saturating_sub(1)),
             _ => return false,
         };
-        let to = all[to.min(all.len() - 1)];
+        let to = rows[y][x.min(rows[y].len() - 1)];
         self.ui.focus_seen(to);
         self.ui.reveal(to);
         true
@@ -238,7 +295,16 @@ impl Page {
         let tagger = self.tagger.as_ref()?;
         let c = self.ui.c;
         let (name, at, place, typed) = (tagger.about.name.clone(), tagger.at, tagger.place, tagger.typed.clone());
+        let (several, copied_it) = (tagger.about.paths.len() > 1, tagger.copied);
+        let about = tagger.about.paths.first().filter(|_| !several).cloned();
+        let shows = tagger.about.show().is_some();
         let choices: Vec<El> = self.tag_choices(tagger).into_iter().map(|(tag, on)| self.tag_choice(tag, on)).collect();
+        let show = shows.then(|| {
+            let el = self.button(SHOW, Look::Main, Some(icons::FOLDER), here!("Show in File Explorer", "Show in Finder"));
+            el.along(Place::Middle).grow().press(Page::show_tagged)
+        });
+        let mut copy = self.button(COPY, Look::Plain, Some(icons::COPIES), copied(copied_it, several)).along(Place::Middle).grow().press(Page::copy_tagged);
+        copy.tip = about;
         let add = self.button("add tag", Look::Plain, None, "Add").pads(5.0, 12.0, 5.0, 12.0).press(Page::give_own_tag);
         let focused = self.ui.focused() == Some(id("own tag"));
         let field = El::new(What::Field(Field { edit: typed, font: BODY, hint: "Or type your own", colours: (c.ink, c.soft, c.press) }))
@@ -253,6 +319,8 @@ impl Page {
             .grow();
         let mut el = col((
             text(name, BOLD, c.ink).cut().margins(0.0, 6.0, 8.0, 6.0),
+            row((show, copy)).gap(8.0),
+            col(()).h(1.0).back(c.edge).margins(12.0, 0.0, 9.0, 0.0),
             col(choices).grid(vec![Track::Share(1.0); 3]).gaps(3.0, 5.0),
             row((field, add)).gap(8.0).above(10.0).across(Place::Middle),
         ))
@@ -326,6 +394,17 @@ impl Page {
             })
             .collect()
     }
+}
+
+const SHOW: &str = "show tagged";
+const COPY: &str = "copy tagged";
+
+fn show_id() -> Id {
+    id(("button", SHOW))
+}
+
+fn copy_id() -> Id {
+    id(("button", COPY))
 }
 
 fn tag_id(path: &str, tag: &str) -> Id {

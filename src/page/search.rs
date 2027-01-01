@@ -7,7 +7,6 @@ use super::{At, Page, icons};
 use crate::scan::{SEP, called};
 use crate::app::{Ask, Thing};
 use crate::query::Order;
-use crate::ui::clipboard;
 use crate::ui::edit::Edit;
 use crate::ui::el::{El, Field, Place, Track, What, blank, col, drawn, icon, id, row, text};
 use crate::ui::motion::{Curve, Play, Pose, QUICK};
@@ -333,7 +332,7 @@ impl Page {
 
     fn copy_hits(&mut self) {
         let paths: Vec<String> = self.chosen_hits().iter().map(Hit::path).collect();
-        self.find.copied = Some(clipboard::copy(&paths.join("\r\n")));
+        self.find.copied = Some(copy_paths(&paths));
         self.ui.stale();
     }
 
@@ -562,13 +561,7 @@ impl Page {
                 some.push(self.button("open hit", Look::Plain, None, "Open").press(move |page| page.open_hit(i, false)));
                 some.push(self.button("show hit", Look::Plain, None, here!("Show in File Explorer", "Show in Finder")).press(move |page| page.open_hit(i, true)));
             }
-            let words = match self.find.copied {
-                Some(true) => "Copied",
-                Some(false) => "Couldn't copy",
-                None if several => "Copy paths",
-                None => "Copy path",
-            };
-            some.push(self.button("copy hits", Look::Plain, None, words).press(Page::copy_hits));
+            some.push(self.button("copy hits", Look::Plain, None, copied(self.find.copied, several)).press(Page::copy_hits));
             let save = self.button("save hits", Look::Plain, None, "Save this list").tip("Everything found, as a table for Excel");
             some.push(save.press(|page| {
                 let (words, order, back) = (page.find.text.borrow().text(), page.find.order, page.find.back);

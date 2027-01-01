@@ -595,7 +595,7 @@ pub fn keep(g: &Gfx, file: &std::path::Path) {
 }
 
 /// The plainest PNG there is: nothing in it is made smaller.
-fn png(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+pub fn png(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
     let mut lines = vec![];
     for row in pixels.chunks_exact(w as usize * 4) {
         lines.push(0);

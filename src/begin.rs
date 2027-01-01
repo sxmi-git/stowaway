@@ -41,6 +41,9 @@ pub fn begin() {
         }
         return;
     }
+    if startup::hand_over(std::env::args_os().skip(1)) {
+        return;
+    }
     if std::env::args_os().any(|a| a == clock::FLAG) {
         return clock::run(data);
     }
@@ -87,6 +90,7 @@ fn tidy(data: PathBuf) {
         // Those before 0.5 showed their window with Edge, which kept 60 MB.
         let _ = std::fs::remove_dir_all(data.join("EBWebView"));
         history::forget(&data.join("Sizes"), " admin");
+        startup::renew();
         // It ends when a new version is installed.
         if startup::now() == Start::Clock {
             clock::start();

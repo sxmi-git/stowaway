@@ -344,6 +344,7 @@ impl Page {
         let found = f.clone();
         canvas(stack)
             .id(of)
+            .rolls(id("list"))
             .poke(move |page, how, at| {
                 let Some(stack) = page.cut.stack.clone() else { return };
                 let slab = stack.borrow().at(at).filter(|_| how != Poke::Out);
@@ -523,7 +524,7 @@ impl Page {
     }
 }
 
-/// What a right-click on an item gives tags to.
+/// What a right-click on an item is about.
 pub fn tag_item(item: &Item, i: usize) -> Tagged {
     Tagged { name: item.name.clone(), paths: item.paths.clone(), what: Thing::Item(i, None) }
 }

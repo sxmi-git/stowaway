@@ -785,7 +785,7 @@ impl Page {
             Some((path, line.size, line.file, node.clone()))
         });
         let Some((path, bytes, file, node)) = chosen else {
-            return foot(one("Click a row or a block to select it. Right-click it to add a tag.", BODY, c.soft), vec![]);
+            return foot(one(here!("Click a row or a block to select it. Right-click it to show it in File Explorer, copy its path or tag it.", "Click a row or a block to select it. Right-click it to show it in Finder, copy its path or tag it."), BODY, c.soft), vec![]);
         };
         let line = row((one(path, BOLD, c.ink), text(size(bytes), BODY, c.soft).wrap(Wrap::Cut))).gap(4.0).shrink();
         let [delete, show, shrink, shift] = [(); 4].map(|_| node.clone());

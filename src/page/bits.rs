@@ -10,7 +10,7 @@ use crate::ui::gfx::Gfx;
 use crate::ui::motion::{Curve, Play, QUICK, SOON};
 use crate::ui::shape::Rect;
 use crate::ui::text::{Font, Wrap};
-use crate::ui::{Fresh, Key};
+use crate::ui::{Fresh, Key, clipboard};
 use std::hash::Hash;
 
 pub const BODY: Font = Font::new(14.0, 21.0);
@@ -132,6 +132,22 @@ pub fn bar(high: f32, part: f32, back: Colour, c: Colour) -> El {
     });
     el.s.w = None;
     el
+}
+
+/// Puts paths on the clipboard, each on a line of its own. Says whether that
+/// worked.
+pub fn copy_paths(paths: &[String]) -> bool {
+    clipboard::copy(&paths.join(here!("\r\n", "\n")))
+}
+
+/// What the button for that says.
+pub fn copied(done: Option<bool>, several: bool) -> &'static str {
+    match done {
+        Some(true) => "Copied",
+        Some(false) => "Couldn't copy",
+        None if several => "Copy paths",
+        None => "Copy path",
+    }
 }
 
 /// A line that shows where the keyboard is, inside something.

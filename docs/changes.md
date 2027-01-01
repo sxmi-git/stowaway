@@ -1,5 +1,16 @@
 # Changes
 
+## 1.1.2
+
+- Press a layer of an opened stack to open it. Until now only its name beside it did that.
+- A stack that holds a lot can be gone through from top to bottom, with the wheel, the bar
+  beside it or the arrow keys.
+- A right-click starts with Show in File Explorer, or Show in Finder, and Copy path. The
+  tags are below them.
+- On Windows, Stowaway is no longer taken for a game. Programs that show frames per second
+  have nothing to draw over, and Discord doesn't say that you are playing. There is a game
+  called Stowaway, so the program's file has a new name. What you had pinned keeps working.
+
 ## 1.1.1
 
 - **Stowaway for Macs**, with Apple silicon or Intel and macOS 11 or newer. It has the

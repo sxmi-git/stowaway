@@ -3,6 +3,7 @@
 What Stowaway does in detail, and what to know before it does it. Most of it is the same
 on Windows and on a Mac. [On a Mac](#on-a-mac) says what isn't.
 
+- [Looking inside](#looking-inside)
 - [Folder tree and map](#folder-tree-and-map)
 - [Searching](#searching)
 - [Tags](#tags)
@@ -14,6 +15,18 @@ on Windows and on a Mac. [On a Mac](#on-a-mac) says what isn't.
 - [Opening it](#opening-it)
 - [On a Mac](#on-a-mac)
 - [What to know](#what-to-know)
+
+## Looking inside
+
+Press something in the list or the stack and it opens as a stack of its own. Press a layer,
+or its name, to go further in. Backspace, the back button of the mouse or the path at the
+top lead out again.
+
+If there is more than fits, turn the wheel over it, or use the arrow keys, Page Up, Page
+Down, Home and End. The largest is always at the top.
+
+Right-click anything, here or in a list, the tree or the map, to show it in File Explorer, to
+copy its full path, or to [tag](#tags) it.
 
 ## Folder tree and map
 
@@ -54,8 +67,8 @@ File Explorer. "Save this list" writes everything found to a CSV file.
 ## Tags
 
 Nobody has explained every folder there is, but you may know what one is for.
-Right-click it, in any list, a stack, the tree or the map. Twelve tags are ready to
-use, such as Check later, Can go, Games, Apps and Photos, or type your own. From the
+Right-click it, in any list, a stack, the tree or the map. Below the two buttons are twelve
+tags, such as Check later, Can go, Games, Apps and Photos, or type your own. From the
 keyboard, use the menu key.
 
 Tag a folder Games, Apps or anything else that says what it is, and it gets the picture

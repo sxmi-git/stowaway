@@ -1,7 +1,7 @@
 //! Draws a page that has been laid out.
 
 use super::colour::Colour;
-use super::el::{El, Field, Id, What, Words};
+use super::el::{El, Field, Id, Now, What, Words};
 use super::gfx::Gfx;
 use super::motion::{Curve, Pose};
 use super::shape::{Point, Rect};
@@ -104,7 +104,7 @@ impl Ui {
         if pose.flash > 0.0 {
             g.fill(&el.rect, el.s.radius, self.c.press.a(0.22 * pose.flash));
         }
-        self.inside(g, el);
+        self.inside(g, el, clip);
         let line = if el.s.border.is_some() { el.s.border_width } else { 0.0 };
         let inner = if el.s.clips { clip.both(&el.rect.inset(line)) } else { *clip };
         // Round corners take more work, so only where there are any.
@@ -187,7 +187,7 @@ impl Ui {
         }
     }
 
-    fn inside(&mut self, g: &mut Gfx, el: &El) {
+    fn inside(&mut self, g: &mut Gfx, el: &El, clip: &Rect) {
         let r = el.inner();
         match &el.what {
             What::Box => {}
@@ -195,7 +195,7 @@ impl Ui {
             What::Icon(path, c, inside) => g.icon(path, &r, *c, *inside),
             What::Drawn(how) => how(g, r),
             What::Canvas(canvas) => {
-                let (now, c) = (self.time(), self.c);
+                let (now, c) = (Now { ms: self.now, calm: self.calm, seen: *clip }, self.c);
                 self.moving |= canvas.borrow_mut().draw(g, &mut self.letters, r, now, &c);
             }
             What::Field(field) => self.typed(g, el.id, field, &r),

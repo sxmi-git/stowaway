@@ -79,9 +79,11 @@ impl Page {
             act(self);
         }
         let (passed, calm) = (self.ui.passed, self.ui.calm);
+        let mut rolled = false;
         for scroll in self.ui.scrolls.values_mut() {
-            self.ui.stale |= scroll.step(passed, calm);
+            rolled |= scroll.step(passed, calm);
         }
+        self.ui.stale |= rolled;
         if std::mem::take(&mut self.ui.stale) {
             let tree = self.write();
             self.ui.lay(tree);
@@ -91,6 +93,9 @@ impl Page {
             self.ui.check_focus();
             // Something else can be under the pointer now.
             self.look_under();
+            if rolled && self.ui.drag.is_none() {
+                self.pointer_moves(self.ui.mouse);
+            }
         }
         self.ui.paint()
     }
@@ -322,9 +327,11 @@ impl Page {
         self.pointer_moves(Some(at));
         let over: Vec<Id> = self.ui.under.iter().rev().copied().collect();
         for of in over {
-            if self.ui.tree.find(of).is_none_or(|el| !el.s.scrolls) {
-                continue;
-            }
+            let of = match self.ui.tree.find(of) {
+                Some(El { rolls: Some(other), .. }) => *other,
+                Some(el) if el.s.scrolls => of,
+                _ => continue,
+            };
             let Some(scroll) = self.ui.scrolls.get_mut(&of) else { continue };
             let to = (scroll.goal + by).clamp(0.0, scroll.end());
             if to != scroll.goal {
@@ -463,14 +470,16 @@ impl Page {
     }
 
     fn scroll_by_key(&mut self, key: Key) -> bool {
-        fn first(el: &El) -> Option<Id> {
-            if el.s.scrolls { Some(el.id) } else { el.kids.iter().find_map(first) }
+        // Not one that shows all it has.
+        let can = |el: &El| el.s.scrolls && self.ui.scroll(el.id).overflows();
+        fn first(el: &El, can: &dyn Fn(&El) -> bool) -> Option<Id> {
+            if can(el) { Some(el.id) } else { el.kids.iter().find_map(|kid| first(kid, can)) }
         }
         let mut path = vec![];
         if let Some(focus) = self.ui.focus {
             way(&self.ui.tree, focus, &mut path);
         }
-        let of = path.iter().rev().find(|el| el.s.scrolls).map(|el| el.id).or_else(|| first(reach(&self.ui.tree)));
+        let of = path.iter().rev().find(|el| can(el)).map(|el| el.id).or_else(|| first(reach(&self.ui.tree), &can));
         let Some(scroll) = of.and_then(|of| self.ui.scrolls.get_mut(&of)) else { return false };
         let page = scroll.view * 0.9;
         let to = match key {

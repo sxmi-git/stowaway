@@ -237,6 +237,166 @@ fn going_back_leads_to_the_drives() {
     assert!(s.says(DRIVES));
 }
 
+const SHOW: &str = here!("Show in File Explorer", "Show in Finder");
+
+/// Whether something with these words is where it can be seen in an open stack.
+fn in_view(s: &Stage, words: &str) -> bool {
+    let (Some(r), Some(view)) = (s.page.ui.find_text(words), s.page.ui.rect(id("parts"))) else { return false };
+    r.y >= view.y - 0.5 && r.bottom() <= view.bottom() + 0.5
+}
+
+/// A stack is pressed like the list beside it, and gone through with the wheel
+/// and the keys when there is more in it than there is room for.
+#[test]
+fn a_stack_is_opened_and_gone_through() {
+    for inside in [Inside::Stack, Inside::List] {
+        let stacked = matches!(inside, Inside::Stack);
+        let mut s = Stage::new(Settings { inside, ..Settings::default() }, (1200.0, 790.0), stacked.then_some(1.0), TODAY);
+        s.run(100.0);
+        s.press(DRIVE);
+        s.run(2500.0);
+        s.press(GAMES);
+        s.run(1500.0);
+        if stacked {
+            let at = s.page.slab(GAME[0]).unwrap();
+            s.page.pointer_moves(Some(at));
+            s.step(16.0);
+            assert!(s.page.ui.pointer == crate::ui::Pointer::Hand);
+            s.press_at(at, 1);
+        } else {
+            s.press(GAME[0]);
+        }
+        s.run(1200.0);
+        assert_eq!(s.page.opened().0, [GAME[0]]);
+        s.key(Key::Escape);
+        s.run(1200.0);
+        assert!(s.page.opened().0.is_empty() && s.says(GAME[1]));
+        s.key(Key::Escape);
+        s.run(900.0);
+
+        s.press(FILMS);
+        s.run(1500.0);
+        let name = |n: usize| format!("Recording {n}.mp4");
+        assert!(in_view(&s, &name(1)) && !in_view(&s, &name(14)));
+        for n in 1..=14 {
+            s.key(Key::Down);
+            s.run(400.0);
+            assert_eq!(s.page.opened().1, Some(name(n).as_str()));
+            assert!(in_view(&s, &name(n)), "{n} can't be seen");
+        }
+        s.key(Key::Home);
+        s.run(600.0);
+        assert!(in_view(&s, &name(1)) && !in_view(&s, &name(14)));
+        for key in [Key::PageDown, Key::PageDown, Key::PageDown] {
+            s.key(key);
+            s.run(600.0);
+        }
+        assert!(in_view(&s, &name(14)) && !in_view(&s, &name(1)));
+        let middle = s.page.ui.rect(id("parts")).unwrap().middle();
+        s.page.wheel(middle, -5000.0);
+        s.run(600.0);
+        assert!(in_view(&s, &name(1)));
+        s.page.wheel(middle, 5000.0);
+        s.run(600.0);
+        assert!(in_view(&s, &name(14)));
+        if stacked {
+            // The pointer stood still, and is on another slab now.
+            let at = s.page.slab(&name(12)).unwrap();
+            s.page.pointer_moves(Some(at));
+            s.run(300.0);
+            s.page.wheel(at, -90.0);
+            s.run(600.0);
+            s.press_at(s.page.slab(&name(13)).unwrap(), 1);
+            s.run(300.0);
+            assert_eq!(s.page.opened(), (vec![], Some(name(13).as_str())));
+        }
+        s.run(600.0);
+        assert!(s.page.ui.next().is_none_or(|ms| ms > 1.0), "it never stands still");
+        // The next one begins at its top.
+        s.key(Key::Escape);
+        s.run(900.0);
+        s.press(FILMS);
+        s.run(1500.0);
+        assert!(in_view(&s, &name(1)));
+    }
+}
+
+/// The wheel does the same over the stack on the left as over the list.
+#[test]
+fn the_wheel_over_the_stack_moves_the_list() {
+    let mut s = Stage::new(Settings::default(), (900.0, 600.0), None, TODAY);
+    s.run(100.0);
+    s.press(DRIVE);
+    s.run(2500.0);
+    let at = s.page.ui.rect(id("stack")).unwrap().middle();
+    assert_eq!(s.page.ui.scroll(id("list")).at(), 0.0);
+    s.page.wheel(at, 120.0);
+    s.run(600.0);
+    assert_eq!(s.page.ui.scroll(id("list")).at(), 120.0);
+}
+
+/// What a right-click brings, wherever something has a path.
+#[test]
+fn a_right_click_shows_and_copies() {
+    let last = |s: &Stage| s.pc.borrow().asked.last().unwrap().clone();
+    let shut = |s: &Stage| s.page.ui.rect(id("tagger")).is_none();
+    let tries = |s: &mut Stage, at: Point, wanted: &str| {
+        s.page.pointer_menu(at);
+        s.run(300.0);
+        assert!(s.says(SHOW) && s.says("Copy path"), "{wanted}");
+        s.press(SHOW);
+        s.run(400.0);
+        assert!(last(s).starts_with(wanted) && shut(s), "{wanted}: {}", last(s));
+        // With the keyboard it comes first too.
+        s.page.pointer_menu(at);
+        s.run(300.0);
+        s.key(Key::Enter);
+        s.run(400.0);
+        assert!(last(s).starts_with(wanted) && shut(s), "{wanted}: {}", last(s));
+        s.page.pointer_menu(at);
+        s.run(300.0);
+        s.press("Copy path");
+        s.run(100.0);
+        assert!(s.says("Copied"));
+        s.run(1200.0);
+        assert!(shut(s) && last(s).starts_with(wanted));
+    };
+    let on = |s: &Stage, words: &str| s.page.ui.find_text(words).unwrap().middle();
+
+    let mut s = Stage::new(Settings::default(), (1200.0, 790.0), Some(1.0), TODAY);
+    s.run(100.0);
+    s.press(DRIVE);
+    s.run(2500.0);
+    let at = on(&s, FILMS);
+    tries(&mut s, at, "OpenItem");
+    // Several at once are in several places.
+    s.menu(GAMES);
+    s.run(300.0);
+    assert!(s.says("Copy paths"));
+    s.key(Key::Escape);
+    s.run(500.0);
+    s.press(GAMES);
+    s.run(1500.0);
+    let (slab, line) = (s.page.slab(GAME[1]).unwrap(), on(&s, GAME[1]));
+    tries(&mut s, slab, "OpenNode");
+    tries(&mut s, line, "OpenNode");
+
+    let mut s = with_tree(Some(1.0), Colour::Dark);
+    let (line, piece) = (on(&s, TOP), block(&s, "Recording 1.mp4"));
+    tries(&mut s, line, "OpenNode");
+    tries(&mut s, piece, "OpenNode");
+    // From the field the arrows go round: first what it does, then the tags.
+    s.page.pointer_menu(line);
+    s.run(300.0);
+    let at = |s: &Stage| s.page.ui.focused();
+    let field = at(&s);
+    for (key, wanted) in [(Key::Down, id(("button", "show tagged"))), (Key::Right, id(("button", "copy tagged"))), (Key::Down, id(("ready", "keep"))), (Key::Up, id(("button", "copy tagged"))), (Key::Left, id(("button", "show tagged")))] {
+        s.key(key);
+        assert_eq!(at(&s), Some(wanted), "{key:?}");
+    }
+    assert!((0..9).any(|_| s.key(Key::Down) && at(&s) == field));
+}
+
 fn with_tree(drawn: Option<f32>, colour: Colour) -> Stage {
     let mut s = Stage::new(Settings { look: Look::Tree, colour, ..Settings::default() }, (1200.0, 790.0), drawn, TODAY);
     s.run(300.0);
@@ -451,6 +611,41 @@ fn pictures_of_the_rest() {
         keep(&mut s, "tags");
         s.key(Key::Escape);
         s.run(500.0);
+        // More slabs than there is room for.
+        s.press(FILMS);
+        s.run(1600.0);
+        keep(&mut s, "long");
+        for _ in 0..6 {
+            s.key(Key::Down);
+        }
+        s.run(600.0);
+        keep(&mut s, "long-down");
+        s.key(Key::End);
+        s.run(600.0);
+        keep(&mut s, "long-end");
+        s.key(Key::Escape);
+        s.run(900.0);
+        s.press(GAMES);
+        s.run(1600.0);
+        s.page.pointer_menu(s.page.slab(GAME[1]).unwrap());
+        s.run(500.0);
+        keep(&mut s, "slab-menu");
+        s.key(Key::Escape);
+        s.run(300.0);
+        for name in [GAME[0], "Content"] {
+            s.press(name);
+            s.run(1500.0);
+        }
+        s.press(here!("media", "Paks"));
+        for n in 0..4 {
+            s.run(90.0);
+            keep(&mut s, &format!("opens-{n}"));
+        }
+        for _ in 0..4 {
+            s.run(1200.0);
+            s.key(Key::Escape);
+        }
+        s.run(900.0);
         s.press(SAFE);
         s.run(1600.0);
         keep(&mut s, "about");

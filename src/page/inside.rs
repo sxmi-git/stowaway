@@ -4,7 +4,7 @@
 
 use super::bits::{size as size_of, *};
 use super::map::{colour_of_type, type_of};
-use super::pieces::{self, LINE as TEXT, Piece, Pieces, Tint, Way};
+use super::pieces::{LINE as TEXT, Piece, Pieces, Tint, Way};
 use super::storage::{place_of, row_of, tag_item, together, verdict};
 use super::tags::Tagged;
 use super::told::{Away, How, Inside, Kids, Node};
@@ -33,9 +33,6 @@ struct Step {
     node: Node,
     size: u64,
     files: u64,
-    /// Not a folder but the slab of smaller things: the same folder without its
-    /// so many largest parts.
-    skip: usize,
 }
 
 /// Something in what is open.
@@ -60,8 +57,6 @@ enum Is {
     Thing,
     /// Everything too small to be named.
     Small,
-    /// Everything after so many.
-    Rest(usize),
 }
 
 /// Something was deleted, so the figures have to be brought up to date.
@@ -97,11 +92,6 @@ pub struct Pop {
     copied: Option<bool>,
 }
 
-/// The folder that is open. Nothing while that is the item itself.
-fn folder_in(trail: &[Step]) -> Option<&Step> {
-    trail.iter().rfind(|step| step.skip == 0)
-}
-
 impl Pop {
     /// Whether there is anything in it to show.
     fn has_parts(&self) -> bool {
@@ -110,8 +100,7 @@ impl Pop {
 
     /// Everything in what is open, the largest first.
     fn parts(&self) -> Vec<Line> {
-        let open = folder_in(&self.trail);
-        let (from, inside) = match (open, &self.told.parts[..]) {
+        let (from, inside) = match (self.trail.last(), &self.told.parts[..]) {
             (Some(step), _) => (Some((&step.node, &step.path)), self.kids.as_ref()),
             (None, [only]) => (Some((&only.node, &only.path)), self.told.kids.as_ref()),
             _ => (None, None),
@@ -147,29 +136,29 @@ impl Pop {
             }
         };
         if let Some(kids) = inside.filter(|k| k.rest > 0) {
-            all.push(bundle("small".into(), "Smaller files".into(), kids.rest, kids.rest_files, Is::Small));
-            by_size(&mut all);
+            let (size, files) = (kids.rest, kids.rest_files);
+            all.push(Line { key: "small".into(), name: "Smaller files".into(), size, files, node: vec![], path: String::new(), about: None, picture: icons::LAYERS, file: false, open: false, kind: Is::Small });
+            all.sort_by_key(|k| std::cmp::Reverse(k.size));
         }
-        all.drain(..self.trail.last().map_or(0, |s| s.skip).min(all.len()));
         all
     }
 
+    /// From where to where a line is, in the stack or in the list.
+    fn place(&self, n: usize) -> (f32, f32) {
+        match &self.stack {
+            Some(stack) => stack.borrow().around(n),
+            None => {
+                let high = line_height(&self.lines[n]);
+                (n as f32 * high, (n + 1) as f32 * high)
+            }
+        }
+    }
+
     /// Works out what is shown, and makes a stack of it. `way` says how the last
-    /// one goes over into it, if it does.
-    fn fill(&mut self, stacked: bool, size: (f32, f32), way: impl Fn(&[Line]) -> Option<Way>, wait: f32) {
-        let mut parts = self.parts();
-        if let Some(step) = self.trail.last_mut().filter(|s| s.skip > 0) {
-            (step.size, step.files) = sum(&parts);
-        }
-        let most = if stacked { pieces::most(size.1) } else { usize::MAX };
-        if parts.len() > most {
-            let rest = parts.split_off(most - 1);
-            let skip = self.trail.last().map_or(0, |s| s.skip) + most - 1;
-            let (bytes, files) = sum(&rest);
-            parts.push(bundle(format!("more {skip}"), count(rest.len() as u64, "smaller thing"), bytes, files, Is::Rest(skip)));
-            by_size(&mut parts);
-        }
-        self.lines = Rc::new(parts);
+    /// one goes over into it, if it does, and `from` how far down that was
+    /// scrolled.
+    fn fill(&mut self, stacked: bool, size: (f32, f32), way: impl Fn(&[Line]) -> Option<Way>, from: f32, wait: f32) {
+        self.lines = Rc::new(self.parts());
         self.size = size;
         self.over = None;
         if !stacked || self.lines.is_empty() {
@@ -193,7 +182,7 @@ impl Pop {
         match &self.stack {
             Some(stack) => {
                 let was = stack.replace(Pieces::new(vec![], size, None, 0.0, true));
-                stack.replace(Pieces::new(layers, size, way.map(|way| (was, way)), wait, still));
+                stack.replace(Pieces::new(layers, size, way.map(|way| (was, way, from)), wait, still));
             }
             None => self.stack = Some(Rc::new(RefCell::new(Pieces::new(layers, size, None, wait, still)))),
         }
@@ -202,18 +191,6 @@ impl Pop {
     fn whole(&self) -> (u64, u64) {
         (self.told.parts.iter().map(|k| k.size).sum(), self.told.parts.iter().map(|k| k.files).sum())
     }
-}
-
-fn by_size(parts: &mut [Line]) {
-    parts.sort_by_key(|k| std::cmp::Reverse(k.size));
-}
-
-fn sum(parts: &[Line]) -> (u64, u64) {
-    (parts.iter().map(|k| k.size).sum(), parts.iter().map(|k| k.files).sum())
-}
-
-fn bundle(key: String, name: String, size: u64, files: u64, kind: Is) -> Line {
-    Line { key, name, size, files, node: vec![], path: String::new(), about: None, picture: icons::LAYERS, file: false, open: kind != Is::Small, kind }
 }
 
 /// Between the edge of the box and where that of its row would be.
@@ -279,10 +256,12 @@ impl Page {
             copied: None,
         };
         let stacked = self.stacked();
-        pop.fill(stacked, self.list_size(), |_| None, SOON);
-        let first = pop.lines.iter().find(|l| l.open).map_or(id(("small", "shut")), line_id);
+        pop.fill(stacked, self.list_size(), |_| None, 0.0, SOON);
         let bare = !pop.has_parts();
         self.pop = Some(pop);
+        self.ui.scroll_to(id("parts"), 0.0);
+        self.ui.scroll_to(id(("pop", "aside")), 0.0);
+        let first = self.first_open(0.0).unwrap_or(id(("small", "shut")));
         self.ui.focus(first);
         self.ui.settle(id("pop"));
         self.ui.after(move |page| {
@@ -308,13 +287,20 @@ impl Page {
         });
     }
 
+    /// The first that can be opened, of those that can be seen.
+    fn first_open(&self, from: f32) -> Option<Id> {
+        let pop = self.pop.as_ref()?;
+        let seen = |n: &usize| pop.place(*n).1 > from && pop.place(*n).0 < from + pop.size.1;
+        (0..pop.lines.len()).filter(seen).map(|n| &pop.lines[n]).find(|l| l.open).map(line_id)
+    }
+
     /// Gives what is open its new colour, if a tag changed that.
     pub(super) fn colour_pop(&mut self) {
-        let stacked = self.stacked();
+        let (stacked, from) = (self.stacked(), self.ui.scroll(id("parts")).at());
         let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going) else { return };
         let kind = self.tags.look(&pop.item).0;
         if std::mem::replace(&mut pop.kind, kind) != kind {
-            pop.fill(stacked, pop.size, |_| Some(Way::Same), 0.0);
+            pop.fill(stacked, pop.size, |_| Some(Way::Same), from, 0.0);
         }
     }
 
@@ -375,22 +361,30 @@ impl Page {
             Key::Escape => self.pop_out(),
             Key::Backspace if deep > 0 => self.pop_out(),
             Key::Up | Key::Down if !mods.ctrl && !mods.alt && !pop.lines.is_empty() => {
-                let lines = pop.lines.clone();
-                let at = lines.iter().position(|l| self.ui.focused().is_some_and(|f| f == line_id(l) || self.ui.within(f, line_id(l))));
+                let held = self.held_line().filter(|of| self.ui.lit_within(*of));
+                let at = held.and_then(|of| pop.lines.iter().position(|l| line_id(l) == of));
+                let last = pop.lines.len() - 1;
                 let next = match (at, key) {
-                    (None, _) => 0,
+                    // Nothing is marked yet: the first one that can be seen.
+                    (None, _) => {
+                        let from = self.ui.scroll(id("parts")).at();
+                        (0..last).find(|n| pop.place(*n).1 - TEXT / 2.0 >= from).unwrap_or(last)
+                    }
                     (Some(at), Key::Up) => at.saturating_sub(1),
-                    (Some(at), _) => (at + 1).min(lines.len() - 1),
+                    (Some(at), _) => (at + 1).min(last),
                 };
-                self.ui.focus_seen(line_id(&lines[next]));
-                if !self.stacked() {
-                    let high = line_height(&lines[next]);
-                    self.ui.reveal_part(id("parts"), (next as f32 * high, (next + 1) as f32 * high), 0.0);
-                }
+                let (of, place) = (line_id(&pop.lines[next]), pop.place(next));
+                self.ui.focus_seen(of);
+                self.ui.slide_part(id("parts"), place);
             }
             _ => return false,
         }
         true
+    }
+
+    /// The line that has the keyboard, or a button in it.
+    fn held_line(&self) -> Option<Id> {
+        self.ui.focused_in(id("lines")).or(self.ui.focused())
     }
 
     // ---- Further in, and back out ---------------------------------------------
@@ -398,17 +392,11 @@ impl Page {
     /// Opens something in there. It is shown once its contents have arrived.
     fn pop_into(&mut self, line: &Line) {
         let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going && pop.wait.is_none()) else { return };
-        let skip = if let Is::Rest(skip) = line.kind { skip } else { 0 };
-        let step = Step { key: line.key.clone(), name: line.name.clone(), path: line.path.clone(), node: line.node.clone(), size: line.size, files: line.files, skip };
+        let step = Step { key: line.key.clone(), name: line.name.clone(), path: line.path.clone(), node: line.node.clone(), size: line.size, files: line.files };
         let mut trail = pop.trail.clone();
         trail.push(step);
         pop.wait = Some((trail, true, Some(line.key.clone())));
-        if skip > 0 {
-            let kids = pop.kids.clone();
-            self.turn_pop(kids);
-        } else {
-            self.ask(Ask::Kids { node: line.node.clone() });
-        }
+        self.ask(Ask::Kids { node: line.node.clone() });
     }
 
     /// Whether it is on its way out already.
@@ -430,7 +418,7 @@ impl Page {
         let Some(pop) = self.pop.as_mut().filter(|pop| !pop.going && pop.wait.is_none()) else { return };
         let Some(through) = pop.trail.get(deep).map(|step| step.key.clone()) else { return };
         let trail = pop.trail[..deep].to_vec();
-        let folder = folder_in(&trail).map(|step| step.node.clone());
+        let folder = trail.last().map(|step| step.node.clone());
         pop.wait = Some((trail, false, Some(through)));
         match folder {
             Some(node) => self.ask(Ask::Kids { node }),
@@ -440,7 +428,7 @@ impl Page {
 
     /// Takes what is in a folder if that is what this waits for.
     pub(super) fn pop_kids(&mut self, node: &Node, kids: Kids) -> Option<Kids> {
-        let same = |trail: &[Step]| folder_in(trail).is_some_and(|step| step.node == *node);
+        let same = |trail: &[Step]| trail.last().is_some_and(|step| step.node == *node);
         let Some(pop) = &mut self.pop else { return Some(kids) };
         if pop.again.as_ref().is_some_and(|again| again.told.is_some() && same(&again.trail)) {
             self.pop_shows(Some(kids));
@@ -454,20 +442,25 @@ impl Page {
 
     /// Puts what has arrived in the place of what was there.
     fn turn_pop(&mut self, kids: Option<Kids>) {
-        let (stacked, size) = (self.stacked(), self.list_size());
+        let (stacked, size, at) = (self.stacked(), self.list_size(), self.ui.scroll(id("parts")).at());
         let Some(pop) = &mut self.pop else { return };
         let Some((trail, into, through)) = pop.wait.take() else { return };
         let before = pop.lines.clone();
         (pop.trail, pop.kids) = (trail, kids);
         let find = |lines: &[Line]| lines.iter().position(|l| Some(&l.key) == through.as_ref());
         let from = find(&before);
-        pop.fill(stacked, size, |lines| if into { from.map(Way::In) } else { find(lines).map(Way::Out) }, 0.0);
+        pop.fill(stacked, size, |lines| if into { from.map(Way::In) } else { find(lines).map(Way::Out) }, at, 0.0);
         let back = (!into).then(|| find(&pop.lines)).flatten();
-        let to = back.or_else(|| pop.lines.iter().position(|l| l.open)).map(|n| line_id(&pop.lines[n]));
-        let to = to.unwrap_or(id(("crumb", "pop", 0)));
+        // Back to the line that was opened, in the middle.
+        let start = match &pop.stack {
+            Some(stack) => stack.borrow().start,
+            None => back.map_or(0.0, |n| (pop.place(n).0 + pop.place(n).1 - size.1) / 2.0),
+        };
+        let back = back.map(|n| line_id(&pop.lines[n]));
+        let to = back.or_else(|| self.first_open(start)).unwrap_or(id(("crumb", "pop", 0)));
         let side = if into { 1.0 } else { -1.0 };
         self.ui.leave(id("lines"), id("parts"), Play::new(Pose::STILL, Pose::moved(side * -26.0, 0.0).a(0.0)).time(QUICK).curve(Curve::Travel));
-        self.ui.scroll_to(id("parts"), 0.0);
+        self.ui.scroll_to(id("parts"), start);
         self.ui.focus(to);
         self.ui.settle(id(("pop", "aside")));
         self.ui.play(id(("pop", "aside")), Play::appear());
@@ -481,11 +474,16 @@ impl Page {
 
     /// The text beside the slabs comes in once those are nearly there.
     fn show_lines(&mut self, wait: f32) {
-        let Some(lines) = self.pop.as_ref().map(|pop| pop.lines.clone()) else { return };
-        for (n, line) in lines.iter().enumerate() {
-            let play = Play::new(Pose::moved(-10.0, 0.0).a(0.0), Pose::STILL).wait(wait + n as f32 * 18.0);
+        let Some(pop) = &self.pop else { return };
+        let Some(start) = pop.stack.as_ref().map(|stack| stack.borrow().start) else { return };
+        let (from, to) = (start - TEXT, start + pop.size.1 + TEXT);
+        let mut n = 0.0;
+        for (i, line) in pop.lines.iter().enumerate() {
             self.ui.settle(line_id(line));
-            self.ui.play(line_id(line), play);
+            if pop.place(i).1 > from && pop.place(i).0 < to {
+                self.ui.play(line_id(line), Play::new(Pose::moved(-10.0, 0.0).a(0.0), Pose::STILL).wait(wait + n * 18.0));
+                n += 1.0;
+            }
         }
     }
 
@@ -505,7 +503,7 @@ impl Page {
         let Some(i) = f.items.iter().position(|it| it.name == pop.item.name && it.paths.iter().any(|p| pop.item.paths.contains(p))) else {
             return self.pop_done();
         };
-        let gone = |step: &Step| step.skip == 0 && cuts.iter().any(|c| c.how != How::Less && step.node.starts_with(&c.node));
+        let gone = |step: &Step| cuts.iter().any(|c| c.how != How::Less && step.node.starts_with(&c.node));
         let left = pop.trail.iter().position(gone).unwrap_or(pop.trail.len());
         (pop.item, pop.i, pop.wait) = (f.items[i].clone(), i, None);
         pop.again = Some(Again { trail: pop.trail[..left].to_vec(), cuts: cuts.to_vec(), told: None });
@@ -517,7 +515,7 @@ impl Page {
     /// one.
     fn pop_again(&mut self, told: Inside) {
         let Some(again) = self.pop.as_mut().and_then(|pop| pop.again.as_mut()) else { return };
-        for step in again.trail.iter_mut().filter(|step| step.skip == 0) {
+        for step in &mut again.trail {
             for cut in again.cuts.iter().filter(|cut| cut.node.starts_with(&step.node)) {
                 if let Some(at) = cut.trail.get(step.node.len()) {
                     (step.size, step.files) = *at;
@@ -525,22 +523,21 @@ impl Page {
             }
         }
         again.told = Some(told);
-        match folder_in(&again.trail).map(|step| step.node.clone()) {
+        match again.trail.last().map(|step| step.node.clone()) {
             Some(node) => self.ask(Ask::Kids { node }),
             None => self.pop_shows(None),
         }
     }
 
     fn pop_shows(&mut self, kids: Option<Kids>) {
-        let (stacked, size) = (self.stacked(), self.list_size());
+        let (stacked, size, at) = (self.stacked(), self.list_size(), self.ui.scroll(id("parts")).at());
         let Some(pop) = &mut self.pop else { return };
         let Some(Again { trail, told: Some(told), .. }) = pop.again.take() else { return };
         (pop.trail, pop.told, pop.kids) = (trail, told, kids);
-        // Not the slab of smaller things when there are none left.
-        while pop.trail.last().is_some_and(|s| s.skip > 0) && pop.parts().is_empty() {
-            pop.trail.pop();
+        pop.fill(stacked, size, |_| Some(Way::Same), at, 0.0);
+        if let Some(stack) = &pop.stack {
+            self.ui.scroll_to(id("parts"), stack.borrow().start);
         }
-        pop.fill(stacked, size, |_| Some(Way::Same), 0.0);
         self.ui.glide(id("lines"), Fresh::Appear);
     }
 
@@ -562,17 +559,16 @@ impl Page {
         let (stacked, size) = (self.stacked(), self.list_size());
         let c = self.ui.c;
         let pop = self.pop.as_mut()?;
-        // A smaller window has room for fewer slabs.
+        // Another window has room for another stack.
         if pop.size != size && !pop.going {
-            pop.fill(stacked, size, |_| None, 0.0);
+            pop.fill(stacked, size, |_| None, 0.0, 0.0);
         }
         let (item, i, trail, going) = (pop.item.clone(), pop.i, pop.trail.clone(), pop.going);
         let (whole, told_files) = pop.whole();
         let bare = !pop.has_parts();
         let here = trail.last();
-        let folder = folder_in(&trail).cloned();
 
-        let place = folder.as_ref().map_or_else(|| place_of(&item), |step| step.path.clone());
+        let place = here.map_or_else(|| place_of(&item), |step| step.path.clone());
         let tags = self.tags_for(&item.paths);
         let shown = here.filter(|_| !going).map_or(item.size, |step| step.size);
         let badge = self.badge(&item);
@@ -600,7 +596,7 @@ impl Page {
         let (width, beside) = self.pop_size();
         let width = if bare { width.min(560.0) } else { width };
         let apart = whole.saturating_sub(item.size);
-        let about = match &folder {
+        let about = match here {
             Some(step) => self.about_folder(step),
             None => self.about(&item, i, if apart > whole / 100 { apart } else { 0 }, bare),
         };
@@ -665,20 +661,26 @@ impl Page {
         self.ui.on(of) || by_key || self.pop.as_ref().is_some_and(|pop| pop.over == Some(n))
     }
 
-    /// As a stack: the text of each slab goes beside it.
+    /// As a stack: the text of each slab goes beside it. Only the texts that can
+    /// be seen are there, and the one with the keyboard.
     fn stacked_parts(&mut self, (w, h): (f32, f32)) -> El {
         let c = self.ui.c;
         let Some(pop) = &self.pop else { return col(()) };
         let (lines, stack, more) = (pop.lines.clone(), pop.stack.clone(), pop.told.more);
         let more = if pop.trail.is_empty() { more } else { 0 };
         let narrow = self.ui.size.0 <= 960.0;
+        let (from, held) = (self.ui.scroll(id("parts")).at(), self.held_line());
         let mut texts = vec![];
-        let mut lit = None;
+        let (mut lit, mut tall, mut left) = (None, h, 0.0);
         if let Some(stack) = &stack {
-            let left = stack.borrow().left;
+            (tall, left) = (stack.borrow().tall, stack.borrow().left);
             for (n, line) in lines.iter().enumerate() {
+                let say = stack.borrow().say(n);
+                if (say < from - 3.0 * TEXT || say > from + h + 3.0 * TEXT) && held != Some(line_id(line)) {
+                    continue;
+                }
                 let near = self.near(n, line);
-                if near {
+                if near && (lit.is_none() || self.ui.lit_within(line_id(line))) {
                     lit = Some(n);
                 }
                 let seen = near as u8 as f32;
@@ -693,13 +695,12 @@ impl Page {
                 });
                 let does = self.does(n, line, seen).map(|el| el.pin(Some(5.0), Some(if narrow { 78.0 } else { 88.0 }), Some(5.0), None).when(narrow, |el| el.back(c.raised)));
                 let size = text(size_of(line.size), figure(14.5, 21.0), c.ink).right().w(if narrow { 66.0 } else { 72.0 });
-                let at = stack.borrow().say(n) - TEXT / 2.0;
                 let el = row((row((name, tags)).gap(8.0).across(Place::Middle).grow(), portion, size, does))
                     .gap(10.0)
                     .across(Place::Middle)
                     .pads(0.0, 10.0, 0.0, 10.0)
                     .back(c.ink.a(0.06 * seen))
-                    .pin(Some(at), Some(10.0), None, Some(left))
+                    .pin(Some(say - TEXT / 2.0), Some(10.0), None, Some(0.0))
                     .h(TEXT);
                 texts.push(self.line_does(el, n, line));
             }
@@ -713,7 +714,7 @@ impl Page {
             let (pressed, tagged) = (lines.clone(), lines.clone());
             canvas(stack)
                 .id(of)
-                .size(w, h)
+                .size(w, tall)
                 .poke(move |page, how, at| {
                     let slab = poked.borrow().at(at).filter(|_| how != Poke::Out);
                     let Some(pop) = &mut page.pop else { return };
@@ -737,9 +738,10 @@ impl Page {
                 })
         });
         let none = lines.is_empty().then(|| text("There is nothing in here.", LINE, c.soft).pad(14.0));
-        let more = (more > 0).then(|| text(format!("And {}.", count(more as u64, "smaller one")), LINE, c.soft).pad(14.0).pin(None, Some(0.0), Some(0.0), None));
-        let texts = layers(texts).id(id("lines")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        layers((slabs, texts, none, more)).id(id("parts")).size(w, h).clips()
+        let more = (more > 0).then(|| text(format!("And {}.", count(more as u64, "smaller one")), LINE, c.soft).right().pads(0.0, 20.0, 14.0, 14.0));
+        // Beside the slabs and not over them, so that those can be pressed.
+        let texts = layers(texts).id(id("lines")).pin(Some(0.0), Some(0.0), Some(0.0), Some(left));
+        col((layers((slabs, texts, none)).size(w, tall), more)).scrolls().id(id("parts")).size(w, h)
     }
 
     /// What a line does when somebody presses it, wherever it is.
@@ -767,8 +769,10 @@ impl Page {
         let top = lines.iter().map(|l| l.size).max().unwrap_or(0).max(1);
         let high = lines.first().map_or(48.0, line_height);
         let seen = self.ui.seen(id("parts"), 0.0, high, lines.len());
+        let seen = seen.start.saturating_sub(4)..(seen.end + 4).min(lines.len());
+        let held = self.held_line().and_then(|of| lines.iter().position(|l| line_id(l) == of)).filter(|n| !seen.contains(n));
         let mut rows = vec![];
-        for n in seen.start.saturating_sub(4)..(seen.end + 4).min(lines.len()) {
+        for n in seen.chain(held) {
             let line = &lines[n];
             let near = self.near(n, line);
             let shown = near as u8 as f32;
@@ -909,6 +913,27 @@ impl Page {
             all.push(words(c.soft.mix(c.ink, over)).back(c.raised.mix(c.ink, 0.05).a(over)).ring(-2.0).press(move |page| act(page, n)));
         }
         row(all).tail().across(Place::Middle)
+    }
+}
+
+#[cfg(test)]
+impl Page {
+    /// Where the slab with this name can be pressed, if any of it can be seen.
+    pub(super) fn slab(&self, name: &str) -> Option<crate::ui::shape::Point> {
+        let pop = self.pop.as_ref()?;
+        let n = pop.lines.iter().position(|l| l.name == name)?;
+        let (r, view) = (self.ui.rect(id("pieces"))?, self.ui.rect(id("parts"))?);
+        let steps = |from: f32, long: f32| (1..(long / 3.0) as usize).map(move |n| from + n as f32 * 3.0);
+        let stack = pop.stack.as_ref()?.borrow();
+        let all: Vec<_> = steps(view.y, view.h).flat_map(|y| steps(r.x, r.w).map(move |x| (x, y))).filter(|p| stack.at((p.0 - r.x, p.1 - r.y)) == Some(n)).collect();
+        all.get(all.len() / 2).copied()
+    }
+
+    /// The names of the folders that are open, and the line that is marked.
+    pub(super) fn opened(&self) -> (Vec<&str>, Option<&str>) {
+        let Some(pop) = &self.pop else { return (vec![], None) };
+        let marked = pop.lines.iter().find(|l| self.ui.lit_within(line_id(l)));
+        (pop.trail.iter().map(|s| s.name.as_str()).collect(), marked.map(|l| l.name.as_str()))
     }
 }
 

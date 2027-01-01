@@ -34,7 +34,7 @@ either larger.
 
 | Delete, with a way back | Tag what you know |
 | --- | --- |
-| <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/delete-light.png"><img src="assets/pictures/delete-dark.png" width="410" alt="A question before a folder is emptied: move to Recycle Bin, or delete for good"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/tags-light.png"><img src="assets/pictures/tags-dark.png" width="410" alt="The menu with tags such as Check later, Games and Music"></picture> |
+| <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/delete-light.png"><img src="assets/pictures/delete-dark.png" width="410" alt="A question before a folder is emptied: move to Recycle Bin, or delete for good"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/tags-light.png"><img src="assets/pictures/tags-dark.png" width="410" alt="The right-click menu: Show in File Explorer, Copy path, and tags such as Check later, Games and Music"></picture> |
 | **See what grew since last time** | **Win back what Windows keeps** |
 | <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/changes-light.png"><img src="assets/pictures/changes-dark.png" width="410" alt="Folders that got bigger or smaller, and by how much"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/space-light.png"><img src="assets/pictures/space-dark.png" width="410" alt="Cards for the Recycle Bin and the hibernation file"></picture> |
 
