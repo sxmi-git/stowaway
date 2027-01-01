@@ -48,7 +48,7 @@ leaves behind, and what belongs to macOS.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/mac-light.png"><img src="assets/pictures/mac-dark.png" alt="Stowaway on a Mac, with a stack of what is on Macintosh HD beside the list"></picture>
 
-It is new, and has been tested on GitHub's Macs but not on many others. Apple hasn't checked
+It is new: tested on Intel Macs, but not yet on one with Apple silicon. Apple hasn't checked
 it either, so the first time it takes [two more presses to open](docs/guide.md#on-a-mac).
 
 ## Careful
