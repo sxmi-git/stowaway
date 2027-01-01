@@ -412,18 +412,22 @@ impl Page {
             let unseen = if free(f).is_some() { used.saturating_sub(f.counted) } else { 0 };
             // Rounding and disk blocks always leave a little; only mention a lot.
             let much = unseen > used / 100;
-            let mut words = format!("Smaller things add up to {}.", size(f.small));
-            if much && f.all {
-                words += &format!(here!(" Another {} isn't in any file, such as the drive's own records.", " Another {} isn't in any file, such as snapshots and what macOS has set aside."), size(unseen));
-            } else if much {
-                words += &format!(
-                    here!(
-                        " Another {} is in places Windows keeps private, such as restore points and other accounts.",
-                        " Another {} is in places macOS keeps private, or in snapshots and what it has set aside."
-                    ),
-                    size(unseen)
-                );
-            }
+            let small = (f.small > 0).then(|| format!("Smaller things add up to {}.", size(f.small)));
+            let rest = much.then(|| {
+                let unseen = size(unseen);
+                if f.all {
+                    format!(here!("Another {} isn't in any file, such as the drive's own records.", "Another {} isn't in any file, such as snapshots and what macOS has set aside."), unseen)
+                } else {
+                    format!(
+                        here!(
+                            "Another {} is in places Windows keeps private, such as restore points and other accounts.",
+                            "Another {} is in places macOS keeps private, or in snapshots and what it has set aside."
+                        ),
+                        unseen
+                    )
+                }
+            });
+            let words = small.into_iter().chain(rest).collect::<Vec<_>>().join(" ");
             let base = f.base.clone();
             let see = (much && !f.all).then(|| {
                 self.button("see all", Look::Plain, Some(icons::SHIELD), ALL)
@@ -431,7 +435,9 @@ impl Page {
                     .margins(0.0, 0.0, 14.0, 14.0)
                     .own(Place::Start)
             });
-            all.push(col((text(words, LINE, c.soft).pad(14.0), see)).id(id("end")));
+            if !words.is_empty() {
+                all.push(col((text(words, LINE, c.soft).pad(14.0), see)).id(id("end")));
+            }
         }
         raise(col(all).scrolls().back(c.panel), &c).pad(6.0).id(id("list")).grow()
     }
