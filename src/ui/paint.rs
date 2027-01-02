@@ -4,7 +4,7 @@ use super::colour::Colour;
 use super::el::{El, Field, Id, Now, What, Words};
 use super::gfx::Gfx;
 use super::motion::{Curve, Pose};
-use super::shape::{Point, Rect};
+use super::shape::{EVERYWHERE, Point, Rect};
 use super::text::{Font, Letters, Shaped, Side, Wrap};
 use super::Ui;
 use std::rc::Rc;
@@ -95,8 +95,7 @@ impl Ui {
         }
         let moved = (pose.x, pose.y, pose.wide) != (0.0, 0.0, 1.0);
         // What is on its way can be somewhere else than where it belongs.
-        let far = Rect::new(-1e6, -1e6, 2e6, 2e6);
-        let clip = if moved { &far } else { clip };
+        let clip = if moved { &EVERYWHERE } else { clip };
         if el.s.clips && !el.rect.touches(clip) && pose.cut.is_none() {
             return;
         }
@@ -167,8 +166,8 @@ impl Ui {
         self.ghosts = others;
         for ghost in here {
             // Nothing can be blurred within a clip, and what lies over the page
-            // needs none.
-            let clips = ghost.clip.x > 0.0 || ghost.clip.y > 0.0 || ghost.clip.right() < self.size.0 || ghost.clip.bottom() < self.size.1;
+            // has none.
+            let clips = ghost.clip != EVERYWHERE;
             if clips {
                 g.clip(&ghost.clip);
             }

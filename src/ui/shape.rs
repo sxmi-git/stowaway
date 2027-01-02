@@ -2,6 +2,9 @@
 
 pub type Point = (f32, f32);
 
+/// For what isn't cut off by anything.
+pub const EVERYWHERE: Rect = Rect { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Rect {
     pub x: f32,

@@ -390,18 +390,20 @@ mod tests {
     fn many_folders_are_all_found() {
         let dir = std::env::temp_dir().join("stowaway-walk-test");
         let _ = std::fs::remove_dir_all(&dir);
+        // Whole blocks, as a Mac counts those and Windows what is in them.
+        let long = |n: usize| n % 5 * 4096;
         for a in 0..12 {
             for b in 0..12 {
                 let inner = dir.join(format!("{a}/{b}/deep/deeper"));
                 std::fs::create_dir_all(&inner).unwrap();
-                std::fs::write(inner.join("file"), vec![1; a * 12 + b]).unwrap();
+                std::fs::write(inner.join("file"), vec![1; long(a * 12 + b)]).unwrap();
             }
         }
         for _ in 0..8 {
             let p = Progress::default();
             scan(dir.to_str().unwrap(), &p);
             let index = p.index.lock().unwrap();
-            assert_eq!((index.len(), index.size(0)), (1 + 12 + 144 * 4, (0..144).sum()));
+            assert_eq!((index.len(), index.size(0)), (1 + 12 + 144 * 4, (0..144).map(|n| long(n) as u64).sum()));
             // Each is in the folder that it is in.
             let whole = |i: usize| index.folder(i) || std::fs::metadata(index.path(i)).unwrap().len() == index.size(i);
             assert!((1..index.len()).all(whole));

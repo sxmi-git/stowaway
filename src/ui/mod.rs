@@ -31,7 +31,7 @@ use el::{Act, El, Id, What, id};
 use gfx::{Gfx, Picture};
 pub use layout::BAR;
 use motion::{Curve, Ease, Play, Pose, QUICK};
-use shape::{Point, Rect};
+use shape::{EVERYWHERE, Point, Rect};
 use crate::page::Page;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -545,7 +545,7 @@ impl Ui {
             before.push((list, fresh, rows));
         }
         for (gone, host, play) in std::mem::take(&mut self.leaving) {
-            let Some((el, clip)) = take(&mut self.tree, gone, everything) else { continue };
+            let Some((el, clip)) = take(&mut self.tree, gone, EVERYWHERE) else { continue };
             let el = El { id: id((gone, "ghost", self.turn)), ..el };
             self.play(el.id, play);
             self.ghosts.push(Ghost { host, el, clip });
