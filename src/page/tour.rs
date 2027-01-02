@@ -390,11 +390,96 @@ fn a_right_click_shows_and_copies() {
     s.run(300.0);
     let at = |s: &Stage| s.page.ui.focused();
     let field = at(&s);
-    for (key, wanted) in [(Key::Down, id(("button", "show tagged"))), (Key::Right, id(("button", "copy tagged"))), (Key::Down, id(("ready", "keep"))), (Key::Up, id(("button", "copy tagged"))), (Key::Left, id(("button", "show tagged")))] {
+    for (key, wanted) in [(Key::Down, id(("button", "show tagged"))), (Key::Right, id(("button", "copy tagged"))), (Key::Right, id(("button", "delete tagged"))), (Key::Left, id(("button", "copy tagged"))), (Key::Down, id(("ready", "keep"))), (Key::Up, id(("button", "copy tagged"))), (Key::Left, id(("button", "show tagged")))] {
         s.key(key);
         assert_eq!(at(&s), Some(wanted), "{key:?}");
     }
     assert!((0..9).any(|_| s.key(Key::Down) && at(&s) == field));
+}
+
+/// A right-click deletes too, once the question is answered.
+#[test]
+fn a_right_click_deletes() {
+    const SURE: &str = "Delete for good";
+    let last = |s: &Stage| s.pc.borrow().asked.last().unwrap().clone();
+    let asks = |s: &mut Stage, at: Point, wanted: &str| {
+        for key in [false, true] {
+            s.page.pointer_menu(at);
+            s.run(300.0);
+            if key { assert!(s.key(Key::Delete)) } else { s.press("Delete") };
+            assert!(last(s).starts_with(wanted), "{wanted}: {}", last(s));
+            s.run(700.0);
+            assert!(s.page.ui.rect(id("tagger")).is_none() && s.says(SURE), "{wanted}");
+            s.key(Key::Escape);
+            s.run(500.0);
+            assert!(!s.says(SURE) && last(s) == "Forget", "{wanted}: {}", last(s));
+        }
+    };
+    let on = |s: &Stage, words: &str| s.page.ui.find_text(words).unwrap().middle();
+
+    let mut s = Stage::new(Settings::default(), (1200.0, 790.0), Some(1.0), TODAY);
+    s.run(100.0);
+    s.press(DRIVE);
+    s.run(2500.0);
+    let (slab, line) = (s.page.layer(FILMS).unwrap(), on(&s, FILMS));
+    asks(&mut s, line, "DeleteItem");
+    asks(&mut s, slab, "DeleteItem");
+    s.page.pointer_menu(slab);
+    s.run(300.0);
+    s.press("Delete");
+    s.run(700.0);
+    assert!(s.says(&format!("Delete “{FILMS}”?")));
+    s.key(Key::Escape);
+    s.run(500.0);
+    // Several at once say so.
+    s.menu(GAMES);
+    s.run(300.0);
+    // With the longest words there are, all of them can be read.
+    for (words, font) in [(SHOW, bits::BOLD), ("Copy paths", bits::BODY), ("Delete all", bits::BODY)] {
+        let room = s.page.ui.find_text(words).unwrap().w;
+        let wide = s.page.ui.letters.shape(words, font, None, Wrap::Cut, Side::Left, &vec![]).w;
+        assert!(room + 0.5 >= wide, "{words} has {room} and needs {wide}");
+    }
+    s.key(Key::Escape);
+    s.run(500.0);
+    s.press(GAMES);
+    s.run(1500.0);
+    let (slab, line) = (s.page.slab(GAME[1]).unwrap(), on(&s, GAME[1]));
+    asks(&mut s, line, "DeleteNode");
+    s.page.pointer_menu(slab);
+    s.run(300.0);
+    s.press("Delete");
+    s.run(700.0);
+    s.press(SURE);
+    s.run(2500.0);
+    assert!(s.says(GAME[0]) && !s.says(GAME[1]), "it is still there");
+
+    let mut s = with_tree(Some(1.0), Colour::Dark);
+    let piece = block(&s, "Recording 1.mp4");
+    asks(&mut s, piece, "DeleteNode");
+    // What belongs to Windows stays, and the question says why.
+    let off = on(&s, here!("Windows", "System"));
+    s.page.pointer_menu(off);
+    s.run(300.0);
+    s.press("Delete");
+    s.run(700.0);
+    assert!(s.says("OK") && !s.says(SURE));
+    s.key(Key::Escape);
+    s.run(500.0);
+    for name in ["Users", "sam"] {
+        s.press(name);
+        s.key(Key::Right);
+        s.run(400.0);
+    }
+    let line = on(&s, FILMS);
+    asks(&mut s, line, "DeleteNode");
+    s.page.pointer_menu(line);
+    s.run(300.0);
+    s.press("Delete");
+    s.run(700.0);
+    s.press(SURE);
+    s.run(2500.0);
+    assert!(s.says("sam") && !s.says(FILMS), "it is still there");
 }
 
 fn with_tree(drawn: Option<f32>, colour: Colour) -> Stage {

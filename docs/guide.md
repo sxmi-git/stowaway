@@ -26,7 +26,7 @@ If there is more than fits, turn the wheel over it, or use the arrow keys, Page 
 Down, Home and End. The largest is always at the top.
 
 Right-click anything, here or in a list, the tree or the map, to show it in File Explorer, to
-copy its full path, or to [tag](#tags) it.
+copy its full path, to [delete](#deleting) it, or to [tag](#tags) it.
 
 ## Folder tree and map
 
@@ -67,7 +67,7 @@ File Explorer. "Save this list" writes everything found to a CSV file.
 ## Tags
 
 Nobody has explained every folder there is, but you may know what one is for.
-Right-click it, in any list, a stack, the tree or the map. Below the two buttons are twelve
+Right-click it, in any list, a stack, the tree or the map. Below the three buttons are twelve
 tags, such as Check later, Can go, Games, Apps and Photos, or type your own. From the
 keyboard, use the menu key.
 
@@ -113,8 +113,9 @@ Deleting and moving happen with your ordinary rights, as always.
 
 ## Deleting
 
-Press Delete on anything in a list, or use its button. In a search, Ctrl and Shift
-select several. Stowaway first adds up what would go, says what happens if you do
+Right-click anything and choose Delete: a layer of the stack, a line of a list or the
+folder tree, or a block of the map. Or press Delete on it, or use its button. In a
+search, Ctrl and Shift select several. Stowaway first adds up what would go, says what happens if you do
 it, and then asks:
 
 - **Move to Recycle Bin**, so that a mistake can be undone. The space comes free when

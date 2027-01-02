@@ -1,5 +1,15 @@
 # Changes
 
+## 1.1.3
+
+- **Driver installers are no longer called safe to delete.** Stowaway said that about
+  `C:\AMD` and `C:\NVIDIA`. Windows goes back to what is in there to repair, update or
+  remove drivers, so it now says "Leave alone", and doesn't delete them. Drivers that
+  are installed still work if you have deleted one of these folders. If one of them won't
+  update or uninstall, install it again from its maker's website first.
+- A right-click now has Delete as well, on the stack, in an opened stack, in every list,
+  in the folder tree and on the map. It asks first, as always.
+
 ## 1.1.2
 
 - Press a layer of an opened stack to open it. Until now only its name beside it did that.

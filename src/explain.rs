@@ -620,6 +620,22 @@ mod tests {
         r.items.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("no {name} in {:#?}", r.items))
     }
 
+    /// Windows repairs, updates and removes drivers from where they came from.
+    #[test]
+    #[cfg(windows)]
+    fn no_driver_is_called_safe() {
+        let from = ["AMD/Chipset_Software/Packages/IODriver/a.msi", "NVIDIA/DisplayDriver/1/setup.exe", "Intel/iGfx/a.inf"];
+        let all: Vec<(&str, u64)> = from
+            .into_iter()
+            .chain(["Windows/System32/DriverStore/FileRepository/a.sys", "Windows/System32/drivers/a.sys", "Program Files/NVIDIA Corporation/Installer2/a.dll", "Program Files/AMD/CNext/a.exe"])
+            .map(|path| (path, 900))
+            .collect();
+        let found = report(&all);
+        assert!(found.items.iter().all(|i| i.verdict != Verdict::Safe), "{:#?}", found.items);
+        let installers = find(&found, "Driver installers");
+        assert_eq!((installers.verdict, installers.paths.len(), installers.delete), (Verdict::Keep, from.len(), false));
+    }
+
     #[test]
     fn every_explanation_is_complete() {
         let mut names = std::collections::HashSet::new();

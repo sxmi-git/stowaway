@@ -368,6 +368,15 @@ impl Page {
             })
     }
 
+    /// The middle of a layer of the stack beside the list.
+    #[cfg(test)]
+    pub(super) fn layer(&self, name: &str) -> Option<crate::ui::shape::Point> {
+        let (stack, r, items) = (self.cut.stack.as_ref()?.borrow(), self.ui.rect(id("stack"))?, &self.found.as_ref()?.items);
+        let named = |y: &f32| stack.at((r.w * 0.4, *y)).and_then(|s| s.1).is_some_and(|i| items[i].name == name);
+        let all: Vec<f32> = (0..(r.h / 3.0) as usize).map(|n| n as f32 * 3.0).filter(named).collect();
+        all.get(all.len() / 2).map(|y| (r.x + r.w * 0.4, r.y + y))
+    }
+
     /// How much there is of each kind. Pressing one shows only those.
     fn totals(&mut self, totals: [(Verdict, u64); 4]) -> El {
         let c = self.ui.c;

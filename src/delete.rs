@@ -763,7 +763,7 @@ mod tests {
             r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData", r"C:\Users", r"C:\Users\Public",
             r"C:\Program Files\WindowsApps\Game", r"D:\WindowsApps\Game", r"C:\Program Files\Common Files\x",
             r"C:\Program Files (x86)\Microsoft\Edge", r"C:\ProgramData\Package Cache\{1}",
-            r"C:\ProgramData\Microsoft\Windows Defender",
+            r"C:\ProgramData\Microsoft\Windows Defender", r"C:\AMD", r"C:\AMD\Chipset_Software\Packages", r"C:\NVIDIA\DisplayDriver",
             r"C:\Users\sam", r"C:\Users\sam\AppData", r"C:\Users\sam\AppData\Local", r"C:\Users\sam\Downloads",
             r"C:\Users\sam\OneDrive", r"D:\My files\Documents", r"D:\My files",
             r"C:\Users\alex", r"C:\Users\alex\Documents\diary.txt",

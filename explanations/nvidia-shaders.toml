@@ -5,6 +5,6 @@ paths = [
     "{local}/NVIDIA/GLCache",
     "{home}/AppData/LocalLow/NVIDIA/PerDriverVersion/DXCache",
 ]
-what = "Graphics code the NVIDIA driver prepares once for each game."
+what = "Graphics code prepared once for each game on NVIDIA graphics cards. The driver itself isn't in here."
 if_deleted = "It is made again. Games may stutter the first time you play."
 icon = "game"

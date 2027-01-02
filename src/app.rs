@@ -530,8 +530,8 @@ impl App {
                 let paths = {
                     let found = self.found.lock().unwrap();
                     match (found.as_ref().and_then(|f| f.items.get(item)), path) {
-                        (Some(i), None) if i.delete => i.paths.clone(),
-                        (Some(i), Some(n)) if i.delete && n < i.paths.len() => vec![i.paths[n].clone()],
+                        (Some(i), None) => i.paths.clone(),
+                        (Some(i), Some(n)) if n < i.paths.len() => vec![i.paths[n].clone()],
                         _ => return,
                     }
                 };

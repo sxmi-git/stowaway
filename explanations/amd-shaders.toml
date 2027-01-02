@@ -9,7 +9,7 @@ paths = [
     "{home}/AppData/LocalLow/AMD/DxCache",
     "{home}/AppData/LocalLow/AMD/DxcCache",
 ]
-what = "Graphics code the AMD driver prepares once for each game."
+what = "Graphics code prepared once for each game on AMD graphics cards. The driver itself isn't in here."
 if_deleted = "It is made again. Games may stutter the first time you play."
 how = "In AMD Software, open Settings > Graphics and choose \"Reset Shader Cache\"."
 icon = "game"

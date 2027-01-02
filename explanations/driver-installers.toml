@@ -1,9 +1,11 @@
-name = "Unpacked driver installers"
-verdict = "safe"
+name = "Driver installers"
+verdict = "keep"
 paths = [
     "{drive}/AMD",
     "{drive}/NVIDIA",
+    "{drive}/Intel",
 ]
-what = "Files a graphics driver installer unpacked before installing. The driver itself is kept elsewhere."
-if_deleted = "Nothing, once the driver is installed. Check that you haven't put anything of your own in there."
-icon = "memory"
+what = "What the drivers and tools of AMD, NVIDIA or Intel were installed from. Windows goes back to it to repair, update or remove them."
+if_deleted = "Drivers that came from there may no longer update or uninstall properly."
+how = "Remove what you don't need in Settings > Apps > Installed apps."
+icon = "system"

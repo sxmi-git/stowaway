@@ -1,5 +1,5 @@
 //! What a right-click on anything with a path brings: showing where it is,
-//! copying its path, and tags. One of those is ready to be picked, or made up.
+//! copying its path, deleting it, and tags. One of those is ready to be picked, or made up.
 //! The program keeps them on this PC; nothing is written to the files.
 
 use super::bits::{BODY, BOLD, Look, copied, copy_paths};
@@ -73,6 +73,16 @@ impl Tagged {
             Thing::Same(group, path) => Ask::OpenSame { group: *group, path: *path },
         })
     }
+
+    /// Asks before it does anything, or says why this has to stay.
+    fn delete(&self) -> Ask {
+        match &self.what {
+            Thing::Item(item, path) => Ask::DeleteItem { item: *item, path: *path },
+            Thing::Node(node) => Ask::DeleteNode { node: node.clone() },
+            Thing::Hits(at) => Ask::DeleteHits { at: at.clone() },
+            Thing::Same(group, path) => Ask::DeleteSame { group: *group, path: *path },
+        }
+    }
 }
 
 /// The tags of each path, which is in lower case.
@@ -143,7 +153,7 @@ pub struct Tagger {
     back: Option<Id>,
 }
 
-const WIDE: f32 = 404.0;
+const WIDE: f32 = 480.0;
 
 impl Page {
     pub(super) fn got_tags(&mut self, all: told::Tags) {
@@ -193,6 +203,13 @@ impl Page {
     /// Opens the folder it is in, and that is all somebody wanted here.
     fn show_tagged(&mut self) {
         if let Some(ask) = self.tagger.as_ref().and_then(|tagger| tagger.about.show()) {
+            self.ask(ask);
+            self.close_tagger();
+        }
+    }
+
+    fn delete_tagged(&mut self) {
+        if let Some(ask) = self.tagger.as_ref().map(|tagger| tagger.about.delete()) {
             self.ask(ask);
             self.close_tagger();
         }
@@ -257,7 +274,7 @@ impl Page {
         let empty = tagger.typed.borrow().text().trim().is_empty();
         let choices: Vec<Id> = self.tag_choices(tagger).iter().map(|(tag, _)| choice_id(tag)).collect();
         // The rows, as they can be seen.
-        let first: Vec<Id> = tagger.about.show().map(|_| show_id()).into_iter().chain([copy_id()]).collect();
+        let first: Vec<Id> = tagger.about.show().map(|_| show_id()).into_iter().chain([copy_id(), delete_id()]).collect();
         let rows: Vec<Vec<Id>> = [first].into_iter().chain(choices.chunks(3).map(<[Id]>::to_vec)).chain([vec![own]]).collect();
         let last = rows.len() - 1;
         let place = |of: Id| rows.iter().enumerate().find_map(|(y, row)| Some((y, row.iter().position(|id| *id == of)?)));
@@ -274,6 +291,10 @@ impl Page {
             }
             Key::Enter if typing => {
                 self.give_own_tag();
+                return true;
+            }
+            Key::Delete if !typing || empty => {
+                self.delete_tagged();
                 return true;
             }
             Key::Down if typing => (0, 0),
@@ -303,8 +324,12 @@ impl Page {
             let el = self.button(SHOW, Look::Main, Some(icons::FOLDER), here!("Show in File Explorer", "Show in Finder"));
             el.along(Place::Middle).grow().press(Page::show_tagged)
         });
-        let mut copy = self.button(COPY, Look::Plain, Some(icons::COPIES), copied(copied_it, several)).along(Place::Middle).grow().press(Page::copy_tagged);
+        let mut copy = self.button(COPY, Look::Plain, Some(icons::COPIES), copied(copied_it, several)).along(Place::Middle).press(Page::copy_tagged);
+        // So that nothing moves when it says that it did.
+        copy = copy.least(if several { 124.0 } else { 116.0 }, 0.0);
         copy.tip = about;
+        let toss = self.button(DELETE, Look::Risk, Some(icons::BIN), if several { "Delete all" } else { "Delete" });
+        let toss = toss.along(Place::Middle).tip("Or press Delete").press(Page::delete_tagged);
         let add = self.button("add tag", Look::Plain, None, "Add").pads(5.0, 12.0, 5.0, 12.0).press(Page::give_own_tag);
         let focused = self.ui.focused() == Some(id("own tag"));
         let field = El::new(What::Field(Field { edit: typed, font: BODY, hint: "Or type your own", colours: (c.ink, c.soft, c.press) }))
@@ -319,7 +344,7 @@ impl Page {
             .grow();
         let mut el = col((
             text(name, BOLD, c.ink).cut().margins(0.0, 6.0, 8.0, 6.0),
-            row((show, copy)).gap(8.0),
+            row((show, copy, toss)).gap(8.0),
             col(()).h(1.0).back(c.edge).margins(12.0, 0.0, 9.0, 0.0),
             col(choices).grid(vec![Track::Share(1.0); 3]).gaps(3.0, 5.0),
             row((field, add)).gap(8.0).above(10.0).across(Place::Middle),
@@ -398,6 +423,7 @@ impl Page {
 
 const SHOW: &str = "show tagged";
 const COPY: &str = "copy tagged";
+const DELETE: &str = "delete tagged";
 
 fn show_id() -> Id {
     id(("button", SHOW))
@@ -405,6 +431,10 @@ fn show_id() -> Id {
 
 fn copy_id() -> Id {
     id(("button", COPY))
+}
+
+fn delete_id() -> Id {
+    id(("button", DELETE))
 }
 
 fn tag_id(path: &str, tag: &str) -> Id {
