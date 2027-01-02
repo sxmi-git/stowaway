@@ -2,13 +2,12 @@
 
 pub use crate::disk::*;
 use crate::index::{Index, List};
-use rayon::prelude::*;
-use std::cell::Cell;
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread::{self, Scope};
 
 /// Files smaller than this are added to their folder and not kept by name.
 pub const KEEP_FILE: u64 = 1 << 20;
@@ -74,59 +73,191 @@ pub struct Progress {
 /// `/Users` a folder on it.
 pub fn scan(root: &str, p: &Progress) {
     *p.index.lock().unwrap() = Index::new(root, numbered(root));
-    walk(&long(root), 0, 0, p);
+    walk_into(vec![(long(root), 0)], p);
     let mut index = std::mem::take(&mut *p.index.lock().unwrap());
     index.settle(1, &p.stop);
     p.bytes.store(index.size(0), Relaxed);
     *p.index.lock().unwrap() = index;
 }
 
-/// Adds what is in a folder to an index that already has the folder itself.
-pub fn walk_into(path: &Path, number: u32, p: &Progress) {
-    walk(path, number, 0, p);
+/// Adds what is in folders to an index that already has the folders themselves,
+/// each with its number there.
+pub fn walk_into(folders: Vec<(PathBuf, u32)>, p: &Progress) {
+    let all = Walk { p, most: at_once(), to_do: Default::default(), news: Condvar::new() };
+    let first = folders.into_iter().map(|(path, number)| ((0, number), Folder { path, number, depth: 0 }));
+    all.to_do.lock().unwrap().folders.extend(first);
+    thread::scope(|scope| all.work(scope));
 }
 
-/// Kept from one folder to the next, so nothing is set aside again each time.
-#[derive(Default)]
-struct Desk {
-    listing: Vec<u64>,
-    list: List,
-}
-
-thread_local!(static DESK: Cell<Option<Box<Desk>>> = const { Cell::new(None) });
-
-/// `number` is the folder in the index.
-fn walk(path: &Path, number: u32, depth: usize, p: &Progress) {
-    if p.stop.load(Relaxed) {
-        return;
-    }
-    let mut desk = DESK.take().unwrap_or_default();
-    let Desk { listing, list } = &mut *desk;
-    list.clear();
-    let mut folders: Vec<(OsString, u32)> = Vec::new();
-    let (mut bytes, mut files) = (0, 0);
-    let mut each = |e: Listed| {
-        let Some(entry) = e.entry() else { return };
-        if entry.folder {
-            folders.push((e.whole_name(), list.len() as u32));
-        } else {
-            bytes += entry.size;
-            files += 1;
+/// Does the parts of a job in order, several at the same time, and gives what
+/// came of them. Each thread has something of its own to work with. Ends at the
+/// first part that fails.
+pub fn in_turn<S, T: Send, E: Send>(
+    threads: usize,
+    count: usize,
+    own: impl Fn() -> Result<S, E> + Sync,
+    part: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::with_capacity(count)));
+    let work = || {
+        let mut own = own()?;
+        loop {
+            let i = next.fetch_add(1, Relaxed);
+            if i >= count {
+                return Ok(());
+            }
+            let one = part(&mut own, i).inspect_err(|_| next.store(count, Relaxed))?;
+            done.lock().unwrap().push((i, one));
         }
-        list.push(e.letters(), entry);
     };
-    let read = if depth < DEEPEST { look(path, listing, &mut each) } else { Err(io::Error::other("too deep")) };
-    if read.is_err() {
-        p.denied.fetch_add(1, Relaxed);
+    thread::scope(|scope| {
+        let all: Vec<_> = (0..threads.min(count)).map(|_| scope.spawn(work)).collect();
+        all.into_iter().try_for_each(|one| one.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    })?;
+    let mut done = done.into_inner().unwrap();
+    done.sort_unstable_by_key(|(i, _)| *i);
+    Ok(done.into_iter().map(|(_, one)| one).collect())
+}
+
+struct Folder {
+    path: PathBuf,
+    /// Which one it is in the index.
+    number: u32,
+    depth: usize,
+}
+
+/// The folders that haven't been listed yet, in the order the drive numbered
+/// them, which is about the order they are in on it.
+#[derive(Default)]
+struct ToDo {
+    folders: BTreeMap<(u64, u32), Folder>,
+    /// The one taken last.
+    at: (u64, u32),
+    threads: usize,
+    /// How many threads have nothing to do, and how many are listing a folder.
+    idle: usize,
+    busy: usize,
+}
+
+impl ToDo {
+    /// The next ones further on, and from the start again after the last. So a
+    /// disk with moving parts goes across once and not back and forth.
+    /// Gives several if there are plenty, or everybody would stand in line here.
+    fn next(&mut self, some: &mut Vec<Folder>) {
+        for _ in 0..(self.folders.len() / (4 * self.threads + 4)).clamp(1, 16) {
+            let next = self.folders.range(self.at..).next().or_else(|| self.folders.iter().next());
+            let Some((at, _)) = next else { return };
+            self.at = *at;
+            some.extend(self.folders.remove(&self.at));
+        }
     }
-    p.bytes.fetch_add(bytes, Relaxed);
-    p.files.fetch_add(files, Relaxed);
-    let first = if list.len() > 0 { p.index.lock().unwrap().add(number, list) } else { 0 };
-    // Put back first: the folders inside want to use it too.
-    DESK.set(Some(desk));
-    folders
-        .into_par_iter()
-        .for_each(|(name, i)| walk(&path.join(&name), first + i, depth + 1, p));
+}
+
+/// Lists a folder and everything in it, many at a time: nearly all of the time
+/// goes by waiting for the drive, which is quicker when it can choose.
+struct Walk<'a> {
+    p: &'a Progress,
+    /// How many threads there may be.
+    most: usize,
+    to_do: Mutex<ToDo>,
+    news: Condvar,
+}
+
+impl Walk<'_> {
+    fn work<'s>(&'s self, scope: &'s Scope<'s, '_>) {
+        /// Nobody waits for a thread that fell over.
+        struct Busy<'a, 'b>(&'a Walk<'b>);
+        impl Drop for Busy<'_, '_> {
+            fn drop(&mut self) {
+                if thread::panicking() {
+                    self.0.p.stop.store(true, Relaxed);
+                }
+                let mut to_do = self.0.to_do();
+                to_do.busy -= 1;
+                if to_do.busy == 0 {
+                    self.0.news.notify_all();
+                }
+            }
+        }
+        let (mut listing, mut list, mut some, mut inside) = (vec![], List::default(), vec![], vec![]);
+        let mut to_do = self.to_do();
+        loop {
+            if self.p.stop.load(Relaxed) {
+                to_do.folders.clear();
+            }
+            to_do.next(&mut some);
+            if !some.is_empty() {
+                to_do.busy += 1;
+                drop(to_do);
+                let busy = Busy(self);
+                for folder in some.drain(..) {
+                    self.list(folder, &mut listing, &mut list, &mut inside);
+                }
+                if !inside.is_empty() {
+                    let mut to_do = self.to_do();
+                    // This one takes one of them.
+                    for _ in 1..inside.len().min(to_do.idle + 1) {
+                        self.news.notify_one();
+                    }
+                    to_do.folders.extend(inside.drain(..));
+                    while to_do.threads + 1 < self.most && to_do.folders.len() > to_do.idle {
+                        // They are idle until they get here.
+                        (to_do.threads, to_do.idle) = (to_do.threads + 1, to_do.idle + 1);
+                        scope.spawn(|| {
+                            self.to_do().idle -= 1;
+                            self.work(scope);
+                        });
+                    }
+                }
+                drop(busy);
+                to_do = self.to_do();
+            } else if to_do.busy == 0 {
+                return;
+            } else {
+                to_do.idle += 1;
+                to_do = self.news.wait(to_do).unwrap_or_else(|e| e.into_inner());
+                to_do.idle -= 1;
+            }
+        }
+    }
+
+    fn to_do(&self) -> MutexGuard<'_, ToDo> {
+        self.to_do.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Adds what is in a folder to the index, and the folders among that to
+    /// `inside`.
+    fn list(&self, folder: Folder, listing: &mut Vec<u64>, list: &mut List, inside: &mut Vec<((u64, u32), Folder)>) {
+        let (p, Folder { path, number, depth }) = (self.p, folder);
+        if p.stop.load(Relaxed) {
+            return;
+        }
+        list.clear();
+        let before = inside.len();
+        let (mut bytes, mut files) = (0, 0);
+        let mut each = |e: Listed| {
+            let Some(entry) = e.entry() else { return };
+            if entry.folder {
+                let number = list.len() as u32;
+                inside.push(((place_of(entry.id), 0), Folder { path: path.join(e.whole_name()), number, depth: depth + 1 }));
+            } else {
+                bytes += entry.size;
+                files += 1;
+            }
+            list.push(e.letters(), entry);
+        };
+        let read = if depth < DEEPEST { look(&path, listing, &mut each) } else { Err(io::Error::other("too deep")) };
+        if read.is_err() {
+            p.denied.fetch_add(1, Relaxed);
+        }
+        p.bytes.fetch_add(bytes, Relaxed);
+        p.files.fetch_add(files, Relaxed);
+        let first = if list.len() > 0 { p.index.lock().unwrap().add(number, list) } else { 0 };
+        for (at, folder) in &mut inside[before..] {
+            folder.number += first;
+            at.1 = folder.number;
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -184,6 +315,47 @@ mod tests {
         assert_eq!((root.size, root.files), (34, 16));
         // The same name again, once the first is gone.
         assert_eq!(root.cut(&path("films"), (0, 0), None), (0, 0));
+    }
+
+    #[test]
+    fn parts_of_a_job_stay_in_order() {
+        let done = in_turn(7, 500, || Ok::<_, usize>(0), |mine, i| {
+            *mine += 1;
+            if i % 50 == 0 {
+                thread::sleep(std::time::Duration::from_millis(3));
+            }
+            Ok((i, *mine > 0))
+        });
+        assert!(done.unwrap().into_iter().enumerate().all(|(n, (i, counted))| n == i && counted));
+        assert_eq!(in_turn(3, 100, || Ok(()), |_, i| if i == 40 { Err(i) } else { Ok(i) }), Err(40));
+        assert_eq!(in_turn(3, 100, || Err::<(), _>("no"), |_, i| Ok(i)), Err("no"));
+        assert_eq!(in_turn(3, 0, || Ok::<_, ()>(()), |_, i| Ok(i)), Ok(vec![]));
+    }
+
+    #[test]
+    fn many_folders_are_all_found() {
+        let dir = std::env::temp_dir().join("stowaway-walk-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        for a in 0..12 {
+            for b in 0..12 {
+                let inner = dir.join(format!("{a}/{b}/deep/deeper"));
+                std::fs::create_dir_all(&inner).unwrap();
+                std::fs::write(inner.join("file"), vec![1; a * 12 + b]).unwrap();
+            }
+        }
+        for _ in 0..8 {
+            let p = Progress::default();
+            scan(dir.to_str().unwrap(), &p);
+            let index = p.index.lock().unwrap();
+            assert_eq!((index.len(), index.size(0)), (1 + 12 + 144 * 4, (0..144).sum()));
+            // Each is in the folder that it is in.
+            let whole = |i: usize| index.folder(i) || std::fs::metadata(index.path(i)).unwrap().len() == index.size(i);
+            assert!((1..index.len()).all(whole));
+        }
+        let p = Progress { stop: true.into(), ..Default::default() };
+        scan(dir.to_str().unwrap(), &p);
+        assert_eq!(p.index.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// How long a real drive takes: cargo test --release how_fast -- --ignored --nocapture

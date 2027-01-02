@@ -213,7 +213,7 @@ impl Pc {
         json!({ "shown": shown, "rest": rest.max(0.0) as u64, "rest_files": 310 })
     }
 
-    fn drives(&self) -> Value {
+    pub fn drives(&self) -> Value {
         json!([
             { "letter": BASE, "label": LABEL, "total": (931.0 * GB) as u64, "free": self.free as u64, "fixed": true },
             { "letter": OTHER, "label": "Archive", "total": (1863.0 * GB) as u64, "free": (1204.0 * GB) as u64, "fixed": true },
@@ -451,6 +451,11 @@ impl Pc {
                 }
                 self.tags.retain(|_, all| !all.is_empty());
                 self.tell_in(5.0, "tags", json!({ "tags": self.tags }));
+            }
+            Ask::Quicker { drive } => {
+                self.admin = true;
+                self.tell("admin", json!({ "on": true }));
+                self.answer(Ask::Scan { drive });
             }
             Ask::Admin => {
                 self.admin = true;

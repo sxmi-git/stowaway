@@ -463,6 +463,16 @@ pub fn drive(letter: &str) -> Option<Drive> {
     if same { as_drive(&about) } else { None }
 }
 
+/// How many folders to list at the same time.
+pub fn at_once() -> usize {
+    rayon::current_num_threads()
+}
+
+/// Folders are made one after another, so their numbers say about where they are.
+pub fn place_of(id: u64) -> u64 {
+    id
+}
+
 /// How many files to read at the same time from the drive a path is on. More
 /// than a few only slow down a disk with moving parts.
 pub fn readers(path: &str) -> usize {

@@ -156,8 +156,11 @@ impl Listed<'_> {
             return None;
         }
         let size = if folder || self.attributes & COMES_WHEN_OPENED != 0 { 0 } else { self.size };
-        // It takes up less than its length, so it has been shrunk.
-        let unsure = size > TINY && (self.room < size || self.attributes & (SQUEEZED | FILE_ATTRIBUTE_OFFLINE) != 0);
+        // It takes up less than its length, so it has been shrunk. Usually
+        // Windows says how much room is left of it. If not, that is looked up.
+        let shrunk = self.attributes & SQUEEZED != 0 && self.room != 0;
+        let unsure = size > TINY && !shrunk && (self.room < size || self.attributes & (SQUEEZED | FILE_ATTRIBUTE_OFFLINE) != 0);
+        let size = if shrunk { size.min(self.room) } else { size };
         Some(Entry { size, time: seconds(self.time), folder, unsure, id: self.id })
     }
 
@@ -337,6 +340,19 @@ pub fn volume(letter: &str) -> (String, String, u32) {
     (text(&label), text(&system), number)
 }
 
+/// How many folders to list at the same time. That is more than there are cores,
+/// because nearly all of the time they wait for the drive. Drives of every kind
+/// are quicker when they can choose what to do next, and most look at 32.
+pub fn at_once() -> usize {
+    32
+}
+
+/// Where a folder's own record is on the drive, by its number. The upper part
+/// only says how often that one was used.
+pub fn place_of(id: u64) -> u64 {
+    id & 0xFFFF_FFFF_FFFF
+}
+
 /// How many files to read at the same time from the drive a path is on. More
 /// than a few only slow down a disk with moving parts.
 pub fn readers(path: &str) -> usize {
@@ -414,6 +430,25 @@ mod tests {
         assert_eq!(inner, [("b.bin", 2 << 20, 1), ("none", 0, 1)]);
         fs::remove_dir(dir.join("loop")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_windows_shrank_needs_no_second_look() {
+        let file = std::env::temp_dir().join("stowaway-room-test").join("dull.txt");
+        let dir = file.parent().unwrap();
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).unwrap();
+        fs::write(&file, vec![b'a'; 3 << 20]).unwrap();
+        let did = crate::guard::silently("compact").arg("/c").arg(&file).output().unwrap();
+        // Not every drive can do that.
+        let (meta, mut seen) = (fs::metadata(&file).unwrap(), None);
+        if did.status.success() && meta.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0 {
+            look(dir, &mut vec![], &mut |e| seen = e.entry().or(seen)).unwrap();
+            let seen = seen.unwrap();
+            assert!(!seen.unsure && seen.size < 1 << 20, "{}", seen.size);
+            assert_eq!(Some(seen.size), shrunk_size(&file));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

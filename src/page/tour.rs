@@ -5,6 +5,7 @@ use super::demo::made_up::*;
 use super::*;
 use super::bits::figure;
 use super::slate::Cut;
+use super::storage::ALL;
 use crate::scan::SEP;
 use crate::settings::{Colour, Inside};
 use crate::ui::colour::{Colour as Paint, DARK, LIGHT, Slate};
@@ -594,6 +595,56 @@ fn every_page_opens_and_comes_to_rest() {
             let next = s.page.ui.next();
             assert!(next.is_none_or(|ms| ms > 1.0), "{name} never stands still");
         }
+    }
+}
+
+/// A scan that takes long, as the program tells of it.
+fn slow(s: &mut Stage, quicker: bool) {
+    let told = serde_json::json!({ "tell": "scanning", "base": BASE, "drive": s.pc.borrow().drives()[0], "whole": true, "quicker": quicker });
+    s.page.hear(serde_json::from_value(told).unwrap());
+    s.page.hear(Told::Progress { bytes: 180 << 30, files: 412_000 });
+}
+
+#[test]
+fn a_slow_scan_offers_the_quicker_way() {
+    const FASTER: &str = "This can go a lot faster";
+    let looking = format!("Looking through {}", crate::scan::called(BASE));
+    let mut s = scanned();
+    slow(&mut s, true);
+    s.run(3000.0);
+    assert!(s.says(&looking) && !s.says(FASTER));
+    s.run(3000.0);
+    assert!(s.says(FASTER));
+    s.press(ALL);
+    assert!(s.pc.borrow().asked.contains(&format!("Quicker {{ drive: {BASE:?} }}")));
+    s.run(200.0);
+    // The same scan anew, which doesn't go back to the drives in between.
+    assert!(s.says(&looking) && !s.says(FASTER) && !s.says("What do you want to look through?"));
+    s.run(2500.0);
+    assert!(s.page.scan.is_none() && s.says(GAMES));
+
+    // Not if it makes no difference, and only once if Windows was told no.
+    slow(&mut s, false);
+    s.run(7000.0);
+    assert!(s.says(&looking) && !s.says(FASTER));
+    slow(&mut s, true);
+    s.run(6000.0);
+    assert!(s.says(FASTER));
+    s.page.hear(Told::Admin { on: false, text: Some("Stowaway scans without administrator rights.".into()) });
+    s.run(500.0);
+    assert!(s.says(&looking) && !s.says(FASTER));
+}
+
+#[test]
+#[ignore]
+fn pictures_of_a_slow_scan() {
+    let folder = folder();
+    for colour in [Colour::Dark, Colour::Light] {
+        let mut s = Stage::new(Settings { colour, ..Settings::default() }, (1200.0, 790.0), Some(1.0), TODAY);
+        s.run(400.0);
+        slow(&mut s, true);
+        s.run(7000.0);
+        s.keep(&folder.join(format!("slow-{}.png", word(colour))));
     }
 }
 

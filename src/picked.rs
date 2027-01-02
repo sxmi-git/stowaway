@@ -104,7 +104,7 @@ pub fn weigh(path: &Path, p: &Progress) -> Weight {
     }
     if meta.is_dir() {
         *p.index.lock().unwrap() = Index::new(&plain(path), false);
-        scan::walk_into(path, 0, p);
+        scan::walk_into(vec![(path.into(), 0)], p);
         let mut index = std::mem::take(&mut *p.index.lock().unwrap());
         index.settle(1, &p.stop);
         let node = index.tree();

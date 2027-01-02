@@ -97,11 +97,13 @@ folder, compressed. Settings shows how much it is and can turn it off, which del
 Optional, from the start page, below a scan or in Settings. Windows asks first, once
 each time you open Stowaway. It then reads an NTFS drive's own table of files, as
 WizTree does, instead of opening every folder. That includes the folders Windows
-keeps private and makes a first scan faster.
+keeps private and makes a first scan faster, most of all on large hard disks. If a scan
+takes long without these rights, Stowaway offers to go on with them.
 
 The window itself never gets these rights. A second copy of the program does, and
-all it can do is read a drive's table and hand over names, sizes and dates. It
-can't open, change or delete anything, and it ends when you close the window.
+all it can do is read a drive's table and hand over names, sizes and dates. First it
+has Windows finish writing to the drive, so that the table is up to date. It can't
+open, change or delete anything itself, and it ends when you close the window.
 Deleting and moving happen with your ordinary rights, as always.
 
 - Nothing from such a scan is remembered, because other programs could read what

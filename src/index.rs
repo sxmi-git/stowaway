@@ -8,6 +8,7 @@ use crate::watch::Watch;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::fs;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -140,20 +141,27 @@ impl Index {
     /// up, and folders get the sum of what is in them.
     pub fn settle(&mut self, from: usize, stop: &AtomicBool) {
         let same = if self.numbered { self.same_files(from) } else { vec![] };
-        let unsure: Vec<u32> = (from as u32..self.len() as u32)
+        let mut unsure: Vec<u32> = (from as u32..self.len() as u32)
             .filter(|i| self.list.kind[*i as usize] & (UNSURE | AGAIN) == UNSURE)
             .collect();
-        let sizes: Vec<u64> = unsure
-            .par_iter()
-            .map(|i| {
-                let size = self.size(*i as usize);
-                if stop.load(Relaxed) {
-                    return size;
-                }
-                scan::shrunk_size(&scan::long(&self.path(*i as usize))).map_or(size, |s| s.min(size))
-            })
-            .collect();
-        for (i, size) in unsure.into_iter().zip(sizes) {
+        // Each of these waits for the drive, so in the order they are on it.
+        if self.numbered {
+            unsure.sort_unstable_by_key(|i| scan::place_of(self.list.id[*i as usize]));
+        }
+        const SOME: usize = 16;
+        let look = |i: &u32| {
+            let size = self.size(*i as usize);
+            if stop.load(Relaxed) {
+                return size;
+            }
+            scan::shrunk_size(&scan::long(&self.path(*i as usize))).map_or(size, |s| s.min(size))
+        };
+        let some = |_: &mut (), n: usize| {
+            let to = unsure.len().min((n + 1) * SOME);
+            Ok::<_, Infallible>(unsure[n * SOME..to].iter().map(look).collect::<Vec<_>>())
+        };
+        let Ok(sizes) = scan::in_turn(scan::at_once(), unsure.len().div_ceil(SOME), || Ok(()), some);
+        for (i, size) in unsure.into_iter().zip(sizes.into_iter().flatten()) {
             self.list.size[i as usize] = size;
             self.list.kind[i as usize] &= !UNSURE;
         }
@@ -494,7 +502,7 @@ impl Index {
             known.insert(lower.clone(), i);
             let size = if meta.is_dir() {
                 let p = Progress { index: Mutex::new(std::mem::take(self)), ..Default::default() };
-                scan::walk_into(&real, i as u32, &p);
+                scan::walk_into(vec![(real, i as u32)], &p);
                 *self = p.index.into_inner().unwrap();
                 self.settle(i + 1, &p.stop);
                 fresh = Some(format!("{lower}{SEP}"));

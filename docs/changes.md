@@ -9,6 +9,11 @@
   update or uninstall, install it again from its maker's website first.
 - A right-click now has Delete as well, on the stack, in an opened stack, in every list,
   in the folder tree and on the map. It asks first, as always.
+- Large drives are scanned faster, hard disks most of all. As administrator, Stowaway now
+  reads the drive's list of files from start to end in large pieces. Without those rights it
+  goes through many more folders at once, in the order they are in on the drive.
+- If a scan takes long, Stowaway offers to go on as administrator.
+- Files that Windows has compressed are no longer opened one by one to see what they take up.
 
 ## 1.1.2
 

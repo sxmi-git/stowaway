@@ -80,6 +80,8 @@ pub enum Ask {
     /// Gives something a tag, or takes it away.
     Tag { what: Thing, tag: String, on: bool },
     Admin,
+    /// A drive that is being scanned, but with administrator rights.
+    Quicker { drive: String },
     Save(Settings),
     /// How Windows opens Stowaway, and what of it to change.
     Startup { start: Option<Start>, menu: Option<bool> },
@@ -129,6 +131,8 @@ pub struct App {
     busy: AtomicBool,
     /// What is running only reads names for the search, so it makes way.
     gives_way: AtomicBool,
+    /// That job is reading a drive or folder to show it.
+    scanning: AtomicBool,
     /// Jobs waiting for that.
     waiting: AtomicU64,
     progress: Mutex<Arc<Progress>>,
@@ -174,6 +178,7 @@ struct Busy(Arc<App>);
 impl Drop for Busy {
     fn drop(&mut self) {
         self.0.gives_way.store(false, SeqCst);
+        self.0.scanning.store(false, SeqCst);
         self.0.busy.store(false, SeqCst);
         if std::thread::panicking() {
             self.0.tell("failed", json!({}));
@@ -188,6 +193,7 @@ impl App {
             window,
             busy: AtomicBool::new(false),
             gives_way: AtomicBool::new(false),
+            scanning: AtomicBool::new(false),
             waiting: AtomicU64::new(0),
             progress: Mutex::default(),
             found: Mutex::default(),
@@ -598,6 +604,24 @@ impl App {
                     app.start_reader(&mut reader);
                 }
             }),
+            Ask::Quicker { drive } => {
+                let app = self.clone();
+                // The scan goes on until Windows has said yes.
+                std::thread::spawn(move || {
+                    let mut reader = app.reader.lock().unwrap();
+                    if reader.is_none() {
+                        app.start_reader(&mut reader);
+                    }
+                    if reader.is_none() {
+                        return;
+                    }
+                    drop(reader);
+                    if app.scanning.load(SeqCst) {
+                        app.gives_way.store(true, SeqCst);
+                    }
+                    app.work(move |app, p| app.scan(&drive, &p));
+                });
+            }
             Ask::Room => self.aside(App::room),
             Ask::Check { now } => self.aside(move |app| app.check(now)),
             Ask::Update => self.work(|app, p| app.update(&p)),
@@ -664,10 +688,18 @@ impl App {
         let base = scan::real(base);
         let whole = scan::whole(&base);
         let drive = scan::drive(scan::drive_of(&base));
-        self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole }));
+        // Somebody who said no to that before means it.
+        let quicker = Reader::can(&base) && !self.asked.load(SeqCst) && !self.always.load(SeqCst);
+        self.tell("scanning", json!({ "base": base, "drive": drive, "whole": whole, "quicker": quicker }));
+        self.scanning.store(true, SeqCst);
         let read = self.watched(p, || self.read(&base, p, |index, all| (index.tree(), index.types(), all)));
+        self.scanning.store(false, SeqCst);
         let Some((root, types, all)) = read else {
-            return self.tell("stopped", json!({}));
+            // Nobody has to choose again if the next one is about to begin.
+            if self.waiting.load(SeqCst) == 0 {
+                self.tell("stopped", json!({}));
+            }
+            return;
         };
         let compared = match &self.data {
             // What only an administrator may see isn't written down where any

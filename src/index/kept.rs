@@ -5,6 +5,7 @@ use super::{Entry, FOLDER, GONE, Index, List, UNSURE, end};
 use crate::scan::{self, Progress};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
@@ -62,17 +63,22 @@ impl Index {
             return None;
         }
 
-        let lists: Vec<Option<(List, u32)>> = again
-            .par_iter()
-            .map(|i| {
-                if p.stop.load(Relaxed) {
-                    return None;
-                }
-                // By its path, as the first time. If that leads somewhere else
-                // by now, the folder around it changed too, and is seen to.
-                list_folder(&scan::long(&self.path(*i as usize)))
-            })
-            .collect();
+        // In the order they are on the drive, which it is quickest at.
+        let mut order: Vec<u32> = (0..again.len() as u32).collect();
+        order.sort_unstable_by_key(|at| scan::place_of(self.list.id[again[*at as usize] as usize]));
+        let list = |_: &mut (), n: usize| {
+            if p.stop.load(Relaxed) {
+                return Ok::<_, Infallible>(None);
+            }
+            // By its path, as the first time. If that leads somewhere else
+            // by now, the folder around it changed too, and is seen to.
+            Ok(list_folder(&scan::long(&self.path(again[order[n] as usize] as usize))))
+        };
+        let Ok(listed) = scan::in_turn(scan::at_once(), order.len(), || Ok(()), list);
+        let mut lists: Vec<Option<(List, u32)>> = (0..again.len()).map(|_| None).collect();
+        for (at, list) in order.into_iter().zip(listed) {
+            lists[at as usize] = list;
+        }
         if p.stop.load(Relaxed) {
             return None;
         }
@@ -138,7 +144,7 @@ impl Index {
         if !unread.is_empty() {
             let unread: Vec<_> = unread.into_iter().map(|i| (scan::long(&self.path(i)), i as u32)).collect();
             *p.index.lock().unwrap() = std::mem::take(self);
-            unread.into_par_iter().for_each(|(path, i)| scan::walk_into(&path, i, p));
+            scan::walk_into(unread, p);
             *self = std::mem::take(&mut *p.index.lock().unwrap());
         }
         self.drop_gone();

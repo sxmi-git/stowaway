@@ -206,7 +206,14 @@ pub type Tags = HashMap<String, Vec<String>>;
 #[serde(tag = "tell", rename_all = "snake_case")]
 pub enum Told {
     Drives { drives: Vec<Drive> },
-    Scanning { base: String, drive: Option<Drive>, whole: bool },
+    Scanning {
+        base: String,
+        drive: Option<Drive>,
+        whole: bool,
+        /// It would take less time with administrator rights.
+        #[serde(default)]
+        quicker: bool,
+    },
     Progress { bytes: u64, files: u64 },
     Stopped {},
     Found(Box<Found>),

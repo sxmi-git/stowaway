@@ -278,7 +278,7 @@ impl Page {
         self.ui.stale();
         match told {
             Told::Drives { drives } => self.drives = Some(drives),
-            Told::Scanning { base, drive, whole } => self.scanning(base, drive, whole),
+            Told::Scanning { base, drive, whole, quicker } => self.scanning(base, drive, whole, quicker),
             Told::Progress { bytes, files } => self.progress(bytes, files),
             Told::Stopped {} => {
                 self.scan = None;
@@ -309,6 +309,10 @@ impl Page {
             }
             Told::Admin { on, text } => {
                 self.admin = on;
+                // Asking twice would be a nuisance.
+                if let Some(scan) = &mut self.scan {
+                    scan.quicker = false;
+                }
                 if let Some(text) = text {
                     self.say(text);
                 }

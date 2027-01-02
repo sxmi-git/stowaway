@@ -30,6 +30,10 @@ pub struct Scan {
     pub files: u64,
     /// A drive that is remembered is done before anyone could read the page.
     pub shown: bool,
+    /// It would take less time with administrator rights, and whether it has
+    /// taken long enough by now to say so.
+    pub quicker: bool,
+    slow: bool,
     pour: Rc<RefCell<Pour>>,
 }
 
@@ -133,11 +137,28 @@ fn used(f: &Found) -> u64 {
 impl Page {
     // ---- What the program says ------------------------------------------------
 
-    pub(super) fn scanning(&mut self, base: String, drive: Option<Drive>, whole: bool) {
+    pub(super) fn scanning(&mut self, base: String, drive: Option<Drive>, whole: bool, quicker: bool) {
+        /// So many milliseconds are a long time to wait.
+        const SLOW: f32 = 5000.0;
         self.say("");
         self.opening = false;
         let pour = Rc::new(RefCell::new(Pour::new(20, 0, 1.0, 0.0, false)));
-        self.scan = Some(Scan { base, drive, whole, bytes: 0, files: 0, shown: false, pour: pour.clone() });
+        // The same one started anew, which doesn't have to come in again.
+        let shown = self.scan.as_ref().is_some_and(|s| s.shown && s.base == base);
+        self.scan = Some(Scan { base, drive, whole, bytes: 0, files: 0, shown, quicker, slow: false, pour: pour.clone() });
+        let this = pour.clone();
+        self.ui.later(
+            SLOW,
+            Rc::new(move |page| {
+                if let Some(scan) = page.scan.as_mut().filter(|s| Rc::ptr_eq(&s.pour, &this)) {
+                    scan.slow = true;
+                    page.ui.stale();
+                }
+            }),
+        );
+        if shown {
+            return;
+        }
         self.ui.later(
             450.0,
             Rc::new(move |page| {
@@ -281,16 +302,30 @@ impl Page {
         scan.pour.borrow_mut().goal = goal.min(1.0);
         let line = format!("{} so far, taking up {}.", count(files.round() as u64, "file"), size(bytes as u64));
         let (picture, title) = (scan.pour.clone(), format!("Looking through {}", called(&scan.base)));
+        let quicker = (scan.quicker && scan.slow).then(|| scan.base.clone());
         let stop = self.button("stop scan", Look::Plain, None, "Stop").press(|page| page.ask(Ask::Stop));
         col((
             canvas(picture).size(300.0, 300.0),
             path(title, H1, c.ink).middle(),
             p(line, c.soft).middle(),
             buttons(vec![stop]),
+            quicker.map(|drive| self.quicker(drive)),
         ))
         .across(Place::Middle)
         .gap(4.0)
         .above(self.ui.size.1 * 0.05)
+    }
+
+    /// For those who didn't know that it can take a fraction of the time.
+    fn quicker(&mut self, drive: String) -> El {
+        let c = self.ui.c;
+        let of = id("quicker");
+        if self.ui.rect(of).is_none() {
+            self.ui.play(of, Play::appear().time(LONG));
+        }
+        let button = self.button("quicker button", Look::Plain, Some(icons::SHIELD), ALL).press(move |page| page.ask(Ask::Quicker { drive: drive.clone() }));
+        let note = "As administrator, Stowaway can read the drive's own list of files instead of opening every folder. Windows asks you first.";
+        wide(col((text("This can go a lot faster", H2, c.ink), p(note, c.soft))), Some(button), &c).most(640.0, f32::INFINITY).above(26.0).id(of)
     }
 
     // ---- What was found, explained ----------------------------------------------

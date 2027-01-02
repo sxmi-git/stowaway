@@ -13,7 +13,7 @@ may swap a folder for a link at the worst moment.
 | What could go wrong | What stops it |
 | --- | --- |
 | A folder is swapped while something is deleted or moved | Places are opened, held and checked first. After that everything goes through the open folder and never through a path. |
-| Another program uses Stowaway's rights as administrator | The window never has them. A separate copy without a window does, which only reads a drive's table of files. It takes a drive letter and nothing else, and hands over names, sizes and dates. |
+| Another program uses Stowaway's rights as administrator | The window never has them. A separate copy without a window does, which has Windows finish writing to a drive and then only reads its table of files. It takes a drive letter and nothing else, and hands over names, sizes and dates. |
 | The program itself is swapped | It is installed in Program Files, and won't ask for administrator rights from anywhere that other programs can change. |
 | An update isn't genuine | It has to come from this project's releases over HTTPS and match GitHub's checksum. It is held open from then until it is installed. |
 | Git does something else while it gets an update | Only a Git that administrators installed is used, without your settings, hooks or anything from the environment that could redirect it, and never as administrator. What arrives has to match the size and checksum that GitHub listed. |
