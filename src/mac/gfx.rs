@@ -3,7 +3,7 @@
 use super::colour::Colour;
 use super::matrix::{Matrix3x2, Vector2};
 use super::shape::{Point, Rect};
-use super::soft::soft_corner;
+use super::soft::{blurred, soft_corner};
 use super::text::Shaped;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CGAffineTransform, CGPoint, CGRect, CGSize};
@@ -52,7 +52,14 @@ struct Shown {
     layer: Retained<CALayer>,
     sheets: Vec<Sheet>,
     now: usize,
+    /// In pixels, and whether what is behind the window can be seen.
+    size: (u32, u32),
+    clear: bool,
 }
+
+/// What is under frosted glass is blurred in squares of so many points, which
+/// flow into each other so many times.
+const SPREAD: (f32, usize) = (6.0, 12);
 
 pub struct Gfx {
     on: CFRetained<CGContext>,
@@ -88,7 +95,7 @@ impl Gfx {
     /// For a window of so many pixels.
     pub fn for_window(layer: Retained<CALayer>, size: (u32, u32), scale: f32) -> Result<Gfx> {
         let colours = colours()?;
-        let shown = Shown { layer, sheets: sheets(size, scale, &colours)?, now: 0 };
+        let shown = Shown { layer, sheets: sheets(size, scale, &colours, false)?, now: 0, size, clear: false };
         Gfx::on(shown.sheets[0].on.clone(), Some(shown), scale, colours)
     }
 
@@ -121,10 +128,76 @@ impl Gfx {
             self.shadows.clear();
         }
         if let Some(shown) = &mut self.shown {
-            (shown.sheets, shown.now) = (sheets(size, scale, &self.colours)?, 0);
+            (shown.sheets, shown.now, shown.size) = (sheets(size, scale, &self.colours, shown.clear)?, 0, size);
             self.on = shown.sheets[0].on.clone();
         }
         Ok(())
+    }
+
+    /// Whether what is behind the window can be seen wherever little is drawn.
+    pub fn see_through(&mut self, on: bool) -> Result<()> {
+        match &mut self.shown {
+            Some(shown) if shown.clear != on => {
+                shown.clear = on;
+                let (size, scale) = (shown.size, self.scale);
+                self.resize(size, scale)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Blurs everything drawn so far that is in a box. It takes the place of what
+    /// was there, as what is behind the window would be seen through both.
+    /// `much` is how far on its way that is. Says whether it could.
+    pub fn frost(&mut self, r: &Rect, radius: f32, much: f32) -> bool {
+        !self.afloat && self.blur(r, radius, much).is_some()
+    }
+
+    fn blur(&mut self, r: &Rect, radius: f32, much: f32) -> Option<()> {
+        let on = Some(&*self.on);
+        CGContext::flush(on);
+        let (w, h, wide) = (CGBitmapContextGetWidth(on), CGBitmapContextGetHeight(on), CGBitmapContextGetBytesPerRow(on));
+        let data = CGBitmapContextGetData(on) as *const u8;
+        if data.is_null() || w == 0 || h == 0 {
+            return None;
+        }
+        let step = (SPREAD.0 * self.scale).round().max(1.0) as usize;
+        // No more than what is close enough to be seen in it, always in the same
+        // squares, so that nothing trembles while the box moves.
+        let near = r.inset(-SPREAD.0 * 9.0);
+        let edge = |v: f32, most: usize| ((v * self.scale).max(0.0) as usize).min(most);
+        let (left, top) = (edge(near.x, w) / step * step, edge(near.y, h) / step * step);
+        let (right, bottom) = (edge(near.right(), w), edge(near.bottom(), h));
+        if right <= left || bottom <= top {
+            return Some(());
+        }
+        let all = unsafe { std::slice::from_raw_parts(data, wide * h) };
+        let (across, down, mut small) = blurred(&all[top * wide + left * 4..], wide, (right - left, bottom - top), step, SPREAD.1);
+        if CGBitmapContextGetAlphaInfo(on) == CGImageAlphaInfo::NoneSkipFirst {
+            // That byte means nothing there.
+            small.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+        }
+        let made = paper((across as u32, down as u32), 1.0, &self.colours, None).ok()?;
+        let (to, row) = (CGBitmapContextGetData(Some(&made)) as *mut u8, CGBitmapContextGetBytesPerRow(Some(&made)));
+        if to.is_null() {
+            return None;
+        }
+        for (y, line) in small.chunks_exact(across * 4).enumerate() {
+            unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), to.add(y * row), line.len()) };
+        }
+        let image = CGBitmapContextCreateImage(Some(&made))?;
+        let long = |many: usize| (many * step) as f32 / self.scale;
+        CGContext::save_g_state(on);
+        self.round(&self.snapped(r), radius);
+        CGContext::clip(on);
+        CGContext::set_blend_mode(on, CGBlendMode::DestinationOut);
+        CGContext::set_rgb_fill_color(on, 0.0, 0.0, 0.0, much as f64);
+        CGContext::fill_rect(on, frame(&r.inset(-2.0)));
+        CGContext::set_blend_mode(on, CGBlendMode::PlusLighter);
+        CGContext::set_interpolation_quality(on, CGInterpolationQuality::High);
+        self.lay(&image, &Rect::new(left as f32 / self.scale, top as f32 / self.scale, long(across), long(down)), much);
+        CGContext::restore_g_state(on);
+        Some(())
     }
 
     pub fn begin(&mut self, ground: Colour) {
@@ -140,6 +213,9 @@ impl Gfx {
         }
         CGContext::save_g_state(Some(&self.on));
         let all = CGRect::new(CGPoint::new(-1e5, -1e5), CGSize::new(2e5, 2e5));
+        if ground.a < 1.0 {
+            CGContext::clear_rect(Some(&self.on), all);
+        }
         self.ink(ground);
         CGContext::fill_rect(Some(&self.on), all);
     }
@@ -544,14 +620,14 @@ fn colours() -> Result<CFRetained<CGColorSpace>> {
 }
 
 /// Something to draw on, with the top left corner at 0, 0. `onto` is memory
-/// that is there already, and how long a row of it is.
-fn paper(size: (u32, u32), scale: f32, colours: &CGColorSpace, onto: Option<(NonNull<c_void>, usize)>) -> Result<CFRetained<CGContext>> {
+/// that is there already, how long a row of it is, and whether it can be
+/// see-through.
+fn paper(size: (u32, u32), scale: f32, colours: &CGColorSpace, onto: Option<(NonNull<c_void>, usize, bool)>) -> Result<CFRetained<CGContext>> {
     unsafe extern "C-unwind" {
         fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: Option<&CGColorSpace>, info: u32) -> Option<NonNull<CGContext>>;
     }
-    let (data, row) = onto.map_or((null_mut(), 0), |(data, row)| (data.as_ptr(), row));
-    // Nothing shines through a window.
-    let solid = if onto.is_some() { CGImageAlphaInfo::NoneSkipFirst } else { CGImageAlphaInfo::PremultipliedFirst };
+    let (data, row, clear) = onto.map_or((null_mut(), 0, true), |(data, row, clear)| (data.as_ptr(), row, clear));
+    let solid = if clear { CGImageAlphaInfo::PremultipliedFirst } else { CGImageAlphaInfo::NoneSkipFirst };
     let info = solid.0 | CGImageByteOrderInfo::Order32Little.0;
     let on = unsafe { CGBitmapContextCreate(data, size.0 as usize, size.1 as usize, 8, row, Some(colours), info).map(|on| CFRetained::from_raw(on)) }.ok_or(Lost)?;
     CGContext::translate_ctm(Some(&on), 0.0, size.1 as f64);
@@ -562,7 +638,7 @@ fn paper(size: (u32, u32), scale: f32, colours: &CGColorSpace, onto: Option<(Non
 }
 
 /// What a window shows, in turns.
-fn sheets(size: (u32, u32), scale: f32, colours: &CGColorSpace) -> Result<Vec<Sheet>> {
+fn sheets(size: (u32, u32), scale: f32, colours: &CGColorSpace, clear: bool) -> Result<Vec<Sheet>> {
     let size = (size.0.max(1), size.1.max(1));
     let sheet = |_| {
         let numbers = [size.0 as i64, size.1 as i64, 4, 0x4247_5241].map(CFNumber::new_i64);
@@ -574,7 +650,7 @@ fn sheets(size: (u32, u32), scale: f32, colours: &CGColorSpace) -> Result<Vec<Sh
         if let Some(space) = colours.property_list() {
             unsafe { surface.set_value(kIOSurfaceColorSpace, (*space).as_ref()) };
         }
-        let on = paper(size, scale, colours, Some((surface.base_address(), surface.bytes_per_row())))?;
+        let on = paper(size, scale, colours, Some((surface.base_address(), surface.bytes_per_row(), clear)))?;
         Ok(Sheet { surface, on })
     };
     (0..3).map(sheet).collect()

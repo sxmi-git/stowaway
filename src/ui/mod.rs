@@ -26,7 +26,7 @@ mod soft;
 pub mod text;
 
 use card::Shown;
-use colour::{Colour, LIGHT, Slate};
+use colour::{Colour, LIGHT, Slate, TINT};
 use el::{Act, El, Id, What, id};
 use gfx::{Gfx, Picture};
 pub use layout::BAR;
@@ -213,6 +213,15 @@ pub struct Ui {
     shown: Option<Shown>,
     quiet: bool,
     was: Option<(Picture, f64)>,
+    /// Whether what is behind the window can be seen through it.
+    through: bool,
+    /// Whether anything was blurred yet.
+    warm: bool,
+    /// Something to see through it in a picture.
+    #[cfg(test)]
+    pub scene: bool,
+    #[cfg(test)]
+    drawn: Option<(Colour, Picture)>,
 }
 
 impl Ui {
@@ -254,6 +263,12 @@ impl Ui {
             shown: None,
             quiet: false,
             was: None,
+            through: false,
+            warm: false,
+            #[cfg(test)]
+            scene: false,
+            #[cfg(test)]
+            drawn: None,
         })
     }
 
@@ -489,7 +504,7 @@ impl Ui {
         let (w, h) = self.size;
         if !self.calm && self.turn > 0 && let Some(mut g) = self.gfx.take() {
             let picture = g.picture(w, h, |g| {
-                g.fill(&Rect::new(0.0, 0.0, w, h), 0.0, self.c.ground);
+                g.fill(&Rect::new(0.0, 0.0, w, h), 0.0, self.ground());
                 self.paint_all(g);
             });
             self.was = picture.map(|p| (p, self.now));
@@ -497,6 +512,25 @@ impl Ui {
         }
         self.c = c;
         self.stale = true;
+    }
+
+    /// What is behind everything else.
+    fn ground(&self) -> Colour {
+        if self.through && self.c.glass { self.c.ground.a(TINT) } else { self.c.ground }
+    }
+
+    /// From now on what is behind the window can be seen through it, or not any
+    /// more.
+    pub fn see_through(&mut self, through: bool) {
+        self.through = through;
+        if self.gfx.as_mut().is_some_and(|g| g.see_through(through).is_err()) {
+            self.gfx = None;
+        }
+        self.stale = true;
+    }
+
+    pub fn is_see_through(&self) -> bool {
+        self.through
     }
 
     /// Takes over the page as it was just written.

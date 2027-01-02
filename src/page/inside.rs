@@ -612,7 +612,7 @@ impl Page {
         };
         let aside = if bare { col(about).pads(14.0, 20.0, 20.0, 20.0) } else {
             let pad = if beside < 286.0 { [12.0, 14.0, 16.0, 14.0] } else { [14.0, 20.0, 20.0, 20.0] };
-            let mut el = col(about).back(c.raised.mix(c.panel, 0.6));
+            let mut el = col(about).back(if c.glass { c.panel.a(0.5) } else { c.raised.mix(c.panel, 0.6) });
             el.s.pad = pad;
             el
         };
@@ -638,8 +638,8 @@ impl Page {
         };
         let body = col((col(()).h(1.0).back(c.edge), body.shrink())).id(id(("pop", "body"))).whole().shrink();
         let most = (self.ui.size.1 - 48.0).min(690.0);
-        let mut el = col((head, note, body)).back(c.raised).border(c.edge).radius(12.0).clips();
-        el = el.shadow(4.0, 12.0, Colour::hex(0).a(0.16)).shadow(22.0, 60.0, Colour::hex(0).a(0.3));
+        let mut el = col((head, note, body)).back(c.sheet).border(c.edge).radius(if c.glass { 16.0 } else { 12.0 }).clips().frosts();
+        el = el.when(!c.glass, |el| el.shadow(4.0, 12.0, Colour::hex(0).a(0.16)).shadow(22.0, 60.0, Colour::hex(0).a(0.3)));
         el = self.grown(id(("pop high", i, bare)), el, width, most).id(id("pop")).whole().own(Place::Middle);
         let shade = col(()).back(Colour::hex(0x0c1218).a(0.38)).id(id("pop shade")).down(|page| page.pop_back());
         Some(layers((shade, el)).modal().id(id("pop layer")).keys(|page, key, mods| page.pop_keys(key, mods)))

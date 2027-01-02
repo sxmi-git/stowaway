@@ -234,7 +234,7 @@ impl Page {
         all.push(col(more).id(id("asked more")));
 
         let wide = (self.ui.size.0 - 48.0).min(500.0);
-        let el = raise(col(all).pads(22.0, 24.0, 24.0, 24.0).back(c.raised), &c).scrolls();
+        let el = raise(col(all).pads(22.0, 24.0, 24.0, 24.0).back(c.sheet), &c).scrolls().frosts();
         let el = self.grown(id("asked high"), el, wide, self.ui.size.1 - 48.0).id(id("asked")).whole().own(Place::Middle);
         let shade = col(()).back(Colour::hex(0x0c1218).a(0.45)).id(id("asked shade"));
         let keys = |page: &mut Page, key: Key, _| {

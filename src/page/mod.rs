@@ -31,9 +31,9 @@ pub use told::{Block, Moved, Outcome, Told};
 
 use crate::app::Ask;
 use crate::scan::Drive;
-use crate::settings::{Colour as Wish, Look, Motion, Settings};
+use crate::settings::{Colour as Wish, Finish, Look, Motion, Settings};
 use crate::startup::Start;
-use crate::ui::colour::{DARK, LIGHT};
+use crate::ui::colour::{DARK, GLASS_DARK, GLASS_LIGHT, LIGHT};
 use crate::ui::el::{El, Id, Parts, Place, col, drawn, icon, id, layers, row, text};
 use crate::ui::motion::{Curve, LONG, Play, Pose};
 use crate::ui::shape::{Point, Rect};
@@ -194,7 +194,11 @@ impl Page {
             Motion::On => false,
             Motion::Off => true,
         };
-        self.ui.recolour(if dark { DARK } else { LIGHT });
+        let all = match self.settings.finish {
+            Finish::Slate => [LIGHT, DARK],
+            Finish::Frosted => [GLASS_LIGHT, GLASS_DARK],
+        };
+        self.ui.recolour(all[dark as usize]);
         self.mark_map();
         self.ui.stale();
     }
@@ -462,7 +466,7 @@ impl Page {
         }
         let new = self.news.is_out();
         let line = col(()).pin(Some(0.0), Some(0.0), Some(0.0), None).w(1.0).back(c.edge);
-        let mut all = vec![line];
+        let mut all = if c.glass { vec![] } else { vec![line] };
         all.extend(mark);
         for (n, (at, path, name)) in MENU.into_iter().enumerate() {
             let of = id(("menu", n));
@@ -488,7 +492,12 @@ impl Page {
                     }),
             );
         }
-        col(all).w(ASIDE).gap(6.0).pads(18.0, 11.0, 18.0, 10.0).back(c.panel)
+        let menu = col(all).gap(6.0).back(c.panel);
+        if c.glass {
+            // A pane of its own.
+            return menu.w(ASIDE - 10.0).margins(4.0, 0.0, 10.0, 10.0).pads(14.0, 4.0, 14.0, 4.0).border(c.edge).lip(c.lip).radius(16.0);
+        }
+        menu.w(ASIDE).pads(18.0, 11.0, 18.0, 10.0)
     }
 
     fn right(&mut self) -> El {

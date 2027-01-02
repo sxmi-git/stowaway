@@ -8,6 +8,7 @@
 use crate::app::App;
 use crate::page::{Page, Told, Windows};
 use crate::settings::Settings;
+use crate::ui::colour::Slate;
 use crate::ui::gfx::Gfx;
 use crate::ui::{Key, Mods, Pointer, Ui};
 use crate::{startup, taskbar};
@@ -93,8 +94,8 @@ struct View {
     /// In pixels.
     size: (u32, u32),
     scale: f32,
-    /// What the title bar was painted for.
-    dark: Option<bool>,
+    /// The colours that the title bar was painted for.
+    bar: Option<(bool, bool)>,
     shown: bool,
     /// How many letters are in the field that aren't sure yet, while somebody
     /// writes Japanese or puts an accent on one.
@@ -154,7 +155,15 @@ pub fn open(data: Option<PathBuf>, settings: Settings, wanted: Wanted) {
 
     let layer = CALayer::new();
     let paper = Paper::new(here, &layer);
-    window.setContentView(Some(&paper));
+    // Blurs what is behind the window, where the page lets that shine through.
+    let glass = NSVisualEffectView::new(here);
+    glass.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+    glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    glass.setState(NSVisualEffectState::Inactive);
+    window.setContentView(Some(&glass));
+    paper.setFrame(glass.bounds());
+    paper.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    glass.addSubview(&paper);
     window.makeFirstResponder(Some(&paper));
 
     let scale = window.backingScaleFactor() as f32;
@@ -192,7 +201,7 @@ pub fn open(data: Option<PathBuf>, settings: Settings, wanted: Wanted) {
         began: Instant::now(),
         size: pixels(size, scale),
         scale,
-        dark: None,
+        bar: None,
         shown: false,
         unsure: 0,
         taskbar: Default::default(),
@@ -317,7 +326,7 @@ impl View {
         }
         if self.page.ui.gfx.is_none() {
             self.page.ui.gfx = self.paper.layer().and_then(|layer| Gfx::for_window(layer, size, scale).ok());
-            self.page.ui.stale();
+            self.page.ui.see_through(self.page.ui.is_see_through());
         }
         if self.page.frame(self.now()).is_err() {
             self.page.ui.gfx = None;
@@ -326,9 +335,13 @@ impl View {
     }
 
     fn after_drawing(&mut self) {
-        let dark = self.page.ui.c.dark;
-        if self.dark.replace(dark) != Some(dark) {
-            self.later(move |window| paint_title_bar(window, dark));
+        let c = self.page.ui.c;
+        if self.bar.replace((c.dark, c.glass)) != Some((c.dark, c.glass)) {
+            self.page.ui.see_through(c.glass);
+            if let Some(layer) = self.paper.layer() {
+                layer.setOpaque(!c.glass);
+            }
+            self.later(move |window| paint_title_bar(window, &c));
         }
         if self.unsure > 0 && self.page.ui.caret().is_none() {
             self.unsure = 0;
@@ -438,13 +451,18 @@ fn forget_unsure() {
     }
 }
 
-/// In the colour of the menu beside the page, with a title that can be read.
-fn paint_title_bar(window: &NSWindow, dark: bool) {
-    let c = |v: u32| v as f64 / 255.0;
-    let (r, g, b) = if dark { (0x1D, 0x23, 0x29) } else { (0xDA, 0xDF, 0xE4) };
-    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(c(r), c(g), c(b), 1.0)));
-    let name = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+/// In the colour of the page, with a title that can be read. Over a page of
+/// glass macOS has glass of its own for it.
+fn paint_title_bar(window: &NSWindow, c: &Slate) {
+    let [r, g, b] = [c.ground.r, c.ground.g, c.ground.b].map(f64::from);
+    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, if c.glass { 0.0 } else { 1.0 })));
+    window.setOpaque(!c.glass);
+    window.setTitlebarAppearsTransparent(!c.glass);
+    let name = unsafe { if c.dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
     window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    if let Some(glass) = window.contentView().and_then(|view| view.downcast::<NSVisualEffectView>().ok()) {
+        glass.setState(if c.glass { NSVisualEffectState::FollowsWindowActiveState } else { NSVisualEffectState::Inactive });
+    }
 }
 
 // ---- The keyboard -------------------------------------------------------------
@@ -567,7 +585,7 @@ define_class!(
 
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
-            true
+            self.layer().is_none_or(|layer| layer.isOpaque())
         }
 
         /// Drawn along with it, so that nothing trembles while it is resized.

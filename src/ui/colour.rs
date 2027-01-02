@@ -1,4 +1,4 @@
-//! Colours, and the two sets of them: light and dark.
+//! Colours, and the sets of them: light and dark, of slate and of frosted glass.
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Colour {
@@ -39,6 +39,11 @@ impl Colour {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Slate {
     pub dark: bool,
+    /// Panes of frosted glass in place of slate. What is behind them shines
+    /// through, so their colours are see-through.
+    pub glass: bool,
+    /// What lies over the page: boxes, menus and cards.
+    pub sheet: Colour,
     pub ground: Colour,
     pub panel: Colour,
     pub raised: Colour,
@@ -63,6 +68,8 @@ pub struct Slate {
 
 pub const LIGHT: Slate = Slate {
     dark: false,
+    glass: false,
+    sheet: Colour::hex(0xf9fafb),
     ground: Colour::hex(0xdadfe4),
     panel: Colour::hex(0xedf0f2),
     raised: Colour::hex(0xf9fafb),
@@ -90,6 +97,8 @@ pub const LIGHT: Slate = Slate {
 
 pub const DARK: Slate = Slate {
     dark: true,
+    glass: false,
+    sheet: Colour::hex(0x303943),
     ground: Colour::hex(0x1d2329),
     panel: Colour::hex(0x262d35),
     raised: Colour::hex(0x303943),
@@ -114,6 +123,43 @@ pub const DARK: Slate = Slate {
     ],
     shade: [see_through(0x000000, 0.25), see_through(0x000000, 0.2)],
 };
+
+/// The ground is for where nothing can shine through.
+pub const GLASS_LIGHT: Slate = Slate {
+    glass: true,
+    sheet: see_through(0xffffff, 0.8),
+    ground: Colour::hex(0xe4e8eb),
+    panel: see_through(0xffffff, 0.56),
+    raised: see_through(0x000000, 0.06),
+    edge: see_through(0x000000, 0.1),
+    lip: see_through(0xffffff, 0.85),
+    ink: see_through(0x000000, 0.88),
+    soft: see_through(0x000000, 0.66),
+    press: Colour::hex(0x22282e),
+    press_ink: Colour::hex(0xffffff),
+    shade: [Colour::NONE, Colour::NONE],
+    ..LIGHT
+};
+
+pub const GLASS_DARK: Slate = Slate {
+    glass: true,
+    sheet: see_through(0x39434e, 0.66),
+    ground: Colour::hex(0x24282d),
+    panel: see_through(0x000000, 0.44),
+    raised: see_through(0xffffff, 0.11),
+    edge: see_through(0xffffff, 0.1),
+    lip: see_through(0xffffff, 0.2),
+    ink: see_through(0xffffff, 0.95),
+    soft: see_through(0xffffff, 0.74),
+    press: Colour::hex(0xe9edf1),
+    press_ink: Colour::hex(0x15191d),
+    shade: [Colour::NONE, Colour::NONE],
+    ..DARK
+};
+
+/// How much of the ground there is in front of what is behind the window, so
+/// that everything can be read whatever that is.
+pub const TINT: f32 = 0.3;
 
 const fn see_through(n: u32, a: f32) -> Colour {
     let Colour { r, g, b, .. } = Colour::hex(n);

@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::page::{Page, Told, Windows};
 use crate::scan::wide;
 use crate::settings::Settings;
+use crate::ui::colour::{Colour, Slate};
 use crate::ui::gfx::Gfx;
 use crate::ui::{Key, Mods, Pointer, Ui};
 use crate::{guard, notice, once, startup, taskbar};
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, ScreenToClient, ValidateRect};
+use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow, ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{
     APPCOMMAND_BROWSER_BACKWARD, GC_PAN, GC_PAN_WITH_GUTTER, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY,
@@ -106,7 +107,8 @@ struct View {
     size: (u32, u32),
     scale: f32,
     /// What the title bar was painted for.
-    dark: Option<bool>,
+    /// The colours that the title bar was painted for.
+    bar: Option<(bool, bool)>,
     /// Whether it filled the screen the last time.
     largest: bool,
     shown: bool,
@@ -204,7 +206,7 @@ pub fn open(data: Option<PathBuf>, settings: Settings, wanted: Wanted, door: Opt
         began: Instant::now(),
         size,
         scale,
-        dark: None,
+        bar: None,
         largest,
         shown: false,
         seen: true,
@@ -313,7 +315,7 @@ impl View {
         if self.page.ui.gfx.is_none() {
             // The graphics card was changed, or its driver started again.
             self.page.ui.gfx = Gfx::for_window(windows::Win32::Foundation::HWND(self.window), size, scale).ok();
-            self.page.ui.stale();
+            self.page.ui.see_through(self.page.ui.is_see_through());
         }
         if (size, scale) != (self.size, self.scale) && size.0 > 0 && size.1 > 0 {
             (self.size, self.scale) = (size, scale);
@@ -330,9 +332,14 @@ impl View {
     }
 
     fn after_drawing(&mut self) {
-        let dark = self.page.ui.c.dark;
-        if self.dark.replace(dark) != Some(dark) {
-            paint_title_bar(self.window, dark);
+        let c = self.page.ui.c;
+        if self.bar.replace((c.dark, c.glass)) != Some((c.dark, c.glass)) {
+            let through = paint_title_bar(self.window, &c);
+            self.page.ui.see_through(through);
+            // What lies under the picture has to be in the new colour too.
+            self.later(|window| unsafe {
+                RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW);
+            });
         }
         let caret = self.page.ui.caret();
         if self.typing != caret.is_some() {
@@ -501,9 +508,9 @@ impl View {
             WM_ERASEBKGND => unsafe {
                 let mut all: RECT = std::mem::zeroed();
                 GetClientRect(self.window, &mut all);
-                let ground = self.page.ui.c.ground;
-                let [r, g, b] = [ground.r, ground.g, ground.b].map(|part| (part * 255.0).round() as u32);
-                let brush = CreateSolidBrush(r | g << 8 | b << 16);
+                // Black is what Windows puts its glass in place of.
+                let colour = if self.page.ui.is_see_through() { 0 } else { number_of(self.page.ui.c.ground) };
+                let brush = CreateSolidBrush(colour);
                 FillRect(w as HDC, &all, brush);
                 DeleteObject(brush);
                 return Some(1);
@@ -773,16 +780,26 @@ impl Frame {
     }
 }
 
-/// Colours the title bar to match the page. Windows 10 ignores this.
-fn paint_title_bar(window: HWND, dark: bool) {
+/// The way Windows writes down a colour.
+fn number_of(c: Colour) -> u32 {
+    let [r, g, b] = [c.r, c.g, c.b].map(|part| (part * 255.0).round() as u32);
+    r | g << 8 | b << 16
+}
+
+/// Makes the title bar match the page, and asks Windows to blur what is behind
+/// the window if the page is made of glass. Says whether it does: that began
+/// with Windows 11, and Windows 10 ignores the colours too.
+fn paint_title_bar(window: HWND, c: &Slate) -> bool {
     use windows_sys::Win32::Graphics::Dwm::*;
-    let colour: u32 = if dark { 0x0029_231D } else { 0x00E4_DFDA };
-    let dark = dark as u32;
-    unsafe {
-        for (what, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, &dark), (DWMWA_CAPTION_COLOR, &colour)] {
-            DwmSetWindowAttribute(window, what as u32, value as *const u32 as _, 4);
-        }
-    }
+    use windows_sys::Win32::UI::Controls::MARGINS;
+    let set = |what: i32, to: u32| unsafe { DwmSetWindowAttribute(window, what as u32, &raw const to as _, 4) >= 0 };
+    let blurs = set(DWMWA_SYSTEMBACKDROP_TYPE, if c.glass { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE } as u32);
+    let edge = if c.glass && blurs { -1 } else { 0 };
+    let all = MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge };
+    let through = unsafe { DwmExtendFrameIntoClientArea(window, &all) } >= 0 && edge < 0;
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, c.dark as u32);
+    set(DWMWA_CAPTION_COLOR, if through { DWMWA_COLOR_DEFAULT } else { number_of(c.ground) });
+    through
 }
 
 pub fn pick_folder(window: isize, title: &str) -> Option<PathBuf> {
@@ -807,12 +824,27 @@ pub fn complain(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Look;
+    use crate::settings::{Colour as Colours, Finish, Look};
 
     #[test]
     fn places_on_the_screen_can_be_left_of_the_first() {
         assert_eq!(halves(0x0010_0020), (32, 16));
         assert_eq!(halves(0xFFFF_FFFE), (-2, -1));
+    }
+
+    fn spare() -> Page {
+        Page::new(Ui::new(None, 1.0, (820.0, 560.0)).unwrap(), Settings::default(), Windows::default(), false, |_| {})
+    }
+
+    /// Everything that belongs to a window, which has been shown already.
+    fn view_of(window: HWND, page: Page) -> View {
+        let (size, scale) = (size_of_inside(window), scale_of(window));
+        let (to, told) = channel();
+        let app = Arc::new(App::new(Line { to, window: window as isize }, window as isize, &Settings::default(), None, None));
+        View {
+            window, app, page, told, frame: None, began: Instant::now(), size, scale, bar: None, largest: false, shown: true, seen: true,
+            last: (0, 0, 0, 0), ate: false, half: None, typing: true, finger: 0, noticed: false, taskbar: Default::default(), then: vec![],
+        }
     }
 
     /// Draws with the graphics card, for a window that is never shown:
@@ -878,10 +910,10 @@ mod tests {
             let at = |part: f64| all[((all.len() - 1) as f64 * part) as usize];
             println!("{what}: half within {:.2} ms, 19 of 20 within {:.2}, all within {:.2}", at(0.5), at(0.95), at(1.0));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
         let (w, h) = (size.0 as i32, size.1 as i32);
-        let mut pixels = vec![0u8; (w * h * 4) as usize];
-        unsafe {
+        let look_at_it = |name: &str| unsafe {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
             let screen = GetDC(null_mut());
             let (dc, map) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, w, h));
             let was = SelectObject(dc, map);
@@ -894,16 +926,35 @@ mod tests {
             DeleteObject(map);
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);
-        }
-        if let Ok(folder) = std::env::var("STOWAWAY_PICTURES") {
-            std::fs::write(PathBuf::from(folder).join("window.png"), png(size.0, size.1, &pixels)).unwrap();
-        }
+            if let Ok(folder) = std::env::var("STOWAWAY_PICTURES") {
+                std::fs::write(PathBuf::from(folder).join(name), png(size.0, size.1, &pixels)).unwrap();
+            }
+            [0, 1, 2].map(|part| pixels[pixels.len() - 4 * 4 + part])
+        };
+        let corner = look_at_it("window.png");
         let ground = s.page.ui.c.ground;
         let wanted = [ground.b, ground.g, ground.r].map(|part| (part * 255.0).round() as i32);
-        let corner = &pixels[pixels.len() - 4 * 4..][..3];
         assert!(corner.iter().zip(wanted).all(|(is, should)| (*is as i32 - should).abs() <= 1), "{corner:?} instead of {wanted:?}");
-        // The graphics card can go away, and everything is made again then.
         drop(s);
+        // Then it is made of glass. Windows 10 has none.
+        for colour in [Colours::Dark, Colours::Light] {
+            let gfx = Gfx::for_window(windows::Win32::Foundation::HWND(window), size, scale).unwrap();
+            let settings = Settings { colour, finish: Finish::Frosted, ..Settings::default() };
+            let mut s = Stage::on(settings, Ui::new(Some(gfx), scale, inside(size, scale)).unwrap(), 1_790_000_000);
+            s.run(500.0);
+            s.press("Windows (C:)");
+            s.run(2800.0);
+            VIEW.set(Some(view_of(window, std::mem::replace(&mut s.page, spare()))));
+            for _ in 0..3 {
+                with(View::draw).unwrap();
+            }
+            let (dark, through) = with(|view| (view.page.ui.c.dark, view.page.ui.is_see_through())).unwrap();
+            let corner = look_at_it(if dark { "window-glass-dark.png" } else { "window-glass-light.png" });
+            println!("dark {dark}, see-through {through}: {corner:?}");
+            assert!(corner.iter().all(|part| if dark { *part < 100 } else { *part > 150 }), "{corner:?}");
+            VIEW.set(None);
+        }
+        // The graphics card can go away, and everything is made again then.
         for _ in 0..3 {
             let mut gfx = Gfx::for_window(windows::Win32::Foundation::HWND(window), size, scale).unwrap();
             for size in [size, (300, 200), (2000, 1200)] {
@@ -915,28 +966,31 @@ mod tests {
         unsafe { DestroyWindow(window) };
     }
 
+    #[test]
+    fn whatever_happens_the_window_goes_on() {
+        anything_happens(1);
+    }
+
+    #[test]
+    fn whatever_happens_a_window_of_glass_goes_on() {
+        anything_happens(2);
+    }
+
     /// Everything a person can do, in any order, to a window that is never shown
     /// and a PC that isn't there. A round of its own, and a longer one, with
     /// STOWAWAY_ROUND=5 cargo test whatever_happens
-    #[test]
-    fn whatever_happens_the_window_goes_on() {
+    fn anything_happens(usual: u64) {
         use crate::page::demo::Stage;
         let window = unsafe { make() };
         let (size, scale) = (size_of_inside(window), scale_of(window));
         let gfx = Gfx::for_window(windows::Win32::Foundation::HWND(window), size, scale).unwrap();
         let round = std::env::var("STOWAWAY_ROUND").ok().and_then(|n| n.parse::<u64>().ok());
-        let look = if round.unwrap_or(1) % 2 == 0 { Look::Tree } else { Look::Explained };
-        let mut s = Stage::on(Settings { look, ..Settings::default() }, Ui::new(Some(gfx), scale, inside(size, scale)).unwrap(), 1_790_000_000);
+        let look = if round.unwrap_or(usual) % 2 == 0 { Look::Tree } else { Look::Explained };
+        let finish = if usual == 2 { Finish::Frosted } else { Finish::Slate };
+        let mut s = Stage::on(Settings { look, finish, ..Settings::default() }, Ui::new(Some(gfx), scale, inside(size, scale)).unwrap(), 1_790_000_000);
         s.run(300.0);
         // The window has the page, and gives it to the made-up PC for a moment.
-        let spare = || Page::new(Ui::new(None, 1.0, (820.0, 560.0)).unwrap(), Settings::default(), Windows::default(), false, |_| {});
-        let (to, told) = channel();
-        let app = Arc::new(App::new(Line { to, window: window as isize }, window as isize, &Settings::default(), None, None));
-        let page = std::mem::replace(&mut s.page, spare());
-        VIEW.set(Some(View {
-            window, app, page, told, frame: None, began: Instant::now(), size, scale, dark: None, largest: false, shown: true, seen: true,
-            last: (0, 0, 0, 0), ate: false, half: None, typing: true, finger: 0, noticed: false, taskbar: Default::default(), then: vec![],
-        }));
+        VIEW.set(Some(view_of(window, std::mem::replace(&mut s.page, spare()))));
         let mut turn = |ms: f64| {
             with(|view| std::mem::swap(&mut view.page, &mut s.page)).unwrap();
             s.step(ms);
@@ -976,7 +1030,7 @@ mod tests {
         turn(40.0);
         assert_eq!(with(|view| view.page.ui.caret().is_some()), Some(true), "it can't be typed in");
 
-        let mut dice = round.unwrap_or(1);
+        let mut dice = round.unwrap_or(usual);
         let mut any = |n: usize| {
             dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (dice >> 33) as usize % n
@@ -1020,42 +1074,45 @@ mod tests {
         use crate::page::demo::Stage;
         // In milliseconds. Whatever takes longer is late.
         const EACH: f64 = 4.0;
-        let size = (1800, 1185);
-        let (gfx, settle) = Gfx::for_time(size, 1.5).unwrap();
-        let mut s = Stage::on(Settings::default(), Ui::new(Some(gfx), 1.5, inside(size, 1.5)).unwrap(), 1_790_000_000);
-        s.run(1000.0);
-        settle();
-        let mut slow = 0;
-        let mut times = |s: &mut Stage, what: &str, ms: f64| {
-            let (mut ours, mut both) = (vec![], vec![]);
-            let end = s.now() + ms;
-            while s.now() < end {
-                let start = Instant::now();
-                s.step(EACH);
-                ours.push(start.elapsed().as_secs_f64() * 1000.0);
-                settle();
-                both.push(start.elapsed().as_secs_f64() * 1000.0);
+        for finish in [Finish::Slate, Finish::Frosted] {
+            println!("{finish:?}");
+            let size = (1800, 1185);
+            let (gfx, settle) = Gfx::for_time(size, 1.5).unwrap();
+            let mut s = Stage::on(Settings { finish, ..Settings::default() }, Ui::new(Some(gfx), 1.5, inside(size, 1.5)).unwrap(), 1_790_000_000);
+            s.run(1000.0);
+            settle();
+            let mut slow = 0;
+            let mut times = |s: &mut Stage, what: &str, ms: f64| {
+                let (mut ours, mut both) = (vec![], vec![]);
+                let end = s.now() + ms;
+                while s.now() < end {
+                    let start = Instant::now();
+                    s.step(EACH);
+                    ours.push(start.elapsed().as_secs_f64() * 1000.0);
+                    settle();
+                    both.push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+                let late = both.iter().filter(|t| **t > EACH).count();
+                slow += late;
+                let n = both.len();
+                let [ours, both] = [ours, both].map(|mut all| {
+                    all.sort_by(f64::total_cmp);
+                    [0.5, 0.95, 1.0].map(|part| format!("{:.2}", all[((n - 1) as f64 * part) as usize])).join(" / ")
+                });
+                println!("{what:<16} {n} pictures, {late} late. Half, most and all within {ours} ms, with the card {both}");
+            };
+            s.press("Windows (C:)");
+            times(&mut s, "a scan", 3000.0);
+            s.press("Xbox games");
+            times(&mut s, "a stack opens", 900.0);
+            s.key(Key::Escape);
+            times(&mut s, "and closes", 600.0);
+            for name in ["Search", "Settings", "Free up space", "Storage", "Settings", "Storage", "Duplicates", "Changes", "Storage"] {
+                s.press(name);
+                times(&mut s, name, 500.0);
             }
-            let late = both.iter().filter(|t| **t > EACH).count();
-            slow += late;
-            let n = both.len();
-            let [ours, both] = [ours, both].map(|mut all| {
-                all.sort_by(f64::total_cmp);
-                [0.5, 0.95, 1.0].map(|part| format!("{:.2}", all[((n - 1) as f64 * part) as usize])).join(" / ")
-            });
-            println!("{what:<16} {n} pictures, {late} late. Half, most and all within {ours} ms, with the card {both}");
-        };
-        s.press("Windows (C:)");
-        times(&mut s, "a scan", 3000.0);
-        s.press("Xbox games");
-        times(&mut s, "a stack opens", 900.0);
-        s.key(Key::Escape);
-        times(&mut s, "and closes", 600.0);
-        for name in ["Search", "Settings", "Free up space", "Storage", "Settings", "Storage", "Duplicates", "Changes", "Storage"] {
-            s.press(name);
-            times(&mut s, name, 500.0);
+            println!("{slow} late");
         }
-        println!("{slow} late");
     }
 
     #[test]

@@ -55,7 +55,16 @@ impl Ui {
     }
 
     fn paint_with(&mut self, g: &mut Gfx) -> super::gfx::Result<bool> {
-        g.begin(self.c.ground);
+        g.begin(self.ground());
+        if self.c.glass && !self.warm {
+            // The first time takes longer, so that is not while something opens.
+            self.warm = true;
+            g.frost(&Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, 1.0);
+        }
+        #[cfg(test)]
+        if self.scene && self.c.glass {
+            self.behind(g);
+        }
         self.paint_all(g);
         self.paint_tip(g);
         self.paint_card(g);
@@ -92,12 +101,23 @@ impl Ui {
             return;
         }
         let group = el.s.whole && (alpha < 1.0 || pose.cut.is_some());
-        let was = g.put(if group { 1.0 } else { alpha }, if moved { pose.matrix(&el.rect) } else { Pose::STILL.matrix(&el.rect) });
+        let matrix = if moved { pose.matrix(&el.rect) } else { Pose::STILL.matrix(&el.rect) };
+        let cut = pose.cut.filter(|_| group).map(|(edges, radius)| {
+            let [top, right, bottom, left] = edges;
+            (Rect::new(el.rect.x + left, el.rect.y + top, el.rect.w - left - right, el.rect.h - top - bottom), radius)
+        });
+        if el.s.frosts {
+            // A cut can be wider than the thing itself, for its shadow.
+            let (r, radius) = match &cut {
+                Some((cut, radius)) if cut.both(&el.rect) != el.rect => (cut.both(&el.rect), *radius),
+                _ => (el.rect, el.s.radius),
+            };
+            let at = |(x, y): Point| (x * matrix.M11 + y * matrix.M21 + matrix.M31, x * matrix.M12 + y * matrix.M22 + matrix.M32);
+            let (from, to) = (at((r.x, r.y)), at((r.right(), r.bottom())));
+            self.frost(g, &Rect::new(from.0, from.1, to.0 - from.0, to.1 - from.1), radius, alpha);
+        }
+        let was = g.put(if group { 1.0 } else { alpha }, matrix);
         if group {
-            let cut = pose.cut.map(|(edges, radius)| {
-                let [top, right, bottom, left] = edges;
-                (Rect::new(el.rect.x + left, el.rect.y + top, el.rect.w - left - right, el.rect.h - top - bottom), radius)
-            });
             g.layer(alpha, cut.as_ref().map(|(r, radius)| (r, *radius)));
         }
         self.surface(g, el, clip);
@@ -146,18 +166,63 @@ impl Ui {
         let (here, others) = std::mem::take(&mut self.ghosts).into_iter().partition::<Vec<_>, _>(|ghost| ghost.host == host);
         self.ghosts = others;
         for ghost in here {
-            g.clip(&ghost.clip);
+            // Nothing can be blurred within a clip, and what lies over the page
+            // needs none.
+            let clips = ghost.clip.x > 0.0 || ghost.clip.y > 0.0 || ghost.clip.right() < self.size.0 || ghost.clip.bottom() < self.size.1;
+            if clips {
+                g.clip(&ghost.clip);
+            }
             self.el(g, &ghost.el, &ghost.clip);
-            g.unclip();
+            if clips {
+                g.unclip();
+            }
             self.ghosts.push(ghost);
         }
+    }
+
+    /// Blurs what is drawn so far, for something that lies over it.
+    pub(super) fn frost(&self, g: &mut Gfx, r: &Rect, radius: f32, alpha: f32) {
+        // Without that, nothing on it could be read.
+        if self.c.glass && !g.frost(r, radius, alpha) {
+            #[cfg(test)]
+            panic!("nothing can be blurred there");
+            #[cfg(not(test))]
+            g.fill(r, radius, self.c.ground.a(alpha));
+        }
+    }
+
+    /// A picture behind the window, as blurred as Windows makes it.
+    #[cfg(test)]
+    fn behind(&mut self, g: &mut Gfx) {
+        let (w, h) = self.size;
+        let all = Rect::new(0.0, 0.0, w, h);
+        if self.drawn.as_ref().is_none_or(|(ground, _)| *ground != self.c.ground) {
+            self.drawn = g.picture(w, h, |g| self.scenery(g, &all)).map(|p| (self.c.ground, p));
+        }
+        if let Some((_, picture)) = &self.drawn {
+            g.show(picture, &all, 1.0);
+        }
+    }
+
+    #[cfg(test)]
+    fn scenery(&self, g: &mut Gfx, all: &Rect) {
+        let (w, h) = (all.w, all.h);
+        let hues = if self.c.dark { [0x232a55, 0x7a4a86, 0x1c4f63, 0x9a5a4a] } else { [0xa9cdea, 0xf1dcc4, 0x9fd0bd, 0xc9b8dd] };
+        g.fill(all, 0.0, Colour::hex(hues[0]));
+        g.oval((w * 0.78, h * 0.3), (w * 0.3, h * 0.34), 0.5, Colour::hex(hues[1]));
+        g.oval((w * 0.2, h * 0.95), (w * 0.4, h * 0.36), 0.2, Colour::hex(hues[2]));
+        g.oval((w * 0.95, h * 0.95), (w * 0.24, h * 0.3), 0.0, Colour::hex(hues[3]));
+        for _ in 0..24 {
+            g.frost(all, 0.0, 1.0);
+        }
+        g.fill(all, 0.0, self.c.ground.a(super::colour::TINT));
     }
 
     /// What a box looks like: its shadow, its colour and its edge.
     fn surface(&mut self, g: &mut Gfx, el: &El, clip: &Rect) {
         let (r, s) = (&el.rect, &el.s);
         for (down, blur, c) in &s.shadows {
-            if r.inset(-blur * 1.5 - down).touches(clip) {
+            if c.a > 0.0 && r.inset(-blur * 1.5 - down).touches(clip) {
                 g.shadow(r, s.radius, *down, *blur, *c);
             }
         }
@@ -271,7 +336,8 @@ impl Ui {
         let y = if y + 20.0 + h > self.size.1 - 6.0 { y - h - 6.0 } else { y + 20.0 };
         let r = Rect::new(x, y, w, h);
         g.shadow(&r, 5.0, 2.0, 8.0, Colour { a: 0.22, ..Colour::default() });
-        g.fill(&r, 5.0, self.c.raised);
+        self.frost(g, &r, 5.0, 1.0);
+        g.fill(&r, 5.0, self.c.sheet);
         g.outline(&r, 5.0, 1.0, self.c.edge);
         g.letters(&shaped, (x + 8.0, y + 5.0), self.c.ink);
     }
@@ -311,5 +377,33 @@ impl Letters {
     /// was drawn before.
     fn is_cut(&self, words: &Words, w: f32) -> bool {
         self.known(&words.text, words.font, words.wrap, words.side, &words.marks).is_some_and(|whole| whole > w + 0.5)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frosted_glass_blurs_what_is_under_it() {
+        // White on the left, and a ground that can be seen through on the right.
+        let draw = |much: f32| {
+            let mut g = Gfx::for_picture((200, 100), 1.0).unwrap();
+            g.begin(Colour::hex(0).a(0.5));
+            g.fill(&Rect::new(0.0, 0.0, 100.0, 100.0), 0.0, Colour::WHITE);
+            assert!(g.frost(&Rect::new(96.0, 20.0, 60.0, 60.0), 10.0, much));
+            g.end().unwrap();
+            let (_, _, pixels) = g.pixels().unwrap();
+            move |x: usize, y: usize| (pixels[(y * 200 + x) * 4] as i32, pixels[(y * 200 + x) * 4 + 3] as i32)
+        };
+        let near = |(c, a): (i32, i32), (c2, a2): (i32, i32), by: i32| (c - c2).abs() <= by && (a - a2).abs() <= by;
+        let at = draw(1.0);
+        assert!(near(at(90, 50), (255, 255), 0) && near(at(170, 50), (0, 128), 1), "nothing changes outside it");
+        assert!(near(at(96, 20), (255, 255), 0), "nor in its round corners: {:?}", at(96, 20));
+        assert!(near(at(102, 50), (118, 187), 26), "one flows into the other: {:?}", at(102, 50));
+        assert!(near(at(112, 50), (58, 157), 26), "and less further on: {:?}", at(112, 50));
+        assert!(near(at(150, 50), (0, 128), 4), "it stays as see-through as it was: {:?}", at(150, 50));
+        let at = draw(0.0);
+        assert!(near(at(98, 50), (255, 255), 1) && near(at(103, 50), (0, 128), 1), "it begins with nothing");
     }
 }

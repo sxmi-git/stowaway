@@ -11,6 +11,7 @@ pub struct Settings {
     /// How something shows what is in it.
     pub inside: Inside,
     pub colour: Colour,
+    pub finish: Finish,
     pub motion: Motion,
     /// Always ask Windows for administrator rights to scan with.
     pub admin: bool,
@@ -51,6 +52,7 @@ impl Default for Settings {
             look: Look::default(),
             inside: Inside::default(),
             colour: Colour::default(),
+            finish: Finish::default(),
             motion: Motion::default(),
             admin: false,
             remember: true,
@@ -90,6 +92,16 @@ pub enum Colour {
     Dark,
 }
 
+/// What the window looks to be made of.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Finish {
+    #[default]
+    Slate,
+    /// Glass, with what is behind the window shining through.
+    Frosted,
+}
+
 /// Whether things on the page move.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -111,7 +123,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("settings.json"), r#"{"look":"tree","motion":"off","admin":true,"remember":false,"updates":true}"#).unwrap();
         let settings = Settings::load(&data);
-        assert!(settings.admin && matches!(settings.inside, Inside::Stack));
+        assert!(settings.admin && matches!(settings.inside, Inside::Stack) && matches!(settings.finish, Finish::Slate));
         Settings { inside: Inside::List, ..settings }.save(&data);
         let settings = Settings::load(&data);
         assert!(settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));

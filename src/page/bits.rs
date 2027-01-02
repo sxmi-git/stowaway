@@ -177,6 +177,12 @@ impl Page {
             Look::Risk => (c.raised.mix(c.keep, 0.26 * over), c.edge.mix(c.keep, 0.7).mix(c.soft, over), c.ink, BODY),
             Look::Main => (c.press.shade(1.0 + 0.1 * over), c.press.shade(1.0 + 0.1 * over), c.press_ink, BOLD),
         };
+        // Buttons stand out on light glass only if they are lighter than it.
+        let back = match look {
+            Look::Plain if c.glass && !c.dark => Colour::WHITE.a(0.72 + 0.2 * over),
+            Look::Risk if c.glass && !c.dark => Colour::WHITE.a(0.72).mix(c.keep, 0.26 * over),
+            _ => back,
+        };
         let down = if self.ui.held(of) { 1.0 } else { 0.0 };
         row((picture.map(|path| icon(path, 17.0, ink)), text(words, font, ink).wrap(Wrap::Cut)))
             .id(of)
@@ -188,7 +194,7 @@ impl Page {
             .border(edge)
             .when(look != Look::Main && over < 1.0, |el| el.lip(c.lip.mix(c.soft, over)))
             .radius(7.0)
-            .shadow(1.0, 2.0, Colour::hex(0).a(0.1))
+            .when(!c.glass, |el| el.shadow(1.0, 2.0, Colour::hex(0).a(0.1)))
     }
 
     /// Only words, underlined while the pointer is on them.

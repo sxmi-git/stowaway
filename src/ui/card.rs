@@ -138,9 +138,12 @@ impl Ui {
         // On the other side of the pointer if there is no room.
         let beside = |at: f32, long: f32, room: f32, far: f32| if at + far + long <= room - 8.0 { at + far } else { (at - long - 10.0).max(8.0).min((room - long - 8.0).max(8.0)) };
         let r = Rect::new(beside(x, w, self.size.0, 16.0), beside(y, h, self.size.1, 18.0), w, h);
+        self.frost(g, &r, 9.0, alpha);
         let (c, was) = (self.c, g.put(alpha, super::motion::Pose::STILL.matrix(&r)));
-        g.shadow(&r, 9.0, 6.0, 18.0, Colour::hex(0).a(if c.dark { 0.42 } else { 0.2 }));
-        g.fill(&r, 9.0, c.raised);
+        if !c.glass {
+            g.shadow(&r, 9.0, 6.0, 18.0, Colour::hex(0).a(if c.dark { 0.42 } else { 0.2 }));
+        }
+        g.fill(&r, 9.0, c.sheet);
         g.outline(&r, 9.0, 1.0, c.edge.mix(c.soft, 0.25));
 
         let (x, mut y) = (r.x + EDGE, r.y + EDGE - 2.0);

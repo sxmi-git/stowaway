@@ -129,6 +129,8 @@ pub struct Style {
     pub alpha: f32,
     /// Fades and is cut as one thing.
     pub whole: bool,
+    /// Blurs what is under it, where the page is made of glass.
+    pub frosts: bool,
     /// How far around it the line goes that shows where the keyboard is.
     pub ring: f32,
 }
@@ -235,6 +237,7 @@ impl El {
                 top_strip: None,
                 alpha: 1.0,
                 whole: false,
+                frosts: false,
                 ring: 2.0,
             },
             what,
@@ -439,6 +442,11 @@ impl El {
 
     pub fn whole(mut self) -> El {
         self.s.whole = true;
+        self
+    }
+
+    pub fn frosts(mut self) -> El {
+        self.s.frosts = true;
         self
     }
 

@@ -4,10 +4,10 @@ use super::Page;
 use super::bits::*;
 use super::map::{colour_of_type, squarify, tile};
 use crate::app::Ask;
-use crate::settings::{Colour as Wish, Inside, Look as Shows, Motion};
+use crate::settings::{Colour as Wish, Finish, Inside, Look as Shows, Motion};
 use crate::scan::sign_of;
 use crate::startup::Start;
-use crate::ui::colour::{Colour, DARK, LIGHT};
+use crate::ui::colour::{Colour, DARK, GLASS_DARK, GLASS_LIGHT, LIGHT, Slate};
 use crate::ui::el::{El, Parts, Place, Track, col, drawn, id, row, text};
 use crate::ui::gfx::Gfx;
 use crate::ui::shape::Rect;
@@ -52,6 +52,20 @@ impl Page {
             .map(|(n, (name, left, right, wish))| self.option("colour", (n, 3), Some(now), Some(swatch(left, right, c.soft)), name, move |page| page.keep(|s| s.colour = wish)))
             .collect();
         all.push(part("Colours", three(colours), c));
+
+        let frosted = matches!(self.settings.finish, Finish::Frosted);
+        let [slate, glass] = if c.dark { [DARK, GLASS_DARK] } else { [LIGHT, GLASS_LIGHT] };
+        let plain = frosted && !self.ui.is_see_through();
+        let note = if plain {
+            here!("See-through panels. What is behind the window only shows on Windows 11.", "See-through panels.")
+        } else {
+            "See-through, with what is behind the window blurred."
+        };
+        let looks = [
+            self.look("finish", (0, 2), frosted as usize, "Slate", "Solid and plain.", small_window(slate), |page| page.dress_in(Finish::Slate)),
+            self.look("finish", (1, 2), frosted as usize, "Frosted glass", note, small_window(glass), |page| page.dress_in(Finish::Frosted)),
+        ];
+        all.push(part("What it's made of", two(looks), c));
 
         let now = match self.settings.motion {
             Motion::Windows => 0,
@@ -146,6 +160,11 @@ impl Page {
         self.save();
     }
 
+    fn dress_in(&mut self, finish: Finish) {
+        self.settings.finish = finish;
+        self.dress();
+    }
+
     fn look(&mut self, group: &'static str, (n, all): (usize, usize), now: usize, name: &str, note: &str, picture: El, act: impl Fn(&mut Page) + 'static) -> El {
         let c = self.ui.c;
         let picture = col(picture.own(Place::Middle)).h(170.0).along(Place::Middle).radius(7.0).back(c.ground).below(12.0);
@@ -185,6 +204,35 @@ fn swatch(left: Colour, right: Colour, edge: Colour) -> El {
             g.unlayer();
         }
         g.outline(&r, 6.0, 1.0, edge);
+    })
+}
+
+/// A window made of this, with something behind it.
+fn small_window(c: Slate) -> El {
+    drawn(SMALL_PICTURE.0, SMALL_PICTURE.1, move |g: &mut Gfx, r: Rect| {
+        g.layer(1.0, Some((&r, 7.0)));
+        g.fill(&r, 0.0, c.hues[0].mix(c.ground, 0.45));
+        g.oval((r.x + 196.0, r.y + 34.0), (84.0, 58.0), 0.4, c.hues[3].mix(c.ground, 0.3));
+        g.oval((r.x + 62.0, r.y + 118.0), (92.0, 48.0), 0.2, c.hues[5].mix(c.ground, 0.3));
+        let window = Rect::new(r.x + 24.0, r.y + 14.0, 202.0, 116.0);
+        g.fill(&window, 7.0, if c.glass { c.ground.a(0.45) } else { c.ground });
+        g.outline(&window, 7.0, 1.0, c.edge);
+        let pane = |g: &mut Gfx, x: f32, y: f32, w: f32, h: f32| {
+            let pane = Rect::new(window.x + x, window.y + y, w, h);
+            g.fill(&pane, 5.0, c.panel);
+            g.outline(&pane, 5.0, 1.0, c.edge);
+        };
+        pane(g, 8.0, 8.0, 26.0, 116.0);
+        pane(g, 42.0, 30.0, 152.0, 94.0);
+        let mut line = |x: f32, y: f32, w: f32, c: Colour| g.fill(&Rect::new(window.x + x, window.y + y, w, 5.0), 2.5, c);
+        line(42.0, 14.0, 76.0, c.ink.a(0.8));
+        for (i, (wide, kind)) in [(74.0, c.yours), (56.0, c.safe), (88.0, c.keep)].into_iter().enumerate() {
+            let y = 42.0 + i as f32 * 24.0;
+            line(52.0, y, 9.0, kind);
+            line(68.0, y, wide, c.ink.a(0.55));
+            line(16.0, 20.0 + i as f32 * 20.0, 10.0, c.ink.a(0.4));
+        }
+        g.unlayer();
     })
 }
 

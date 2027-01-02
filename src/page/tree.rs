@@ -668,7 +668,7 @@ impl Page {
         .across(Place::Middle);
         let files = if line.file { String::new() } else { number(line.files) };
         let cells = (name, share, text(size(line.size), LINE, ink).right(), text(files, LINE, soft).right());
-        let back = if on { c.panel.mix(c.press, 0.2) } else if self.ui.on(of) { c.raised } else { c.panel }.mix(c.gone, 0.09 * red);
+        let back = if on { c.panel.mix(c.press, 0.2) } else if self.ui.on(of) { c.raised } else if c.glass { c.panel.a(0.0) } else { c.panel }.mix(c.gone, 0.09 * red);
         let el = col(cells).grid(COLUMNS).gap(12.0).pads(0.0, 14.0, 0.0, 0.0).across(Place::Middle).back(back);
         let el = if on { el.put(blank(3.0, ROW).back(c.press).pin(Some(0.0), None, None, Some(0.0))) } else { el };
         let el = {
@@ -725,7 +725,7 @@ impl Page {
             let line = id(("type", &t.name));
             let dot = blank(10.0, 10.0).radius(3.0).back(colour_of_type(&t.name));
             let name = row((dot, one(named(&t.name), LINE, c.ink))).gap(9.0).across(Place::Middle);
-            let back = if self.ui.on(line) { c.raised } else { c.panel };
+            let back = if self.ui.on(line) { c.raised } else if c.glass { c.panel.a(0.0) } else { c.panel };
             let el = col((name, text(size(t.size), LINE, c.ink).right(), text(number(t.files), LINE, c.soft).right()));
             let el = el.grid(TYPES).gap(8.0).pads(0.0, 14.0, 0.0, 14.0).across(Place::Middle).back(back).id(line).ring(-2.0);
             let el = el.pin(Some(i as f32 * ROW), Some(0.0), None, Some(0.0)).h(ROW);

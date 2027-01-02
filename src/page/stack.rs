@@ -3,7 +3,7 @@
 use super::bits::size;
 use super::slate::{Carved, Cut, Dice, FLAT, Lean, above, carved, ghost, landed, shadow};
 use crate::explain::Verdict;
-use crate::ui::colour::{Colour, Slate};
+use crate::ui::colour::{Colour, DARK, LIGHT, Slate};
 use crate::ui::el::{Canvas, Now};
 use crate::ui::gfx::Gfx;
 use crate::ui::paint::strike;
@@ -19,7 +19,9 @@ pub fn colour_of(kind: Kind, c: &Slate) -> Colour {
         Some(Verdict::Yours) => c.yours,
         Some(Verdict::Keep) => c.keep,
         Some(Verdict::Unknown) => c.unknown,
-        None => c.edge,
+        None if !c.glass => c.edge,
+        None if c.dark => DARK.edge,
+        None => LIGHT.edge,
     }
 }
 

@@ -48,6 +48,9 @@ impl Picture {
 /// runs would take this for one, and write their figures over it.
 struct Shown {
     window: HWND,
+    /// In pixels, and whether what is behind the window can be seen.
+    size: (u32, u32),
+    clear: bool,
     card: ID3D11Device,
     now: ID3D11DeviceContext,
     device: IDCompositionDevice,
@@ -65,12 +68,13 @@ impl Shown {
             let target = device.CreateTargetForHwnd(window, true)?;
             let visual = device.CreateVisual()?;
             target.SetRoot(&visual)?;
-            Ok(Shown { window, now: card.GetImmediateContext()?, card, device, target, visual, picture: None, pace: Pace::new()? })
+            Ok(Shown { window, size: (0, 0), clear: false, now: card.GetImmediateContext()?, card, device, target, visual, picture: None, pace: Pace::new()? })
         }
     }
 
     /// Makes both for a window of so many pixels, and gives the first to draw on.
     unsafe fn resize(&mut self, (w, h): (u32, u32)) -> Result<IDXGISurface> {
+        self.size = (w, h);
         let (w, h) = (w.max(1), h.max(1));
         let how = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -87,7 +91,8 @@ impl Shown {
         unsafe {
             self.card.CreateTexture2D(&how, None, Some(&mut drawn))?;
             let drawn = drawn.ok_or_else(windows::core::Error::empty)?;
-            let surface = self.device.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_IGNORE)?;
+            let alpha = if self.clear { DXGI_ALPHA_MODE_PREMULTIPLIED } else { DXGI_ALPHA_MODE_IGNORE };
+            let surface = self.device.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, alpha)?;
             self.visual.SetContent(&surface)?;
             let onto = drawn.cast()?;
             self.picture = Some((drawn, surface));
@@ -160,6 +165,17 @@ impl Pace {
     }
 }
 
+/// What is drawn so far, and what blurs it.
+struct Frost {
+    seen: ID2D1Bitmap1,
+    blur: ID2D1Effect,
+    /// How large that is, and how see-through its pixels are written down.
+    like: (D2D_SIZE_U, D2D1_PIXEL_FORMAT),
+}
+
+/// How far frosted glass spreads what is under it.
+const SPREAD: f32 = 16.0;
+
 pub struct Gfx {
     dc: ID2D1DeviceContext,
     /// Draws pictures while `dc` is busy with the page.
@@ -168,6 +184,7 @@ pub struct Gfx {
     /// Nothing for a picture that isn't for the screen.
     shown: Option<Shown>,
     onto: Option<ID2D1Bitmap1>,
+    frost: Option<Frost>,
     pub scale: f32,
     /// Which graphics card this is, counted from the first.
     born: u32,
@@ -276,7 +293,7 @@ impl Gfx {
             let dusk = stops(&[(0.0, night.a(0.5)), (0.23, night.a(0.5)), (1.0, night.a(0.0))])?;
             let dusk = dc.CreateRadialGradientBrush(&D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { radiusX: 1.0, radiusY: 1.0, ..Default::default() }, None, &dusk)?;
             Ok(Gfx {
-                dc, aside, factory, shown, onto: None, scale, born: BORN.fetch_add(1, Relaxed), brush, round, light, lit: (false, false), slope, dusk,
+                dc, aside, factory, shown, onto: None, frost: None, scale, born: BORN.fetch_add(1, Relaxed), brush, round, light, lit: (false, false), slope, dusk,
                 icons: HashMap::new(), shadows: HashMap::new(), alpha: 1.0, place: Matrix3x2::identity(), afloat: false,
             })
         }
@@ -286,8 +303,9 @@ impl Gfx {
     fn aim(&mut self, size: (u32, u32)) -> Result<()> {
         let Some(shown) = &mut self.shown else { return Ok(()) };
         let dpi = 96.0 * self.scale;
+        self.frost = None;
         let solid = D2D1_PIXEL_FORMAT { alphaMode: D2D1_ALPHA_MODE_IGNORE, ..FORMAT };
-        let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: solid, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, dpiX: dpi, dpiY: dpi, ..Default::default() };
+        let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: if shown.clear { FORMAT } else { solid }, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, dpiX: dpi, dpiY: dpi, ..Default::default() };
         unsafe {
             let surface = shown.resize(size)?;
             let onto = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&how))?;
@@ -308,6 +326,61 @@ impl Gfx {
             }
         }
         self.aim(size)
+    }
+
+    /// Whether what is behind the window can be seen wherever little is drawn.
+    pub fn see_through(&mut self, on: bool) -> Result<()> {
+        match &mut self.shown {
+            Some(shown) if shown.clear != on => {
+                shown.clear = on;
+                let size = shown.size;
+                self.aim(size)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Blurs everything drawn so far that is in a box. It takes the place of what
+    /// was there, as what is behind the window would be seen through both.
+    /// `much` is how far on its way that is. Says whether it could, which it
+    /// can't in a layer or a clip.
+    pub fn frost(&mut self, r: &Rect, radius: f32, much: f32) -> bool {
+        !self.afloat && unsafe { self.blur(r, radius, much) }.is_ok()
+    }
+
+    unsafe fn blur(&mut self, r: &Rect, radius: f32, much: f32) -> Result<()> {
+        unsafe {
+            // That of the window, or of a picture.
+            let onto: ID2D1Bitmap1 = self.dc.GetTarget()?.cast()?;
+            let like = (onto.GetPixelSize(), onto.GetPixelFormat());
+            if self.frost.as_ref().is_none_or(|frost| frost.like != like) {
+                let dpi = 96.0 * self.scale;
+                let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: like.1, dpiX: dpi, dpiY: dpi, ..Default::default() };
+                let seen = self.dc.CreateBitmap(like.0, None, 0, &how)?;
+                let blur = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                blur.SetInput(0, &seen, true);
+                let set = |what: D2D1_GAUSSIANBLUR_PROP, to: i32| blur.SetValue(what.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &to.to_ne_bytes());
+                set(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD.0)?;
+                set(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0)?;
+                self.frost = Some(Frost { seen, blur, like });
+            }
+            let Some(Frost { seen, blur, .. }) = &self.frost else { return Ok(()) };
+            seen.CopyFromRenderTarget(None, &self.dc, None)?;
+            blur.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(SPREAD * much).to_ne_bytes())?;
+            let D2D_SIZE_F { width, height } = onto.GetSize();
+            let how = D2D1_IMAGE_BRUSH_PROPERTIES {
+                sourceRectangle: D2D_RECT_F { left: 0.0, top: 0.0, right: width, bottom: height },
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush = self.dc.CreateImageBrush(&blur.GetOutput()?, &how, None)?;
+            let round = D2D1_ROUNDED_RECT { rect: self.snapped(r), radiusX: radius, radiusY: radius };
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dc.FillRoundedRectangle(&round, &brush);
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            Ok(())
+        }
     }
 
     /// Set when the screen is ready for the next picture.

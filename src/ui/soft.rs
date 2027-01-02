@@ -1,4 +1,4 @@
-//! Works out soft shadows.
+//! Works out soft shadows, and what is seen through frosted glass.
 
 /// How dark each pixel is in the top left corner of a box of `n` pixels with
 /// soft edges: `edge` pixels further in it begins, with corners of `round`.
@@ -40,9 +40,67 @@ pub fn soft_corner(n: usize, edge: f32, round: f32, sigma: f32) -> (usize, Vec<f
     (m, soft)
 }
 
+/// A small and blurred copy of a picture of `w` by `h` pixels of four bytes,
+/// with rows of `wide` bytes: one pixel for each `step` of them in both
+/// directions, which then flow into each other so many `times`. Gives how many
+/// pixels that are across and down.
+#[cfg(any(test, target_os = "macos"))]
+pub fn blurred(picture: &[u8], wide: usize, (w, h): (usize, usize), step: usize, times: usize) -> (usize, usize, Vec<u8>) {
+    let (across, down) = (w.div_ceil(step), h.div_ceil(step));
+    let mut small = vec![[0.0f32; 4]; across * down];
+    // Every other pixel is enough to know how bright it is there.
+    for (n, sum) in small.iter_mut().enumerate() {
+        let (x, y) = (n % across * step, n / across * step);
+        let (mut whole, mut many) = ([0u32; 4], 0);
+        for y in (y..(y + step).min(h)).step_by(2) {
+            let row = &picture[y * wide + x * 4..y * wide + (x + step).min(w) * 4];
+            for pixel in row.chunks_exact(8).map(|two| &two[..4]).chain(row.chunks_exact(8).remainder().chunks_exact(4)) {
+                whole.iter_mut().zip(pixel).for_each(|(sum, v)| *sum += *v as u32);
+                many += 1;
+            }
+        }
+        *sum = whole.map(|v| v as f32 / many as f32);
+    }
+    for _ in 0..times {
+        // Sideways, then up and down.
+        for (next, long) in [(1, across), (across, down)] {
+            let old = small.clone();
+            for (n, to) in small.iter_mut().enumerate() {
+                let at = n / next % long;
+                let (before, after) = (if at == 0 { n } else { n - next }, if at + 1 == long { n } else { n + next });
+                for i in 0..4 {
+                    to[i] = (old[before][i] + old[n][i] * 2.0 + old[after][i]) / 4.0;
+                }
+            }
+        }
+    }
+    (across, down, small.iter().flatten().map(|v| (v + 0.5) as u8).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_blurred_flows_into_each_other() {
+        // White on the left, see-through on the right, in rows that are too long.
+        let (w, h, wide) = (64, 20, 64 * 4 + 12);
+        let mut picture = vec![99u8; wide * h];
+        for y in 0..h {
+            for x in 0..w {
+                picture[y * wide + x * 4..][..4].fill(if x < 32 { 255 } else { 0 });
+            }
+        }
+        let (across, down, small) = blurred(&picture, wide, (w, h), 8, 0);
+        assert_eq!((across, down), (8, 3));
+        let row = |small: &[u8], y: usize| (0..8).map(|x| small[(y * 8 + x) * 4 + 3]).collect::<Vec<_>>();
+        assert_eq!(row(&small, 2), [255, 255, 255, 255, 0, 0, 0, 0]);
+        let (.., small) = blurred(&picture, wide, (w, h), 8, 1);
+        assert_eq!(row(&small, 0), [255, 255, 255, 191, 64, 0, 0, 0]);
+        assert_eq!((row(&small, 1), row(&small, 2)), (row(&small, 0), row(&small, 0)));
+        let (.., small) = blurred(&picture, wide, (w, h), 8, 9);
+        assert!(row(&small, 1).windows(2).all(|two| two[0] > two[1]), "{:?}", row(&small, 1));
+    }
 
     #[test]
     fn a_shadow_is_as_soft_as_it_should_be() {

@@ -18,6 +18,10 @@
   keeps what was found, to carry on later. What was compared before and hasn't changed isn't
   read again. Several drives are read at the same time, so a slow one doesn't hold up a fast
   one.
+- **Frosted glass, as a second look for everything.** Choose it in Settings, in light or
+  dark. What is behind the window shines through, blurred, and menus and boxes blur the page
+  under them. It needs Windows 11 or a Mac; on Windows 10 you get the same panels on a plain
+  background. Slate stays as it was, and is what you get until you choose.
 - Large drives are scanned faster, hard disks most of all. As administrator, Stowaway now
   reads the drive's list of files from start to end in large pieces. Without those rights it
   goes through many more folders at once, in the order they are in on the drive.

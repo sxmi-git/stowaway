@@ -7,7 +7,7 @@ use super::bits::figure;
 use super::slate::Cut;
 use super::storage::ALL;
 use crate::scan::SEP;
-use crate::settings::{Colour, Inside};
+use crate::settings::{Colour, Finish, Inside};
 use crate::ui::colour::{Colour as Paint, DARK, LIGHT, Slate};
 use crate::ui::gfx::Gfx;
 use crate::ui::shape::{Point, Rect};
@@ -978,8 +978,15 @@ fn pictures_of_the_deleted() {
         s.run(2500.0);
         keep(&mut s, "stack");
         go(&mut s, "Search");
-        s.page.typed("recording");
+        s.page.typed("textures");
         s.run(900.0);
+        let second = s.page.ui.find_text(&s.page.hits()[1].name).unwrap().middle();
+        s.page.pointer_menu(second);
+        s.run(400.0);
+        s.press("Delete");
+        s.run(900.0);
+        s.press("Delete for good");
+        s.run(2500.0);
         keep(&mut s, "search");
         go(&mut s, "Duplicates");
         keep(&mut s, "where");
@@ -987,7 +994,137 @@ fn pictures_of_the_deleted() {
         s.run(400.0);
         keep(&mut s, "comparing");
         s.run(2500.0);
+        s.press("setup 3.exe");
+        s.run(600.0);
+        let bin = s.page.ui.rect(id(("small", ("toss copy", 1usize, 1usize)))).unwrap().middle();
+        s.press_at(bin, 1);
+        s.run(900.0);
+        s.press("Delete for good");
+        s.run(2500.0);
         keep(&mut s, "duplicates");
+    };
+    std::thread::scope(|all| {
+        for colour in [Colour::Dark, Colour::Light] {
+            for look in [Look::Explained, Look::Tree] {
+                let draw = &draw;
+                all.spawn(move || draw(colour, look));
+            }
+        }
+    });
+}
+
+/// Whatever lies over a page of glass blurs what is under it. Drawing fails in
+/// a test if it can't.
+#[test]
+fn what_lies_over_glass_blurs_the_page() {
+    let scanned = |look: Look| {
+        let mut s = Stage::new(Settings { look, colour: Colour::Dark, finish: Finish::Frosted, ..Settings::default() }, (1200.0, 790.0), Some(0.4), TODAY);
+        s.run(300.0);
+        s.press(DRIVE);
+        s.run(2800.0);
+        s
+    };
+    let explained = || {
+        let mut s = scanned(Look::Explained);
+        s.press(GAMES);
+        s.run(600.0);
+        s.menu(GAME[1]);
+        s.run(300.0);
+        s.press("Delete");
+        s.run(400.0);
+        s.press("Cancel");
+        s.run(300.0);
+        s.key(Key::Escape);
+        s.run(400.0);
+    };
+    let tree = || {
+        let mut s = scanned(Look::Tree);
+        let at = block(&s, "Recording 1.mp4");
+        s.page.pointer_moves(Some(at));
+        s.run(600.0);
+        s.page.pointer_menu(at);
+        s.run(300.0);
+        s.key(Key::Escape);
+        s.run(300.0);
+    };
+    std::thread::scope(|all| [all.spawn(explained), all.spawn(tree)].map(|one| one.join().unwrap()));
+}
+
+#[test]
+fn it_can_be_made_of_glass() {
+    let mut s = stage();
+    assert!(!s.page.ui.c.glass, "slate, unless somebody wants something else");
+    go(&mut s, "Settings");
+    s.page.ui.scroll_to(id("main"), 560.0);
+    s.run(600.0);
+    for (name, glass) in [("Frosted glass", true), ("Slate", false)] {
+        s.press(name);
+        s.run(500.0);
+        assert_eq!(s.page.ui.c.glass, glass, "{name}");
+        assert_eq!(matches!(s.page.settings.finish, Finish::Frosted), glass, "{name}");
+    }
+}
+
+/// The pages made of frosted glass, with something behind the window.
+#[test]
+#[ignore = "draws pictures"]
+fn pictures_of_the_frosted() {
+    let folder = folder();
+    let scanned = |look: Look, colour: Colour| {
+        let mut s = Stage::new(Settings { look, colour, finish: Finish::Frosted, ..Settings::default() }, (1200.0, 790.0), Some(1.0), TODAY);
+        s.page.ui.scene = true;
+        s.run(300.0);
+        s.press(DRIVE);
+        s.run(2800.0);
+        s
+    };
+    let draw = |colour: Colour, look: Look| {
+        let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("glass-{part}-{}.png", word(colour))));
+        let mut s = scanned(look, colour);
+        if matches!(look, Look::Tree) {
+            let at = block(&s, "Recording 1.mp4");
+            s.page.pointer_moves(Some(at));
+            s.run(600.0);
+            keep(&mut s, "tree");
+            s.page.pointer_menu(at);
+            s.run(600.0);
+            return keep(&mut s, "menu");
+        }
+        keep(&mut s, "storage");
+        s.press(GAMES);
+        for n in 0..3 {
+            s.run(70.0);
+            keep(&mut s, &format!("opens-{n}"));
+        }
+        s.run(1500.0);
+        keep(&mut s, "inside");
+        s.menu(GAME[1]);
+        s.run(400.0);
+        s.press("Delete");
+        s.run(900.0);
+        keep(&mut s, "asks");
+        s.press("Delete for good");
+        s.run(2500.0);
+        s.key(Key::Escape);
+        s.run(900.0);
+        keep(&mut s, "gone");
+        go(&mut s, "Search");
+        s.page.typed("recording");
+        s.run(900.0);
+        keep(&mut s, "search");
+        go(&mut s, "Duplicates");
+        s.press("Look for duplicates");
+        s.run(2500.0);
+        keep(&mut s, "duplicates");
+        go(&mut s, "Free up space");
+        s.run(600.0);
+        keep(&mut s, "space");
+        go(&mut s, "Settings");
+        s.run(600.0);
+        keep(&mut s, "settings");
+        s.page.ui.scroll_to(id("main"), 560.0);
+        s.run(600.0);
+        keep(&mut s, "settings-2");
     };
     std::thread::scope(|all| {
         for colour in [Colour::Dark, Colour::Light] {

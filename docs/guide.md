@@ -5,6 +5,7 @@ on Windows and on a Mac. [On a Mac](#on-a-mac) says what isn't.
 
 - [Looking inside](#looking-inside)
 - [Folder tree and map](#folder-tree-and-map)
+- [Slate or glass](#slate-or-glass)
 - [Searching](#searching)
 - [Tags](#tags)
 - [Scanning](#scanning)
@@ -39,6 +40,13 @@ for a block of its own is shown together, in the same colours.
 - Double-click a folder in the map to zoom in, and press Escape to zoom out.
 - Drag the line between the tree and the map to make either larger. All the way up or down
   only one of them is left. A double-click puts it back.
+
+## Slate or glass
+
+Under *What it's made of* in Settings, choose slate or frosted glass, each in light and dark.
+Through glass you see what is behind the window, blurred. Windows 10 can't do that, so there
+the background is plain. On Windows 11 it is plain too while another window is in front, or
+if you have turned off transparency effects.
 
 ## Searching
 
