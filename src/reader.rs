@@ -369,6 +369,37 @@ mod tests {
         }
     }
 
+    /// The finished program reads every drive for the window, in an
+    /// administrator's terminal: STOWAWAY_PROGRAM=stowaway.exe
+    /// cargo test --release the_finished_program -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn the_finished_program_reads_every_drive() {
+        let program = std::env::var("STOWAWAY_PROGRAM").expect("which program?");
+        let name = new_name();
+        let pipe = guard::make_pipe(&format!("{PIPES}{name}"), ADMINISTRATORS).unwrap();
+        let mut there = std::process::Command::new(program).args([FLAG, &name]).spawn().unwrap();
+        let gone = std::cell::RefCell::new(&mut there);
+        meet(&pipe, || !matches!(gone.borrow_mut().try_wait(), Ok(None))).unwrap();
+        let mut reader = Reader { pipe, program: None };
+        for drive in scan::drives().iter().filter(|drive| Reader::can(&drive.letter)) {
+            let (p, start) = (Progress::default(), Instant::now());
+            assert!(reader.scan(&drive.letter, &p).unwrap(), "{} can't be read", drive.letter);
+            let (time, index) = (start.elapsed(), p.index.lock().unwrap());
+            let (size, used) = (index.size(0), drive.total - drive.free);
+            println!("{} {} files, {} MB of {} in use, in {time:?}", drive.letter, index.files(), size >> 20, used >> 20);
+            let direct = Progress::default();
+            mft::scan(&drive.letter, &direct).unwrap();
+            let same = direct.index.lock().unwrap().len();
+            assert!(index.len().abs_diff(same) <= same / 200, "{} and {same}", index.len());
+            // Stopped half way, and then asked again.
+            let p = Progress { stop: true.into(), ..Default::default() };
+            assert!(reader.scan(&drive.letter, &p).unwrap() && p.index.lock().unwrap().len() == 0);
+        }
+        reader.end();
+        assert!(there.wait().unwrap().success());
+    }
+
     #[test]
     fn only_an_administrator_gets_in() {
         if guard::elevated() {

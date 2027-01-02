@@ -1,7 +1,8 @@
 //! Reads a drive's own table of files (NTFS calls it the MFT) instead of
-//! opening every folder. Only administrators may. It is read from the drive in
-//! large pieces, and where that isn't possible Windows hands it over record by
-//! record. Nothing is ever written.
+//! opening every folder. Only administrators may. Windows hands it over record
+//! by record, which leaves out all that are empty. A disk with moving parts
+//! would go back and forth for that, so there it is read from start to end in
+//! large pieces, if that is possible. Nothing is ever written.
 //!
 //! Whatever is on the disk is treated as possibly damaged: every read of a
 //! record is checked, and anything that makes no sense is left out.
@@ -263,14 +264,16 @@ pub fn scan(letter: &str, p: &Progress) -> Result<(), &'static str> {
         return Err("its table is larger than the drive");
     }
     let count = u32::try_from(shape.length / shape.record).map_err(|_| "it has too many files")?;
-    let parts = read_all(letter, &volume, &shape, p).or_else(|_| {
-        p.bytes.store(0, Relaxed);
-        p.files.store(0, Relaxed);
-        // On a disk with moving parts more at a time would only get in each
-        // other's way.
-        let threads = scan::readers(letter);
-        ask_for_records(open, count, shape.record, if threads > 2 { rayon::current_num_threads() } else { threads }, p)
-    })?;
+    let parts = if scan::is_quick(letter) {
+        ask_for_records(open, count, shape.record, rayon::current_num_threads(), p)
+    } else {
+        read_all(letter, &volume, &shape, p).or_else(|_| {
+            p.bytes.store(0, Relaxed);
+            p.files.store(0, Relaxed);
+            // More at a time would only get in each other's way.
+            ask_for_records(open, count, shape.record, scan::readers(letter), p)
+        })
+    }?;
     let tree = Tree::new(count as usize, parts).ok_or("it is empty")?;
     if p.stop.load(Relaxed) {
         return Ok(());
@@ -882,7 +885,8 @@ mod tests {
     }
 
     /// Whether the quick way works on the drives of this PC, and how much
-    /// quicker it is than asking for each record. Needs an administrator:
+    /// quicker it is than asking for each record, which depends on the drive.
+    /// Needs an administrator:
     /// `cargo test --release -- --ignored fast_as_administrator --nocapture` in
     /// an administrator's terminal.
     #[test]
@@ -898,6 +902,7 @@ mod tests {
                 let names = parts.map(|parts| parts.iter().map(|part| part.names.len()).sum::<usize>());
                 println!("{} {count} records, {names:?} names, all at once: {quick}, {:?}", drive.letter, start.elapsed());
             }
+            println!("{} has no moving parts: {}", drive.letter, scan::is_quick(&drive.letter));
             for _ in 0..3 {
                 let p = Progress::default();
                 let start = std::time::Instant::now();

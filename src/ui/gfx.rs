@@ -723,6 +723,18 @@ impl Gfx {
         Some(Picture { bitmap, born: (self.born, s), w: size.width as f32 / s, h: size.height as f32 / s })
     }
 
+    /// Makes a picture out of the colour at each point.
+    pub fn dots(&mut self, w: f32, h: f32, colour: impl Fn(f32, f32) -> Colour) -> Option<Picture> {
+        let s = self.scale;
+        let size = [w, h].map(|long| ((long * s).ceil() as u32).clamp(1, 16384));
+        let at = |n: u32| (n as f32 + 0.5) / s;
+        let pixels: Vec<[u8; 4]> = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y))).map(|(x, y)| colour(at(x), at(y)).bytes()).collect();
+        let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: FORMAT, dpiX: 96.0 * s, dpiY: 96.0 * s, ..Default::default() };
+        let size = D2D_SIZE_U { width: size[0], height: size[1] };
+        let bitmap = unsafe { self.dc.CreateBitmap(size, Some(pixels.as_ptr() as _), size.width * 4, &how) }.ok()?;
+        Some(Picture { bitmap, born: (self.born, s), w: size.width as f32 / s, h: size.height as f32 / s })
+    }
+
     fn swap(&mut self) {
         std::mem::swap(&mut self.dc, &mut self.aside);
         self.lit = (self.lit.1, self.lit.0);

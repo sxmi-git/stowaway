@@ -649,7 +649,7 @@ impl Page {
             // A file is marked in the colour that it has in the map.
             Line { file: true, .. } => (icons::DOC, colour_of_type(&type_of(&line.name)), None),
             Line { node, small: false, .. } if node.is_empty() => (icons::DRIVE, c.ink, None),
-            Line { .. } => (icons::FOLDER, c.yours, Some(c.yours.a(0.24))),
+            Line { .. } => (icons::FOLDER, c.folder, Some(c.folder.a(0.24))),
         };
         let (tint, fill) = (tint.mix(c.gone, red), fill.map(|fill| fill.mix(c.gone.a(0.24), red)));
         let sign = El::new(What::Icon(path, tint, fill)).size(17.0, 17.0).margins(0.0, 8.0, 0.0, 0.0);

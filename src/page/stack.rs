@@ -83,7 +83,7 @@ pub struct Stack {
     names: f32,
     last: Option<f64>,
     size: (f32, f32),
-    look: Option<Colour>,
+    look: Option<Slate>,
     a: f32,
     x: f32,
     gap: f32,
@@ -241,8 +241,8 @@ impl Canvas for Stack {
         if self.size != (r.w, r.h) {
             self.arrange((r.w, r.h));
         }
-        if self.look != Some(c.ground) {
-            self.look = Some(c.ground);
+        if self.look != Some(*c) {
+            self.look = Some(*c);
             self.slabs.iter_mut().for_each(|s| (s.plain, s.lit, s.faint, s.dead) = (None, None, None, None));
         }
         if now.calm {

@@ -53,8 +53,11 @@ impl Page {
             .collect();
         all.push(part("Colours", three(colours), c));
 
+        let paints = self.paints_part();
+        all.push(part("Colours of the stack", paints, c));
+
         let frosted = matches!(self.settings.finish, Finish::Frosted);
-        let [slate, glass] = if c.dark { [DARK, GLASS_DARK] } else { [LIGHT, GLASS_LIGHT] };
+        let [slate, glass] = if c.dark { [DARK, GLASS_DARK] } else { [LIGHT, GLASS_LIGHT] }.map(|c| self.painted(c));
         let plain = frosted && !self.ui.is_see_through();
         let note = if plain {
             here!("See-through panels. What is behind the window only shows on Windows 11.", "See-through panels.")
@@ -175,7 +178,7 @@ impl Page {
         })
     }
 
-    fn option(&mut self, group: &'static str, place: (usize, usize), now: Option<usize>, picture: Option<El>, name: &str, act: impl Fn(&mut Page) + 'static) -> El {
+    pub(super) fn option(&mut self, group: &'static str, place: (usize, usize), now: Option<usize>, picture: Option<El>, name: &str, act: impl Fn(&mut Page) + 'static) -> El {
         let c = self.ui.c;
         let kids = row((picture, p(name, c.ink).shrink())).gap(12.0).across(Place::Middle).pads(12.0, 16.0, 12.0, 16.0);
         self.choice(group, place, now, kids, act)

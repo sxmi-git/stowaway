@@ -22,9 +22,13 @@
   dark. What is behind the window shines through, blurred, and menus and boxes blur the page
   under them. It needs Windows 11 or a Mac; on Windows 10 you get the same panels on a plain
   background. Slate stays as it was, and is what you get until you choose.
-- Large drives are scanned faster, hard disks most of all. As administrator, Stowaway now
-  reads the drive's list of files from start to end in large pieces. Without those rights it
-  goes through many more folders at once, in the order they are in on the drive.
+- **Choose the colours of the stack.** There are five sets in Settings, one of them easy to
+  tell apart if you don't see red and green well. Or make your own: pick a colour on a wheel
+  for what is safe to delete, your call, to be left alone and not explained yet.
+- Hard disks are read in order, so that a scan doesn't go back and forth across the disk. As
+  administrator, Stowaway reads the disk's list of files from start to end in large pieces.
+  Without those rights it goes through many more folders at once, on every drive, in the
+  order they are in on it.
 - If a scan takes long, Stowaway offers to go on as administrator.
 - Files that Windows has compressed are no longer opened one by one to see what they take up.
 

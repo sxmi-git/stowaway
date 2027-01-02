@@ -243,7 +243,7 @@ impl Page {
             .tip(here!("Show in File Explorer", "Show in Finder"))
             .press(move |page| page.ask(Ask::OpenSame { group: g, path: n }));
         let toss = several.then(|| {
-            self.small(("toss copy", g, n), icons::BIN, (24.0, 22.0, 15.0), c.ink, c.panel.mix(c.keep, 0.3))
+            self.small(("toss copy", g, n), icons::BIN, (24.0, 22.0, 15.0), c.ink, c.panel.mix(c.risk, 0.3))
                 .tip("Delete this one")
                 .press(move |page| page.ask(Ask::DeleteSame { group: g, path: n }))
         });

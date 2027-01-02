@@ -6,6 +6,7 @@ on Windows and on a Mac. [On a Mac](#on-a-mac) says what isn't.
 - [Looking inside](#looking-inside)
 - [Folder tree and map](#folder-tree-and-map)
 - [Slate or glass](#slate-or-glass)
+- [Colours of the stack](#colours-of-the-stack)
 - [Searching](#searching)
 - [Tags](#tags)
 - [Scanning](#scanning)
@@ -47,6 +48,18 @@ Under *What it's made of* in Settings, choose slate or frosted glass, each in li
 Through glass you see what is behind the window, blurred. Windows 10 can't do that, so there
 the background is plain. On Windows 11 it is plain too while another window is in front, or
 if you have turned off transparency effects.
+
+## Colours of the stack
+
+Settings has five sets of colours for what is safe to delete, your call, to be left alone and
+not explained yet. *Easy to tell apart* also works for eyes that see red and green alike.
+
+Press *Your own* to make a set yourself. It starts with the colours you had. Choose what a
+colour is for, then pick it on the wheel: around it are the colours, and further out they
+are stronger. The strip below makes it darker or brighter. *Start over* goes back to slate.
+
+The colours are the same everywhere: in the stack, the list, the figures above it and the
+cards. Buttons that delete and what you have deleted stay red.
 
 ## Searching
 
@@ -105,8 +118,8 @@ folder, compressed. Settings shows how much it is and can turn it off, which del
 Optional, from the start page, below a scan or in Settings. Windows asks first, once
 each time you open Stowaway. It then reads an NTFS drive's own table of files, as
 WizTree does, instead of opening every folder. That includes the folders Windows
-keeps private and makes a first scan faster, most of all on large hard disks. If a scan
-takes long without these rights, Stowaway offers to go on with them.
+keeps private and makes a first scan faster. If a scan takes long without these rights,
+Stowaway offers to go on with them.
 
 The window itself never gets these rights. A second copy of the program does, and
 all it can do is read a drive's table and hand over names, sizes and dates. First it

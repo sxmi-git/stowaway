@@ -574,6 +574,26 @@ impl Gfx {
         Some(Picture { image, scale: s, w: size[0] as f32 / s, h: size[1] as f32 / s })
     }
 
+    /// Makes a picture out of the colour at each point.
+    pub fn dots(&mut self, w: f32, h: f32, colour: impl Fn(f32, f32) -> Colour) -> Option<Picture> {
+        let s = self.scale;
+        let size = [w, h].map(|long| ((long * s).ceil() as u32).clamp(1, 16384));
+        let on = paper((size[0], size[1]), 1.0, &self.colours, None).ok()?;
+        let (data, wide) = (CGBitmapContextGetData(Some(&on)) as *mut u8, CGBitmapContextGetBytesPerRow(Some(&on)));
+        if data.is_null() {
+            return None;
+        }
+        let at = |n: usize| (n as f32 + 0.5) / s;
+        for y in 0..size[1] as usize {
+            let to = unsafe { std::slice::from_raw_parts_mut(data.add(y * wide), size[0] as usize * 4) };
+            for (x, pixel) in to.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *pixel = colour(at(x), at(y)).bytes();
+            }
+        }
+        let image = CGBitmapContextCreateImage(Some(&on))?;
+        Some(Picture { image, scale: s, w: size[0] as f32 / s, h: size[1] as f32 / s })
+    }
+
     /// `alpha` is on top of how see-through everything is already.
     pub fn show(&mut self, p: &Picture, r: &Rect, alpha: f32) {
         let on = Some(&*self.on);

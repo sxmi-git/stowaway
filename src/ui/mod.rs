@@ -514,6 +514,17 @@ impl Ui {
         self.stale = true;
     }
 
+    /// The same without fading, while somebody is choosing them.
+    pub fn repaint(&mut self, c: Slate) {
+        self.c = c;
+        self.stale = true;
+    }
+
+    /// Where the pointer is, if it is in the window.
+    pub fn mouse(&self) -> Option<Point> {
+        self.mouse
+    }
+
     /// What is behind everything else.
     fn ground(&self) -> Colour {
         if self.through && self.c.glass { self.c.ground.a(TINT) } else { self.c.ground }

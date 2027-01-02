@@ -12,6 +12,7 @@ pub mod icons;
 mod inside;
 mod map;
 mod news;
+mod paints;
 mod peek;
 mod pieces;
 mod search;
@@ -33,7 +34,7 @@ use crate::app::Ask;
 use crate::scan::Drive;
 use crate::settings::{Colour as Wish, Finish, Look, Motion, Settings};
 use crate::startup::Start;
-use crate::ui::colour::{DARK, GLASS_DARK, GLASS_LIGHT, LIGHT};
+use crate::ui::colour::{DARK, GLASS_DARK, GLASS_LIGHT, LIGHT, Slate};
 use crate::ui::el::{El, Id, Parts, Place, col, drawn, icon, id, layers, row, text};
 use crate::ui::motion::{Curve, LONG, Play, Pose};
 use crate::ui::shape::{Point, Rect};
@@ -101,6 +102,7 @@ pub struct Page {
     again: Option<String>,
     pours: storage::Pours,
     piles: space::Piles,
+    mixing: paints::Mixing,
     cut: storage::Cut,
     tree: Option<tree::Tree>,
     pop: Option<inside::Pop>,
@@ -149,6 +151,7 @@ impl Page {
             again: None,
             pours: Default::default(),
             piles: Default::default(),
+            mixing: Default::default(),
             cut: Default::default(),
             tree: None,
             pop: None,
@@ -182,23 +185,28 @@ impl Page {
         }
     }
 
-    /// Takes on the colours and the movement that were chosen.
-    fn dress(&mut self) {
+    /// The colours that were chosen, apart from those of the stack.
+    fn slate(&self) -> Slate {
         let dark = match self.settings.colour {
             Wish::Windows => self.windows.dark,
             Wish::Light => false,
             Wish::Dark => true,
         };
+        let all = match self.settings.finish {
+            Finish::Slate => [LIGHT, DARK],
+            Finish::Frosted => [GLASS_LIGHT, GLASS_DARK],
+        };
+        all[dark as usize]
+    }
+
+    /// Takes on the colours and the movement that were chosen.
+    fn dress(&mut self) {
         self.ui.calm = match self.settings.motion {
             Motion::Windows => self.windows.still,
             Motion::On => false,
             Motion::Off => true,
         };
-        let all = match self.settings.finish {
-            Finish::Slate => [LIGHT, DARK],
-            Finish::Frosted => [GLASS_LIGHT, GLASS_DARK],
-        };
-        self.ui.recolour(all[dark as usize]);
+        self.ui.recolour(self.painted(self.slate()));
         self.mark_map();
         self.ui.stale();
     }

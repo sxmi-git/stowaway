@@ -102,13 +102,15 @@ pub struct Pile {
 
 impl Canvas for Pile {
     fn draw(&mut self, g: &mut Gfx, _: &mut Letters, r: Rect, _: Now, _: &crate::ui::colour::Slate) -> bool {
+        // The shadow reaches further than the pile.
+        const MORE: f32 = 12.0;
         if self.drawn.as_ref().is_none_or(|(picture, slabs)| !picture.lives(g) || *slabs != self.slabs) {
             let (a, slabs) = (self.a, self.slabs.clone());
-            let picture = g.picture(r.w, r.h, |g| pile(g, Rect::new(0.0, 0.0, r.w, r.h), a, &slabs));
+            let picture = g.picture(r.w + MORE * 2.0, r.h + MORE * 2.0, |g| pile(g, Rect::new(MORE, MORE, r.w, r.h), a, &slabs));
             self.drawn = picture.map(|picture| (picture, slabs));
         }
         if let Some((picture, _)) = &self.drawn {
-            g.show(picture, &r, 1.0);
+            g.show(picture, &r.inset(-MORE), 1.0);
         }
         false
     }

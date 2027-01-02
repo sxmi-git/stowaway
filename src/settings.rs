@@ -12,6 +12,10 @@ pub struct Settings {
     pub inside: Inside,
     pub colour: Colour,
     pub finish: Finish,
+    /// The colours of the stack, and those that somebody has made for it: for
+    /// what is safe, their call, to be left alone and not explained.
+    pub paint: Paint,
+    pub own: Option<[u32; 4]>,
     pub motion: Motion,
     /// Always ask Windows for administrator rights to scan with.
     pub admin: bool,
@@ -53,6 +57,8 @@ impl Default for Settings {
             inside: Inside::default(),
             colour: Colour::default(),
             finish: Finish::default(),
+            paint: Paint::default(),
+            own: None,
             motion: Motion::default(),
             admin: false,
             remember: true,
@@ -102,6 +108,21 @@ pub enum Finish {
     Frosted,
 }
 
+/// The colours of the stack.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Paint {
+    #[default]
+    Slate,
+    Vivid,
+    Pastel,
+    Minerals,
+    /// Easy to tell apart.
+    Apart,
+    /// Made by whoever uses it.
+    Own,
+}
+
 /// Whether things on the page move.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -124,10 +145,12 @@ mod tests {
         std::fs::write(data.join("settings.json"), r#"{"look":"tree","motion":"off","admin":true,"remember":false,"updates":true}"#).unwrap();
         let settings = Settings::load(&data);
         assert!(settings.admin && matches!(settings.inside, Inside::Stack) && matches!(settings.finish, Finish::Slate));
-        Settings { inside: Inside::List, ..settings }.save(&data);
+        assert!(settings.paint == Paint::Slate && settings.own.is_none());
+        Settings { inside: Inside::List, paint: Paint::Own, own: Some([1, 2, 0xff_ffff, 4]), ..settings }.save(&data);
         let settings = Settings::load(&data);
         assert!(settings.admin && !settings.remember && matches!(settings.look, Look::Tree) && matches!(settings.motion, Motion::Off));
         assert!(matches!(settings.inside, Inside::List) && settings.split == SPLIT);
+        assert!(settings.paint == Paint::Own && settings.own == Some([1, 2, 0xff_ffff, 4]));
         std::fs::remove_dir_all(&data).unwrap();
     }
 }

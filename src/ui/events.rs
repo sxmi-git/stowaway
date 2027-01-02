@@ -250,8 +250,12 @@ impl Page {
         if stop.is_some() || !self.has_modal() {
             self.ui.focus = stop;
         }
-        if let Some(act) = self.ui.inner(|el| el.on.down.is_some() || el.answers()).and_then(|el| el.on.down.clone()) {
-            return act(self);
+        let down = self.ui.inner(|el| el.on.down.is_some() || el.answers()).and_then(|el| Some((el.on.down.clone()?, el.on.pull.is_some())));
+        if let Some((act, pulls)) = down {
+            act(self);
+            if !pulls {
+                return;
+            }
         }
         if let Some(el) = self.ui.inner(El::answers).filter(|el| el.on.pull.is_some()) {
             match el.on.twice.clone().filter(|_| clicks == 2) {

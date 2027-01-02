@@ -27,7 +27,7 @@ Settings has a second look: a folder tree, with a map of every large file colour
 Rest the pointer on anything to see its full path, its size and how much of the drive that
 is. Double-click a folder in the map to zoom in, and drag the line between the two to make
 either larger. Both looks come in slate and in [frosted glass](docs/guide.md#slate-or-glass),
-light and dark.
+light and dark, and you can [choose the colours of the stack](docs/guide.md#colours-of-the-stack).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="assets/pictures/map-light.png"><img src="assets/pictures/map-dark.png" alt="The folder tree above a map of files, with a card beside the pointer that shows the path and size of a video"></picture>
 

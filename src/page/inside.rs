@@ -667,7 +667,7 @@ impl Page {
         }
         let (a, b) = (line.node.clone(), line.node.clone());
         let show = self.small(("show", n), icons::FOLDER, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.ink, 0.14)).tip(here!("Show in File Explorer", "Show in Finder"));
-        let toss = self.small(("toss", n), icons::BIN, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.keep, 0.3)).tip("Delete this one");
+        let toss = self.small(("toss", n), icons::BIN, (28.0, 25.0, 16.0), c.ink, c.raised.mix(c.risk, 0.3)).tip("Delete this one");
         let both = row((show.press(move |page| page.ask(Ask::OpenNode { node: a.clone() })), toss.press(move |page| page.ask(Ask::DeleteNode { node: b.clone() }))));
         Some(both.gap(3.0).across(Place::Middle).alpha(shown))
     }

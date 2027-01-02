@@ -27,6 +27,12 @@ impl Colour {
         Colour { r: part(self.r, to.r), g: part(self.g, to.g), b: part(self.b, to.b), a: part(self.a, to.a) }
     }
 
+    /// As it is written down in pictures: blue, green, red and how solid.
+    pub fn bytes(self) -> [u8; 4] {
+        let part = |v: f32| (v * self.a * 255.0 + 0.5) as u8;
+        [part(self.b), part(self.g), part(self.r), part(1.0)]
+    }
+
     /// Darker below 1, lighter above it.
     pub fn shade(self, by: f32) -> Colour {
         let part = |c: f32| if by < 1.0 { c * by } else { c + (1.0 - c) * (by - 1.0) };
@@ -58,6 +64,10 @@ pub struct Slate {
     pub yours: Colour,
     pub keep: Colour,
     pub unknown: Colour,
+    /// For buttons that delete, and for folders. These stay as they are when
+    /// somebody chooses other colours for the stack.
+    pub risk: Colour,
+    pub folder: Colour,
     /// For what was deleted and is still shown.
     pub gone: Colour,
     /// For tags.
@@ -83,6 +93,8 @@ pub const LIGHT: Slate = Slate {
     yours: Colour::hex(0xbba57a),
     keep: Colour::hex(0xb27a6f),
     unknown: Colour::hex(0x8597a6),
+    risk: Colour::hex(0xb27a6f),
+    folder: Colour::hex(0xbba57a),
     gone: Colour::hex(0xb23a2e),
     hues: [
         Colour::hex(0x5b87ad),
@@ -112,6 +124,8 @@ pub const DARK: Slate = Slate {
     yours: Colour::hex(0xb9a57c),
     keep: Colour::hex(0xb97f73),
     unknown: Colour::hex(0x7f93a4),
+    risk: Colour::hex(0xb97f73),
+    folder: Colour::hex(0xb9a57c),
     gone: Colour::hex(0xee7f70),
     hues: [
         Colour::hex(0x84b0d6),
