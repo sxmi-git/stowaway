@@ -72,7 +72,9 @@ pub enum Ask {
     /// The answer to what one of those four asked.
     Delete { bin: bool },
     Forget,
-    Dupes,
+    /// Looks for files that are the same on these drives, or on all of them if
+    /// there are none.
+    Dupes { drives: Vec<String> },
     OpenSame { group: usize, path: usize },
     OpenChange { change: usize },
     /// All tags there are.
@@ -124,6 +126,9 @@ struct Doomed {
     copies: Vec<(String, Stamp)>,
 }
 
+/// How many groups of the same files are shown.
+const MOST_SAME: usize = 300;
+
 pub struct App {
     to: Line,
     window: isize,
@@ -153,6 +158,7 @@ pub struct App {
     answered: Mutex<Option<((String, Order, bool, u64), Instant)>>,
     /// Those that have been deleted since have an empty path.
     same: Mutex<Vec<dupes::Same>>,
+    same_before: Mutex<dupes::Seen>,
     doomed: Mutex<Option<Doomed>>,
     changes: Mutex<Vec<history::Change>>,
     tags: Mutex<Tags>,
@@ -205,6 +211,7 @@ impl App {
             version: AtomicU64::new(0),
             answered: Mutex::default(),
             same: Mutex::default(),
+            same_before: Mutex::default(),
             doomed: Mutex::default(),
             changes: Mutex::default(),
             tags: Mutex::default(),
@@ -355,7 +362,7 @@ impl App {
             Ask::Stop => self.progress.lock().unwrap().stop.store(true, Relaxed),
             Ask::OpenItem { item, path } => {
                 let found = self.found.lock().unwrap();
-                let item = found.as_ref().and_then(|f| f.items.get(item));
+                let item = found.as_ref().and_then(|f| f.item(item));
                 if let Some(path) = item.and_then(|i| i.paths.get(path)) {
                     system::show(path);
                 }
@@ -419,7 +426,7 @@ impl App {
             Ask::CompressItem { item } => {
                 let paths = {
                     let found = self.found.lock().unwrap();
-                    let item = found.as_ref().and_then(|f| f.items.get(item));
+                    let item = found.as_ref().and_then(|f| f.item(item));
                     match item {
                         Some(i) if i.compress => i.paths.clone(),
                         _ => return,
@@ -463,7 +470,7 @@ impl App {
             Ask::MoveItem { item } => {
                 let path = {
                     let found = self.found.lock().unwrap();
-                    match found.as_ref().and_then(|f| f.items.get(item)) {
+                    match found.as_ref().and_then(|f| f.item(item)) {
                         Some(i) if i.compress && i.paths.len() == 1 => i.paths[0].clone(),
                         _ => return,
                     }
@@ -535,7 +542,7 @@ impl App {
             Ask::DeleteItem { item, path } => {
                 let paths = {
                     let found = self.found.lock().unwrap();
-                    match (found.as_ref().and_then(|f| f.items.get(item)), path) {
+                    match (found.as_ref().and_then(|f| f.item(item)), path) {
                         (Some(i), None) => i.paths.clone(),
                         (Some(i), Some(n)) if n < i.paths.len() => vec![i.paths[n].clone()],
                         _ => return,
@@ -569,7 +576,7 @@ impl App {
             }
             Ask::Delete { bin } => self.work(move |app, p| app.delete(bin, &p)),
             Ask::Forget => *self.doomed.lock().unwrap() = None,
-            Ask::Dupes => self.work(|app, p| app.dupes(&p)),
+            Ask::Dupes { drives } => self.work(move |app, p| app.dupes(&drives, &p)),
             Ask::OpenSame { group, path } => {
                 let same = self.same.lock().unwrap();
                 if let Some(path) = same.get(group).and_then(|g| g.paths.get(path)).filter(|p| !p.is_empty()) {
@@ -665,7 +672,7 @@ impl App {
         match what {
             Thing::Item(item, path) => {
                 let found = self.found.lock().unwrap();
-                let Some(item) = found.as_ref().and_then(|f| f.items.get(item)) else { return vec![] };
+                let Some(item) = found.as_ref().and_then(|f| f.item(item)) else { return vec![] };
                 match path {
                     Some(n) => item.paths.get(n).cloned().into_iter().collect(),
                     None => item.paths.clone(),
@@ -899,15 +906,47 @@ impl App {
 
     /// Reads the names on every drive that hasn't been scanned yet.
     fn index_all(&self, p: &Progress) {
-        for drive in scan::drives() {
-            let known = self.indexes.lock().unwrap().iter().any(|(_, i)| i.base == drive.letter);
-            if known || p.stop.load(Relaxed) {
-                continue;
-            }
-            self.tell("indexing", json!({ "base": drive.letter }));
-            self.watched(p, || self.read(&drive.letter, p, |_, _| ()));
+        self.index(scan::drives(), p);
+    }
+
+    /// Those that have nothing to do with each other are read at the same time.
+    /// Ones with moving parts could be two halves of the same disk, so they wait
+    /// for each other.
+    fn index(&self, mut drives: Vec<scan::Drive>, p: &Progress) {
+        let known = |drive: &scan::Drive| self.indexes.lock().unwrap().iter().any(|(_, i)| i.base == drive.letter);
+        drives.retain(|drive| !known(drive));
+        if !drives.is_empty() && !p.stop.load(Relaxed) {
+            let names: Vec<String> = drives.iter().map(|drive| scan::called(&drive.letter)).collect();
+            self.tell("indexing", json!({ "base": names.join(" and ") }));
+            let (quick, slow): (Vec<_>, Vec<_>) = drives.into_iter().partition(|drive| scan::is_quick(&drive.letter));
+            let lanes: Vec<Vec<scan::Drive>> = quick.into_iter().map(|drive| vec![drive]).chain([slow]).filter(|lane| !lane.is_empty()).collect();
+            self.watched(p, || self.read_lanes(&lanes, p));
         }
         self.tell("indexed", json!({ "stopped": p.stop.load(Relaxed) }));
+    }
+
+    fn read_lanes(&self, lanes: &[Vec<scan::Drive>], p: &Progress) {
+        let own: Vec<Progress> = lanes.iter().map(|_| Progress::default()).collect();
+        std::thread::scope(|scope| {
+            let all: Vec<_> = lanes
+                .iter()
+                .zip(&own)
+                .map(|(lane, own)| {
+                    // Folders can be nested deeply, so this gets plenty of stack.
+                    let job = move || lane.iter().take_while(|_| !own.stop.load(Relaxed)).for_each(|drive| _ = self.read(&drive.letter, own, |_, _| ()));
+                    std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, job)
+                })
+                .collect();
+            while all.iter().flatten().any(|one| !one.is_finished()) {
+                let sum = |of: fn(&Progress) -> &AtomicU64| own.iter().map(|one| of(one).load(Relaxed)).sum::<u64>();
+                p.bytes.store(sum(|one| &one.bytes), Relaxed);
+                p.files.store(sum(|one| &one.files), Relaxed);
+                if p.stop.load(Relaxed) {
+                    own.iter().for_each(|one| one.stop.store(true, Relaxed));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 
     /// Runs a search over all drives. Gives what was found, in order, up to
@@ -1013,11 +1052,14 @@ impl App {
         self.tell("message", json!({ "text": text }));
     }
 
-    fn dupes(&self, p: &Progress) {
-        self.index_all(p);
+    /// Looks through these drives, or through all of them.
+    fn dupes(&self, letters: &[String], p: &Progress) {
+        let wanted = |letter: &str| letters.is_empty() || letters.iter().any(|one| one == letter);
+        let drives: Vec<_> = scan::drives().into_iter().filter(|drive| wanted(&drive.letter)).collect();
+        self.index(drives, p);
         let not_ours = scan::not_ours();
         let mut paths = vec![];
-        for (_, index) in self.indexes.lock().unwrap().iter_mut() {
+        for (_, index) in self.indexes.lock().unwrap().iter_mut().filter(|(_, index)| wanted(scan::drive_of(&index.base))) {
             index.catch_up();
             self.version.fetch_add(1, SeqCst);
             for i in 1..index.len() {
@@ -1036,15 +1078,31 @@ impl App {
         p.bytes.store(0, Relaxed);
         p.files.store(0, Relaxed);
         self.tell("comparing", json!({}));
-        let mut same = self.watched(p, || dupes::find(paths, p));
-        if p.stop.load(Relaxed) {
-            return self.tell("dupes", json!({ "stopped": true }));
-        }
-        let extra: u64 = same.iter().map(|s| s.size * (s.paths.len() as u64 - 1)).sum();
-        let total = same.len();
-        same.truncate(300);
-        self.tell("dupes", json!({ "groups": same, "total": total, "extra": extra }));
+        // Those that are the same are shown as they are found, but not each of
+        // them by itself when there are many.
+        let so_far = Mutex::new((Vec::new(), Instant::now()));
+        let news = |news: dupes::News| match news {
+            dupes::News::Bytes(bytes) => self.tell("comparing", json!({ "bytes": bytes })),
+            dupes::News::Found(same) => {
+                let (all, last) = &mut *so_far.lock().unwrap();
+                all.push(same.clone());
+                if all.len() == 1 || last.elapsed() > Duration::from_millis(400) {
+                    *last = Instant::now();
+                    self.tell_same(all, "more", true);
+                }
+            }
+        };
+        let mut same = self.watched(p, || dupes::find(paths, &mut self.same_before.lock().unwrap(), p, news));
+        self.tell_same(&mut same, "stopped", p.stop.load(Relaxed));
+        same.truncate(MOST_SAME);
         *self.same.lock().unwrap() = same;
+    }
+
+    fn tell_same(&self, same: &mut [dupes::Same], how: &str, so: bool) {
+        dupes::in_order(same);
+        let extra: u64 = same.iter().map(dupes::Same::extra).sum();
+        let shown = &same[..same.len().min(MOST_SAME)];
+        self.tell("dupes", json!({ "groups": shown, "total": same.len(), "extra": extra, how: so }));
     }
 
     /// Works out whether these may be deleted and what that would mean, for the
@@ -1061,7 +1119,7 @@ impl App {
         let checked = self.watched(p, || {
             let targets = delete::Fence::of_this_pc(self.data.as_deref()).check(&paths)?;
             let twin = |copy: &String| {
-                dupes::find(vec![paths[0].clone(), copy.clone()], p).iter().any(|same| same.paths.len() == 2)
+                dupes::find(vec![paths[0].clone(), copy.clone()], &mut dupes::Seen::default(), p, |_| ()).iter().any(|same| same.paths.len() == 2)
             };
             // Noted before comparing, so that no later change is missed.
             let noted = |path: &String| Some((path.clone(), stamp(&scan::long(path))?));
@@ -1156,6 +1214,7 @@ impl App {
             }
         }
         told["copies"] = json!(lost);
+        told["gone"] = json!(gone);
 
         if let Some(found) = self.found.lock().unwrap().as_mut() {
             let cuts: Vec<Value> = targets
@@ -1164,7 +1223,7 @@ impl App {
                 .filter_map(|(target, (was, now))| found.cut(&target.asked, was, now))
                 .collect();
             if !cuts.is_empty() {
-                found.explain();
+                found.explain_again();
                 told["found"] = found.told();
                 told["cuts"] = json!(cuts);
             }
@@ -1213,7 +1272,7 @@ impl App {
         }
     }
 
-    /// The full path of a node, and whether it is a file.
+    /// The full path of a node that is still there, and whether it is a file.
     fn path_of(&self, node: &[usize]) -> Option<(String, bool)> {
         let found = self.found.lock().unwrap();
         let found = found.as_ref()?;
@@ -1222,7 +1281,7 @@ impl App {
             at = at.kids.get(*i)?;
             path = format!("{path}{SEP}{}", at.name);
         }
-        Some((path, at.is_file))
+        (!at.gone).then_some((path, at.is_file))
     }
 }
 

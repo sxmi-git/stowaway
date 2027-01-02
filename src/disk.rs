@@ -1,7 +1,7 @@
 //! What Windows says about drives, and about what is in a folder.
 
 use crate::index::Entry;
-use crate::scan::{Drive, KEEP_FILE};
+use crate::scan::{Drive, KEEP_FILE, SECTOR};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -353,15 +353,15 @@ pub fn place_of(id: u64) -> u64 {
     id & 0xFFFF_FFFF_FFFF
 }
 
-/// How many files to read at the same time from the drive a path is on. More
-/// than a few only slow down a disk with moving parts.
-pub fn readers(path: &str) -> usize {
+/// Whether the drive a path is on has no moving parts, so that it can be read in
+/// many places at once. One that doesn't say is taken for one that has.
+pub fn is_quick(path: &str) -> bool {
     const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
     const SEEK_PENALTY: u32 = 7;
     let path = path.trim_start_matches(r"\\?\");
-    let Some(letter) = path.get(..2) else { return 2 };
+    let Some(letter) = path.get(..2) else { return false };
     // Access 0: only asks about the drive, which anyone may do.
-    let Ok(volume) = fs::OpenOptions::new().access_mode(0).open(format!(r"\\.\{letter}")) else { return 2 };
+    let Ok(volume) = fs::OpenOptions::new().access_mode(0).open(format!(r"\\.\{letter}")) else { return false };
     let question = [SEEK_PENALTY, 0, 0];
     let mut answer = [0u32; 3];
     let mut got = 0;
@@ -378,7 +378,7 @@ pub fn readers(path: &str) -> usize {
         )
     };
     // Version, size, and one byte that says whether the disk has to seek.
-    if ok != 0 && got >= 9 && answer[2] & 0xFF == 0 { rayon::current_num_threads().clamp(4, 8) } else { 2 }
+    ok != 0 && got >= 9 && answer[2] & 0xFF == 0
 }
 
 pub fn wide(text: &str) -> Vec<u16> {
@@ -387,6 +387,24 @@ pub fn wide(text: &str) -> Vec<u16> {
 
 pub fn read_at(file: &fs::File, block: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(block, at)
+}
+
+/// How many files to read at the same time from the drive a path is on. More
+/// than a few only slow down a disk with moving parts.
+pub fn readers(path: &str) -> usize {
+    if is_quick(path) { rayon::current_num_threads().clamp(4, 8) } else { 2 }
+}
+
+/// For reading all of a large file once, past the memory that Windows keeps for
+/// recent files: it would take time to copy everything there, and push out what
+/// somebody is working with. That wants whole sectors, see `SECTOR`. A drive
+/// with larger ones is read as usual.
+pub fn open_whole(path: &Path) -> io::Result<fs::File> {
+    #[repr(align(4096))]
+    struct Sector([u8; SECTOR]);
+    let open = |flags| fs::OpenOptions::new().read(true).custom_flags(flags).open(path);
+    let past = open(FILE_FLAG_NO_BUFFERING).and_then(|file| read_at(&file, &mut Sector([0; SECTOR]).0, 0).map(|_| file));
+    past.or_else(|_| open(FILE_FLAG_SEQUENTIAL_SCAN))
 }
 
 /// The same for every name of a file.

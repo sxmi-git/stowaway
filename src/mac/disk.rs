@@ -473,11 +473,25 @@ pub fn place_of(id: u64) -> u64 {
     id
 }
 
+/// Whether the drive a path is on can be read in many places at once. One that
+/// isn't built in could have moving parts.
+pub fn is_quick(path: &str) -> bool {
+    let drive = drive_of(path);
+    drive.is_empty() || is_built_in(drive)
+}
+
 /// How many files to read at the same time from the drive a path is on. More
 /// than a few only slow down a disk with moving parts.
 pub fn readers(path: &str) -> usize {
-    let drive = drive_of(path);
-    if drive.is_empty() || is_built_in(drive) { rayon::current_num_threads().clamp(4, 8) } else { 2 }
+    if is_quick(path) { rayon::current_num_threads().clamp(4, 8) } else { 2 }
+}
+
+/// For reading all of a large file once. Copying it into the memory for recent
+/// files would only take time, and push out what somebody is working with.
+pub fn open_whole(path: &Path) -> io::Result<fs::File> {
+    let file = fs::File::open(path)?;
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
+    Ok(file)
 }
 
 pub fn read_at(file: &fs::File, block: &mut [u8], at: u64) -> io::Result<usize> {

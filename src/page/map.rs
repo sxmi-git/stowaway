@@ -8,6 +8,7 @@ use crate::ui::dot;
 use crate::ui::el::{Canvas, Now};
 use crate::ui::gfx::{Gfx, Picture};
 use crate::ui::motion::{Curve, LONG, between};
+use crate::ui::paint::strike;
 use crate::ui::shape::{Point, Rect};
 use crate::ui::text::{Font, Letters, Side, Wrap};
 use std::collections::HashMap;
@@ -78,6 +79,8 @@ pub struct Spot {
     pub file: bool,
     /// It stands for everything in its folder that is too small for a block.
     pub small: bool,
+    /// It was deleted, and is only still shown.
+    pub gone: bool,
     pub r: Rect,
     /// Which spot is around it, and its number in there.
     up: usize,
@@ -94,6 +97,8 @@ enum Fill {
     /// Other blocks.
     Blocks,
     Plain(Colour),
+    /// What was deleted.
+    Gone,
     /// How much of it is in which colour, the most first.
     Grains(Vec<(Colour, f32)>),
 }
@@ -103,10 +108,18 @@ const TITLE: f32 = 19.0;
 /// How long somebody holds still before the map is drawn in its new size.
 const STILL: f64 = 70.0;
 
+impl Block {
+    /// How large its block is. What is gone keeps its room, so that the others
+    /// stay where they are.
+    fn room(&self) -> u64 {
+        self.size + self.lost
+    }
+}
+
 /// The only folder in a block, if there is next to nothing beside it.
 fn only(b: &Block) -> Option<&Block> {
     match &b.kids[..] {
-        [one] if !one.file && one.size as f64 >= b.size as f64 * 0.97 => Some(one),
+        [one] if !one.file && !one.gone && one.room() as f64 >= b.room() as f64 * 0.97 => Some(one),
         _ => None,
     }
 }
@@ -114,7 +127,10 @@ fn only(b: &Block) -> Option<&Block> {
 /// What a folder has in it that is too small for a block: how much that is, and
 /// how many files.
 fn rest(b: &Block) -> (u64, u64) {
-    let known = b.kids.iter().fold((0, 0), |sum, kid| (sum.0 + kid.size, sum.1 + kid.files));
+    if b.gone {
+        return (0, 0);
+    }
+    let known = b.kids.iter().filter(|kid| !kid.gone).fold((0, 0), |sum, kid| (sum.0 + kid.size, sum.1 + kid.files));
     (b.size.saturating_sub(known.0), b.files.saturating_sub(known.1))
 }
 
@@ -134,12 +150,13 @@ fn grains(b: &Block) -> Vec<(Colour, f32)> {
     all
 }
 
-/// The colour of a folder that there is no room to look into.
-fn main_colour(b: &Block) -> Colour {
+/// What a folder looks like that there is no room to look into.
+fn in_one(b: &Block) -> Fill {
     match b.kids.first() {
-        _ if b.file => colour_of_type(&type_of(&b.name)),
-        Some(kid) if kid.size >= rest(b).0 => main_colour(kid),
-        _ => grains(b).first().map_or(OTHER, |g| g.0),
+        _ if b.gone => Fill::Gone,
+        _ if b.file => Fill::Plain(colour_of_type(&type_of(&b.name))),
+        Some(kid) if kid.room() >= rest(b).0 => in_one(kid),
+        _ => Fill::Plain(grains(b).first().map_or(OTHER, |g| g.0)),
     }
 }
 
@@ -148,15 +165,9 @@ fn main_colour(b: &Block) -> Colour {
 /// that a long way down doesn't use up the room.
 fn lay_out(b: &Block, r: Rect, up: usize, (deep, joined): (usize, bool), out: &mut Vec<Spot>) {
     let here = out.len();
-    let fill = if b.file {
-        Fill::Plain(colour_of_type(&type_of(&b.name)))
-    } else if r.w < 4.0 || r.h < 4.0 {
-        Fill::Plain(main_colour(b))
-    } else {
-        Fill::Blocks
-    };
+    let fill = if b.file || b.gone || r.w < 4.0 || r.h < 4.0 { in_one(b) } else { Fill::Blocks };
     let whole = !matches!(fill, Fill::Blocks);
-    out.push(Spot { name: b.name.clone(), size: b.size, files: b.files, file: b.file, small: false, r, up, at: b.at, fill, title: vec![], joined, deep });
+    out.push(Spot { name: b.name.clone(), size: b.size, files: b.files, file: b.file, small: false, gone: b.gone, r, up, at: b.at, fill, title: vec![], joined, deep });
     if whole {
         return;
     }
@@ -184,7 +195,7 @@ fn lay_out(b: &Block, r: Rect, up: usize, (deep, joined): (usize, bool), out: &m
     // What is too small for a block goes where its size puts it, so that
     // nothing is left empty.
     let (size, files) = rest(b);
-    let mut parts: Vec<(u64, Option<&Block>)> = b.kids.iter().map(|kid| (kid.size, Some(kid))).collect();
+    let mut parts: Vec<(u64, Option<&Block>)> = b.kids.iter().map(|kid| (kid.room(), Some(kid))).collect();
     if size > 0 {
         parts.insert(parts.partition_point(|part| part.0 >= size), (size, None));
     }
@@ -194,7 +205,7 @@ fn lay_out(b: &Block, r: Rect, up: usize, (deep, joined): (usize, bool), out: &m
     // share its room.
     if let Some(n) = parts.iter().position(|part| part.1.is_none())
         && parts.len() > 1
-        && size < b.size / 50
+        && size < b.room() / 50
         && places[n].w.min(places[n].h) < 3.0
     {
         parts.remove(n);
@@ -203,7 +214,7 @@ fn lay_out(b: &Block, r: Rect, up: usize, (deep, joined): (usize, bool), out: &m
     for ((size, kid), r) in parts.into_iter().zip(places) {
         match kid {
             Some(kid) => lay_out(kid, r, here, (deep + 1, false), out),
-            None => out.push(Spot { name: String::new(), size, files, file: false, small: true, r, up: here, at: 0, fill: Fill::Grains(grains(b)), title: vec![], joined: false, deep: deep + 1 }),
+            None => out.push(Spot { name: String::new(), size, files, file: false, small: true, gone: false, r, up: here, at: 0, fill: Fill::Grains(grains(b)), title: vec![], joined: false, deep: deep + 1 }),
         }
     }
 }
@@ -279,19 +290,44 @@ pub fn tile(g: &mut Gfx, letters: Option<&mut Letters>, spot: (&str, u64), r: Re
     }
 }
 
+/// Something that was deleted: only its outline, and its name with a line
+/// through it.
+fn gone_tile(g: &mut Gfx, letters: &mut Letters, spot: (&str, u64), r: Rect, c: &Slate) {
+    if r.w < 11.0 || r.h < 11.0 {
+        let gap = if r.w > 3.0 && r.h > 3.0 { g.thin() } else { 0.0 };
+        return g.fill(&r.within([0.0, gap, gap, 0.0]), 0.0, c.panel.mix(c.gone, 0.62));
+    }
+    let r = r.inset(1.0);
+    let radius = 4.0f32.min(r.w / 6.0).min(r.h / 6.0);
+    g.fill(&r, radius, c.panel.mix(c.gone, 0.2));
+    g.outline(&r, radius, 1.5, c.gone);
+    if spot.0.is_empty() || r.w < 44.0 || r.h < 20.0 {
+        return;
+    }
+    if let Some((w, base)) = fit(g, letters, spot.0, BOLD, (r.x + 7.0, r.y + 4.0), r.w - 14.0, c.gone) {
+        strike(g, (r.x + 7.0, r.y + 4.0 + base), w, BOLD.size, c.gone);
+    }
+    if r.h >= 38.0 && r.w >= 54.0 {
+        fit(g, letters, &size(spot.1), THIN, (r.x + 7.0, r.y + 19.0), r.w - 14.0, c.gone.a(0.85));
+    }
+}
+
 const BOLD: Font = Font { weight: 600, ..Font::new(11.5, 16.0) };
 const THIN: Font = Font::new(11.0, 16.0);
 
-fn fit(g: &mut Gfx, letters: &mut Letters, text: &str, font: Font, at: Point, most: f32, c: Colour) {
-    let whole = letters.shape(text, font, None, Wrap::Cut, Side::Left, &vec![]);
-    if whole.w <= most {
-        return g.letters(&whole, at, c);
+/// Writes as much of it as there is room for. Gives how wide that is and where
+/// its letters stand.
+fn fit(g: &mut Gfx, letters: &mut Letters, text: &str, font: Font, at: Point, most: f32, c: Colour) -> Option<(f32, f32)> {
+    let mut shaped = letters.shape(text, font, None, Wrap::Cut, Side::Left, &vec![]);
+    if shaped.w > most {
+        // Two letters say nothing.
+        if most <= 20.0 {
+            return None;
+        }
+        shaped = letters.shape(text, font, Some(most), Wrap::Cut, Side::Left, &vec![]);
     }
-    // Two letters say nothing.
-    if most > 20.0 {
-        let cut = letters.shape(text, font, Some(most), Wrap::Cut, Side::Left, &vec![]);
-        g.letters(&cut, at, c);
-    }
+    g.letters(&shaped, at, c);
+    Some((shaped.w.min(most), shaped.base))
 }
 
 const BETWEEN: &str = here!(" \\ ", " / ");
@@ -337,10 +373,11 @@ impl Sheet {
     fn paint(&self, g: &mut Gfx, letters: &mut Letters, c: &Slate, tagged: &HashMap<String, Colour>) {
         for (n, s) in self.spots.iter().enumerate() {
             let r = s.r;
-            let roomy = !tagged.is_empty() && !s.small && r.w > 16.0 && r.h > 16.0;
+            let roomy = !tagged.is_empty() && !s.small && !s.gone && r.w > 16.0 && r.h > 16.0;
             let tag = if roomy { tagged.get(&self.path(n).to_lowercase()) } else { None };
             match &s.fill {
                 Fill::Grains(colours) => gravel(g, r, s.files, colours, self.face(s.up, c)),
+                Fill::Gone => gone_tile(g, letters, (&s.name, s.size), r, c),
                 Fill::Plain(colour) => {
                     // So that small ones beside each other can be told apart.
                     let colour = if r.w < 11.0 || r.h < 11.0 { colour.shade(0.9 + 0.1 * chance(n)) } else { *colour };
@@ -514,6 +551,7 @@ pub struct About {
     pub files: u64,
     pub file: bool,
     pub small: bool,
+    pub gone: bool,
     /// The name and size of the folder it is in, and of what the map shows.
     pub around: (String, u64),
 }
@@ -605,6 +643,7 @@ impl Map {
             files: s.files,
             file: s.file,
             small: s.small,
+            gone: s.gone,
             around: (name(&up.name), up.size),
         })
     }
@@ -792,6 +831,23 @@ mod tests {
         let Fill::Grains(colours) = &s.spots.iter().find(|s| s.size == 300 && s.small).unwrap().fill else { panic!() };
         assert_eq!(colours[0].0, colour_of_type("dll"));
         assert!((colours.iter().map(|c| c.1).sum::<f32>() - 1.0).abs() < 0.001 && colours.len() == 3);
+    }
+
+    #[test]
+    fn what_is_gone_keeps_its_place() {
+        let all = |gone: bool| {
+            let film = Block { gone, ..file(0, "film.mkv", 400) };
+            let (size, lost) = if gone { (200, 400) } else { (600, 0) };
+            let films = Block { lost, ..folder(0, "Films", size, 2, vec![film, file(1, "short.mkv", 200)]) };
+            sheet(Block { lost, ..folder(0, "", size + 300, 3, vec![films, file(1, "disc.iso", 300)]) }, (600.0, 400.0))
+        };
+        let (was, now) = (all(false), all(true));
+        let places = |s: &Sheet| s.spots.iter().map(|s| (s.name.clone(), s.r)).collect::<Vec<_>>();
+        assert_eq!(places(&was), places(&now));
+        let gone: Vec<_> = now.spots.iter().filter(|s| s.gone).map(|s| (s.name.as_str(), s.size, matches!(s.fill, Fill::Gone))).collect();
+        assert_eq!(gone, [("film.mkv", 400, true)]);
+        // The folder says what is left in it.
+        assert_eq!(now.spots.iter().find(|s| s.name == "Films").unwrap().size, 200);
     }
 
     #[test]

@@ -130,6 +130,9 @@ Files (what is in those can go). For caches and temporary files it empties the
 folder and leaves the folder itself. Files in use stay, and it says how many. Of a
 duplicate, one copy always stays: the contents are compared again first.
 
+What you deleted stays where it was, in red and with a line through its name, until the
+next scan. Its size is the one it had. The totals around it are already without it.
+
 Windows deletes for good, without a word, whatever is too large for the Recycle
 Bin. Stowaway checks how much the bin holds and tells you instead.
 
@@ -141,8 +144,8 @@ Only when you press a button, Stowaway also
 - shrinks a folder in place with Windows' own file compression, and undoes it
 - empties the Recycle Bin
 - limits the page file, and shrinks or turns off hibernation
-- finds duplicates by comparing contents rather than names, and deletes the copies you
-  choose
+- finds duplicates by comparing contents rather than names, on all drives or those you
+  pick, and deletes the copies you choose
 
 ## Installing and updating
 
@@ -234,7 +237,8 @@ To remove everything, put Stowaway in the Trash, and that folder too.
   put in your part of the registry.
 - Unless you scan as administrator, other accounts and a few Windows folders can't
   be measured. It says how much that is.
-- Looking for duplicates reads the files that could be the same. Online-only
+- Looking for duplicates reads the files that could be the same, and not again until they
+  change or Stowaway is closed. Online-only
   files are left alone. When more than 500 seem to be the same file, it compares
   the first 500 of them.
 - Page file and hibernation changes go through Windows' own `reg.exe` and

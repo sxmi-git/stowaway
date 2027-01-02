@@ -27,6 +27,9 @@ pub const fn figure(size: f32, line: f32) -> Font {
     Font { size, weight: 600, display: true, line, tight: 0.0 }
 }
 
+/// What stands beside something that is gone and still shown.
+pub const DELETED: &str = "Deleted";
+
 /// The same sums as Windows: 1 GB is 1024 MB.
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];

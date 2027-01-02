@@ -222,6 +222,8 @@ impl Page {
             }
             At::Search => self.open_search(),
             At::Changes => self.grow_changes(),
+            // One may have been put in since.
+            At::Copies => self.ask(Ask::Drives),
             _ => {}
         }
         self.arrive(way);
@@ -359,7 +361,7 @@ impl Page {
                 self.find.tried = stopped != Some(true);
                 self.seek(false);
             }
-            Told::Comparing {} => self.copies.comparing = true,
+            Told::Comparing { bytes } => (self.copies.comparing, self.copies.goal) = (true, bytes),
             Told::Dupes(dupes) => self.got_dupes(dupes),
             Told::Tags { tags } => self.got_tags(tags),
             Told::Update { .. } | Told::Updating { .. } | Told::Updated { .. } => self.got_news(told),

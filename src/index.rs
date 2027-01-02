@@ -267,8 +267,8 @@ impl Index {
             size: self.size(i),
             files: if folder { files[i] as u64 } else { 1 },
             is_file: !folder,
-            gone: false,
             kids,
+            ..Default::default()
         }
     }
 

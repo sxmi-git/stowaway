@@ -28,6 +28,8 @@ fn swing(t: f32) -> f32 {
 pub enum Tint {
     Own(Colour),
     Tone(Kind, f32),
+    /// It was deleted, and is only still shown.
+    Gone,
 }
 
 pub struct Piece {
@@ -302,7 +304,7 @@ impl Pieces {
             s.made = s.made.max(o.thick);
             parts.push(Part { whose: Whose::New(i), from: (o.top, o.thick), to: (s.top, s.thick), show: Show::Always });
         }
-        // What was deleted slides out from between the others.
+        // What isn't there any more slides out from between the others.
         for (n, o) in was.slabs.iter().enumerate().filter(|(n, o)| !stay[*n] && self.sees(o.top, o.thick)) {
             let gone = Part { whose: Whose::Old(n), from: (o.top, o.thick), to: (o.top, o.thick), show: Show::Leaves };
             let on = parts.iter().position(|p| matches!(p.whose, Whose::New(_)) && p.from.0 < o.top).unwrap_or(parts.len());
@@ -416,6 +418,7 @@ impl Canvas for Pieces {
             let colour = match s.is.tint {
                 Tint::Own(c) => c,
                 Tint::Tone(kind, tone) => colour_of(kind, c).shade(tone),
+                Tint::Gone => c.gone.mix(c.ground, 0.22),
             };
             let (a, thick, seed, colour) = (s.width, s.made, s.seed, colour.shade(s.tone));
             let cut = |glow| move || Cut { a, thick, colour, seed, glow };

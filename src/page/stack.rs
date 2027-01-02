@@ -6,6 +6,7 @@ use crate::explain::Verdict;
 use crate::ui::colour::{Colour, Slate};
 use crate::ui::el::{Canvas, Now};
 use crate::ui::gfx::Gfx;
+use crate::ui::paint::strike;
 use crate::ui::shape::{Point, Rect};
 use crate::ui::text::{Font, Letters, Side, Wrap};
 
@@ -27,8 +28,10 @@ pub struct Layer {
     pub kind: Kind,
     pub name: String,
     pub size: u64,
-    /// Which item it is, if it can be opened.
+    /// Which item it is, if it is one.
     pub id: Option<usize>,
+    /// It was deleted, and is only still shown.
+    pub gone: bool,
 }
 
 struct Slab {
@@ -37,6 +40,8 @@ struct Slab {
     lean: Lean,
     /// How far it has faded, while others are looked at.
     dull: f32,
+    /// How far it has turned red, once it is gone.
+    red: f32,
     thick: f32,
     top: f32,
     at: Point,
@@ -47,9 +52,10 @@ struct Slab {
     plain: Option<Carved>,
     lit: Option<Carved>,
     faint: Option<Carved>,
+    dead: Option<Carved>,
 }
 
-/// A slab that was deleted, on its way out.
+/// A slab that isn't there any more, on its way out.
 struct Gone {
     plain: Option<Carved>,
     at: Point,
@@ -83,8 +89,10 @@ pub struct Stack {
     labels: bool,
 }
 
-/// How long a deleted slab takes to slide away, in seconds.
+/// How long a slab takes to slide away, in seconds.
 const AWAY: f32 = 0.24;
+/// How long a deleted one takes to turn red.
+const REDDEN: f32 = 0.3;
 
 impl Stack {
     pub fn new(layers: Vec<Layer>, free: Option<u64>, settle: bool, was: Option<Stack>) -> Stack {
@@ -92,7 +100,7 @@ impl Stack {
             .into_iter()
             .enumerate()
             .map(|(i, is)| Slab {
-                is, seed: i as u32 * 7 + 3, lean: Lean::default(), dull: 0.0, thick: 0.0, top: 0.0, at: (0.0, 0.0), up: 0.0, lift: 0.0, plain: None, lit: None, faint: None,
+                red: is.gone as u8 as f32, is, seed: i as u32 * 7 + 3, lean: Lean::default(), dull: 0.0, thick: 0.0, top: 0.0, at: (0.0, 0.0), up: 0.0, lift: 0.0, plain: None, lit: None, faint: None, dead: None,
             })
             .collect();
         Stack {
@@ -141,7 +149,7 @@ impl Stack {
         let squeeze = ((room - small - self.gap) / large.max(1.0)).clamp(0.1, 1.0);
         for (s, thick) in self.slabs.iter_mut().zip(thick) {
             s.thick = if thick < LEAST { LEAST } else { (thick * squeeze).max(LEAST) };
-            (s.plain, s.lit, s.faint) = (None, None, None);
+            (s.plain, s.lit, s.faint, s.dead) = (None, None, None, None);
         }
         self.roof = b + 10.0;
     }
@@ -157,7 +165,7 @@ impl Stack {
                 if self.slabs[i].seed != old.seed {
                     (self.slabs[i].seed, self.slabs[i].plain) = (old.seed, None);
                 }
-                (self.slabs[i].lean, self.slabs[i].dull) = (old.lean, old.dull);
+                (self.slabs[i].lean, self.slabs[i].dull, self.slabs[i].red) = (old.lean, old.dull, old.red);
                 let far = self.slabs[i].top + self.slabs[i].thick - old.top - old.thick;
                 self.slabs[i].lift = if far.abs() < 0.5 { 0.0 } else { far };
                 under = Some(i);
@@ -184,15 +192,19 @@ impl Stack {
         let left = self.x + self.a + 20.0;
         let wide = self.size.0 - left - 2.0;
         let mut taken: Vec<f32> = vec![];
-        let mut put = |g: &mut Gfx, y: f32, name: &str, note: &str, strong: bool| {
+        let mut put = |g: &mut Gfx, y: f32, name: &str, note: &str, strong: bool, red: f32| {
             taken.push(y);
             let line = if strong { 1.5 } else { 0.7 };
             g.line((ox + self.x + self.a + 3.0, oy + y), (ox + left - 5.0, oy + y), line, c.soft.a(alpha));
             let font = Font { weight: if strong { 600 } else { 400 }, ..Font::new(12.0, 16.0) };
             let name = letters.shape(name, font, Some(wide), Wrap::Cut, Side::Left, &vec![]);
-            g.letters(&name, (ox + left, oy + y - 3.0 - name.base), c.ink.a(alpha));
+            let ink = c.ink.mix(c.gone, red).a(alpha);
+            g.letters(&name, (ox + left, oy + y - 3.0 - name.base), ink);
+            if red > 0.0 {
+                strike(g, (ox + left, oy + y - 3.0), name.w.min(wide) * red, font.size, ink);
+            }
             let note = letters.shape(note, Font::new(11.0, 16.0), None, Wrap::Cut, Side::Left, &vec![]);
-            g.letters(&note, (ox + left, oy + y + 11.0 - note.base), c.soft.a(alpha));
+            g.letters(&note, (ox + left, oy + y + 11.0 - note.base), c.soft.mix(c.gone, red).a(alpha));
             taken.clone()
         };
         let fits = |taken: &[f32], y: f32| taken.iter().all(|t| (t - y).abs() >= HIGH);
@@ -201,19 +213,19 @@ impl Stack {
         let first = self.hover.or_else(|| self.slabs.iter().position(|s| s.is.id.is_some() && s.is.id == self.picked));
         let mut now = vec![];
         if let Some(s) = first.map(|i| &self.slabs[i]) {
-            now = put(g, middle(s), &s.is.name, &size(s.is.size), true);
+            now = put(g, middle(s), &s.is.name, &size(s.is.size), true, s.red);
         }
         if let Some(free) = self.free
             && fits(&now, self.roof + self.gap / 2.0)
         {
-            now = put(g, self.roof + self.gap / 2.0, "Free", &size(free), false);
+            now = put(g, self.roof + self.gap / 2.0, "Free", &size(free), false, 0.0);
         }
         let mut order: Vec<usize> = (0..self.slabs.len()).collect();
         order.sort_by_key(|i| std::cmp::Reverse(self.slabs[*i].is.size));
         for i in order {
             let s = &self.slabs[i];
             if Some(i) != first && s.thick > 9.0 && fits(&now, middle(s)) {
-                now = put(g, middle(s), &s.is.name, &size(s.is.size), false);
+                now = put(g, middle(s), &s.is.name, &size(s.is.size), false, s.red);
             }
         }
     }
@@ -229,7 +241,7 @@ impl Canvas for Stack {
         }
         if self.look != Some(c.ground) {
             self.look = Some(c.ground);
-            self.slabs.iter_mut().for_each(|s| (s.plain, s.lit, s.faint) = (None, None, None));
+            self.slabs.iter_mut().for_each(|s| (s.plain, s.lit, s.faint, s.dead) = (None, None, None, None));
         }
         if now.calm {
             (self.laying, self.names) = (false, 1.0);
@@ -252,6 +264,9 @@ impl Canvas for Stack {
             let dull = if kind { 0.0 } else { 1.0 };
             s.dull += if now.calm { dull - s.dull } else { (dull - s.dull) * (1.0 - (-passed * 14.0).exp()) };
             if (dull - s.dull).abs() > 0.01 { moving = true } else { s.dull = dull }
+            let red = s.is.gone as u8 as f32;
+            s.red = if now.calm { red } else { (s.red + passed / REDDEN).min(red) };
+            moving |= s.red < red;
         }
         shadow(g, (x, r.y + y), a);
         if !self.was.is_empty() {
@@ -308,8 +323,13 @@ impl Canvas for Stack {
             {
                 lit.show(g, to, alpha * s.lean.out.min(1.0));
             }
+            if s.red > 0.0
+                && let Some(dead) = carved(&mut s.dead, g, cut(c.gone.mix(c.ground, 0.22).shade(tone), 0.0))
+            {
+                dead.show(g, to, alpha * s.red);
+            }
             if s.dull > 0.0
-                && let Some(faint) = carved(&mut s.faint, g, cut(colour.mix(c.ground, 0.78), 0.0))
+                && let Some(faint) = carved(&mut s.faint, g, cut(if s.is.gone { c.gone } else { colour }.mix(c.ground, 0.78), 0.0))
             {
                 faint.show(g, to, s.dull);
             }
@@ -340,7 +360,7 @@ fn join(mut layers: Vec<Layer>, most: usize) -> Vec<Layer> {
     let small = layers.split_off(most.min(layers.len()));
     let mut joined: Vec<(Layer, usize)> = vec![];
     for layer in small {
-        match joined.iter_mut().find(|(all, _)| all.kind == layer.kind) {
+        match joined.iter_mut().find(|(all, _)| (all.kind, all.gone) == (layer.kind, layer.gone)) {
             Some((all, n)) => (all.size, *n) = (all.size + layer.size, *n + 1),
             None => joined.push((Layer { id: None, ..layer }, 1)),
         }
@@ -357,7 +377,7 @@ mod tests {
 
     #[test]
     fn the_smallest_of_each_kind_are_joined() {
-        let layer = |kind, n: usize, size| Layer { kind: Some(kind), name: format!("{n}"), size, id: Some(n) };
+        let layer = |kind, n: usize, size| Layer { kind: Some(kind), name: format!("{n}"), size, id: Some(n), gone: false };
         let mut layers: Vec<Layer> = (0..20).map(|n| layer(Verdict::Safe, n, 100 - n as u64)).collect();
         layers.extend((20..40).map(|n| layer(Verdict::Keep, n, 200 - n as u64)));
         let all: u64 = layers.iter().map(|l| l.size).sum();
@@ -372,7 +392,7 @@ mod tests {
 
     #[test]
     fn everybody_goes_to_a_new_place_after_a_deletion() {
-        let layer = |name: &str, size| Layer { kind: Some(Verdict::Yours), name: name.into(), size, id: Some(0) };
+        let layer = |name: &str, size| Layer { kind: Some(Verdict::Yours), name: name.into(), size, id: Some(0), gone: false };
         let stand = |stack: &mut Stack| {
             stack.arrange((400.0, 700.0));
             let mut y = stack.roof + stack.gap;

@@ -9,6 +9,15 @@
   update or uninstall, install it again from its maker's website first.
 - A right-click now has Delete as well, on the stack, in an opened stack, in every list,
   in the folder tree and on the map. It asks first, as always.
+- **What you delete stays where it was, in red,** with a line through its name and the size
+  it had, until the next scan. So you can see what you have done so far. That goes for the
+  stacks, the lists, the folder tree, the map, search and duplicates. The totals around it
+  are already without it.
+- **Choose which drives to look for duplicates on:** one, several or all of them.
+- Duplicates are found faster. The largest are shown while it is still looking, and Stop
+  keeps what was found, to carry on later. What was compared before and hasn't changed isn't
+  read again. Several drives are read at the same time, so a slow one doesn't hold up a fast
+  one.
 - Large drives are scanned faster, hard disks most of all. As administrator, Stowaway now
   reads the drive's list of files from start to end in large pieces. Without those rights it
   goes through many more folders at once, in the order they are in on the drive.

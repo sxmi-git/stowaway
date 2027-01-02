@@ -9,7 +9,7 @@ use crate::app::{Ask, Thing};
 use crate::query::Order;
 use crate::ui::edit::Edit;
 use crate::ui::el::{El, Field, Place, Track, What, blank, col, drawn, icon, id, row, text};
-use crate::ui::motion::{Curve, Play, Pose, QUICK};
+use crate::ui::motion::{Curve, LONG, Play, Pose, QUICK};
 use crate::ui::shape::Point;
 use crate::ui::text::{Font, Marks, Wrap};
 use crate::ui::{BAR, Fresh, Key, Mods};
@@ -28,6 +28,8 @@ pub struct Find {
     /// When a search was sent that has no answer yet.
     waiting: Option<f64>,
     result: Option<Hits>,
+    /// What was deleted of what was found. It stays for as long as the words do.
+    gone: Vec<Hit>,
     /// What the shown result is for.
     shown: Option<(String, Order, bool)>,
     hint: Option<String>,
@@ -53,6 +55,7 @@ impl Default for Find {
             id: 0,
             waiting: None,
             result: None,
+            gone: vec![],
             shown: None,
             hint: None,
             picked: 0,
@@ -155,6 +158,25 @@ fn marks(name: &str, words: &[String]) -> Marks {
     out
 }
 
+/// Puts those that were deleted back among what there is now, where they belong.
+fn with_gone(hits: &mut Vec<Hit>, gone: &[Hit], order: Order, back: bool) {
+    let way = |a: &Hit, b: &Hit| {
+        let way = match order {
+            Order::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            Order::Size => a.size.cmp(&b.size),
+            Order::Date => a.time.cmp(&b.time),
+        };
+        if back { way.reverse() } else { way }
+    };
+    for old in gone {
+        // Its number may belong to something else by now.
+        if hits.iter().all(|hit| hit.at != old.at) {
+            let at = hits.iter().position(|hit| way(hit, old).is_gt()).unwrap_or(hits.len());
+            hits.insert(at, old.clone());
+        }
+    }
+}
+
 impl Page {
     // ---- Asking ---------------------------------------------------------------
 
@@ -220,7 +242,35 @@ impl Page {
 
     // ---- Answers --------------------------------------------------------------
 
-    pub(super) fn got_hits(&mut self, new: Hits) {
+    /// Some of what was found may have been deleted, here or on another page.
+    pub(super) fn hits_gone(&mut self, paths: &[String]) {
+        let Some(result) = &mut self.find.result else { return };
+        for hit in result.hits.iter_mut().filter(|hit| !hit.gone) {
+            let path = hit.path().to_lowercase();
+            if paths.iter().any(|gone| crate::scan::within(&path, gone)) {
+                hit.gone = true;
+                self.find.chosen.remove(&hit.at);
+                self.find.gone.push(hit.clone());
+            }
+        }
+        self.pick_near();
+    }
+
+    /// Selects whatever is next to what was deleted, if nothing else is.
+    fn pick_near(&mut self) {
+        let hits = self.hits();
+        let at = self.find.picked.min(hits.len().saturating_sub(1));
+        if !self.find.chosen.is_empty() || hits.is_empty() {
+            return;
+        }
+        if let Some(i) = (at..hits.len()).chain((0..at).rev()).find(|i| !hits[*i].gone) {
+            let spot = hits[i].at;
+            (self.find.picked, self.find.from) = (i, i);
+            self.find.chosen.insert(spot);
+        }
+    }
+
+    pub(super) fn got_hits(&mut self, mut new: Hits) {
         let find = &mut self.find;
         if new.id != find.id {
             return;
@@ -235,24 +285,27 @@ impl Page {
         }
         let asked = (find.text.borrow().text(), find.order, find.back);
         let same = find.shown.as_ref() == Some(&asked);
+        if find.shown.as_ref().is_some_and(|shown| shown.0 != asked.0) {
+            find.gone.clear();
+        }
+        with_gone(&mut new.hits, &find.gone, asked.1, asked.2);
         let was = find.result.replace(new);
         let hits = find.result.as_ref().map_or(&[][..], |r| &r.hits);
         find.shown = Some(asked);
         if !same {
             (find.picked, find.from, find.copied) = (0, 0, None);
-            find.chosen = hits.iter().take(1).map(|hit| hit.at).collect();
+            find.chosen.clear();
+            self.pick_near();
             return self.ui.scroll_to(id("hits"), 0.0);
         }
         // Something on the drive changed just now, so show what.
         let old: HashSet<Spot> = was.iter().flat_map(|r| &r.hits).map(|hit| hit.at).collect();
         let fresh: Vec<Spot> = hits.iter().map(|hit| hit.at).filter(|at| !old.contains(at)).collect();
         // Of what was selected, whatever is still there stays selected.
-        let there: HashSet<Spot> = hits.iter().map(|hit| hit.at).collect();
+        let there: HashSet<Spot> = hits.iter().filter(|hit| !hit.gone).map(|hit| hit.at).collect();
         find.chosen.retain(|at| there.contains(at));
         find.picked = find.picked.min(hits.len().saturating_sub(1));
-        if let Some(hit) = hits.get(find.picked).filter(|_| find.chosen.is_empty()) {
-            find.chosen.insert(hit.at);
-        }
+        self.pick_near();
         self.ui.glide(id("hit rows"), Fresh::Leave);
         for at in fresh.into_iter().take(60) {
             self.ui.play(id(("hit", at)), Play::new(Pose { flash: 1.0, ..Pose::STILL }, Pose::STILL).time(1200.0).curve(Curve::Out));
@@ -272,8 +325,9 @@ impl Page {
         }
         let bytes = if r.bytes > 0 { format!(", {},", size(r.bytes)) } else { String::new() };
         let mut line = format!("{}{bytes} on {}.", count(r.total as u64, "thing"), r.bases.iter().map(|base| called(base)).collect::<Vec<_>>().join(" and "));
-        if r.total > r.hits.len() {
-            line += &format!(" Showing the first {}.", r.hits.len());
+        let shown = r.hits.iter().filter(|hit| !hit.gone).count();
+        if r.total > shown {
+            line += &format!(" Showing the first {shown}.");
         }
         if !find.reading.is_empty() {
             line += &format!(" Still reading {}.", find.reading);
@@ -286,20 +340,20 @@ impl Page {
 
     // ---- Selecting ------------------------------------------------------------
 
-    fn hits(&self) -> &[Hit] {
+    pub(super) fn hits(&self) -> &[Hit] {
         self.find.result.as_ref().map_or(&[], |r| &r.hits)
     }
 
-    fn chosen_hits(&self) -> Vec<Hit> {
+    pub(super) fn chosen_hits(&self) -> Vec<Hit> {
         self.hits().iter().filter(|hit| self.find.chosen.contains(&hit.at)).cloned().collect()
     }
 
     /// Selects a result: only that one, that one as well, or everything from the
     /// last one to here.
     fn pick_hit(&mut self, i: usize, mods: Mods) {
-        let Some(at) = self.hits().get(i).map(|hit| hit.at) else { return };
+        let Some(at) = self.hits().get(i).filter(|hit| !hit.gone).map(|hit| hit.at) else { return };
         let (a, b) = if mods.shift { (self.find.from.min(i), self.find.from.max(i)) } else { (i, i) };
-        let some: Vec<Spot> = self.hits()[a.min(i)..=b.min(self.hits().len() - 1)].iter().map(|hit| hit.at).collect();
+        let some: Vec<Spot> = self.hits()[a.min(i)..=b.min(self.hits().len() - 1)].iter().filter(|hit| !hit.gone).map(|hit| hit.at).collect();
         let find = &mut self.find;
         if !mods.shift {
             find.from = i;
@@ -318,7 +372,7 @@ impl Page {
     }
 
     fn open_hit(&mut self, i: usize, show: bool) {
-        if let Some(at) = self.hits().get(i).map(|hit| hit.at) {
+        if let Some(at) = self.hits().get(i).filter(|hit| !hit.gone).map(|hit| hit.at) {
             self.ask(Ask::OpenHit { at, show });
         }
     }
@@ -340,20 +394,26 @@ impl Page {
         let last = self.hits().len().saturating_sub(1);
         let at = self.find.picked;
         let only = Mods { ctrl: false, ..mods };
+        // Those that were deleted are passed over.
+        let up = |from: usize| (0..=from.min(last)).rev().find(|i| self.hits().get(*i).is_some_and(|hit| !hit.gone));
+        let down = |from: usize| (from..=last).find(|i| self.hits().get(*i).is_some_and(|hit| !hit.gone));
+        let (above, below) = (at.checked_sub(1).and_then(up), down(at + 1).unwrap_or(at));
+        let (far_up, far_down) = (down(at.saturating_sub(12)).unwrap_or(at), up(at + 12).unwrap_or(at));
+        let (first, end) = (down(0).unwrap_or(at), up(last).unwrap_or(at));
         match key {
-            Key::Up if at == 0 && !mods.shift => self.focus_search(),
-            Key::Up => self.pick_hit(at.saturating_sub(1), only),
-            Key::Down => self.pick_hit((at + 1).min(last), only),
-            Key::PageUp => self.pick_hit(at.saturating_sub(12), only),
-            Key::PageDown => self.pick_hit((at + 12).min(last), only),
-            Key::Home => self.pick_hit(0, only),
-            Key::End => self.pick_hit(last, only),
+            Key::Up if above.is_none() && !mods.shift => self.focus_search(),
+            Key::Up => self.pick_hit(above.unwrap_or(at), only),
+            Key::Down => self.pick_hit(below, only),
+            Key::PageUp => self.pick_hit(far_up, only),
+            Key::PageDown => self.pick_hit(far_down, only),
+            Key::Home => self.pick_hit(first, only),
+            Key::End => self.pick_hit(end, only),
             Key::Delete => self.delete_hits(),
             Key::Enter => self.open_hit(at, mods.ctrl),
             Key::Space if mods.ctrl => self.pick_hit(at, mods),
             Key::Letter('A') if mods.ctrl => {
                 self.find.from = 0;
-                self.pick_hit(last, Mods { shift: true, ..only });
+                self.pick_hit(end, Mods { shift: true, ..only });
             }
             Key::Letter('C') if mods.ctrl => self.copy_hits(),
             _ => return false,
@@ -367,7 +427,7 @@ impl Page {
                 self.ui.focus_seen(id("hit rows"));
                 self.pick_hit(self.find.picked, Mods::default());
             }
-            Key::Enter => self.open_hit(0, mods.ctrl),
+            Key::Enter => self.open_hit(self.hits().iter().position(|hit| !hit.gone).unwrap_or(0), mods.ctrl),
             Key::Escape if !self.find.text.borrow().is_empty() => {
                 self.find.text.borrow_mut().set("");
                 self.seek(false);
@@ -482,25 +542,32 @@ impl Page {
             let of = id(("hit", hit.at));
             let on = self.find.chosen.contains(&hit.at);
             let back = if on { c.panel.mix(c.press, 0.26) } else if self.ui.on(of) { c.raised } else { c.raised.a(0.0) };
+            let red = self.ui.ease(id((of, "gone")), hit.gone as u8 as f32, LONG, Curve::Ease);
+            let (ink, soft, back) = (c.ink.mix(c.gone, red), c.soft.mix(c.gone, red), back.mix(c.gone.a(0.1), red));
             let name = row((
-                icon(if hit.folder { icons::FOLDER } else { icons::DOC }, 16.0, c.soft),
-                one(hit.name.as_str(), LINE, c.ink).marks(marks(&hit.name, &words), c.press),
-                self.tags_for(&[hit.path()]),
+                icon(if hit.folder { icons::FOLDER } else { icons::DOC }, 16.0, soft),
+                one(hit.name.as_str(), LINE, ink).struck(red).marks(if hit.gone { vec![] } else { marks(&hit.name, &words) }, c.press),
+                if hit.gone { None } else { self.tags_for(&[hit.path()]) },
             ))
             .gap(8.0)
             .across(Place::Middle);
-            let cells = (name, one(hit.place.as_str(), LINE, c.soft), one(size(hit.size), LINE, c.ink).right(), one(day(hit.time), LINE, c.soft).right());
+            let when = if hit.gone { DELETED.into() } else { day(hit.time) };
+            let cells = (name, one(hit.place.as_str(), LINE, soft), one(size(hit.size), LINE, ink).right(), one(when, LINE, soft).right());
+            let el = col(cells)
+                .id(of)
+                .grid(COLUMNS)
+                .gap(14.0)
+                .pads(0.0, 14.0, 0.0, 14.0)
+                .across(Place::Middle)
+                .back(back)
+                .pin(Some(i as f32 * ROW), Some(0.0), None, Some(0.0))
+                .h(ROW);
+            if hit.gone {
+                rows.push(el);
+                continue;
+            }
             rows.push(
-                col(cells)
-                    .id(of)
-                    .grid(COLUMNS)
-                    .gap(14.0)
-                    .pads(0.0, 14.0, 0.0, 14.0)
-                    .across(Place::Middle)
-                    .back(back)
-                    .pin(Some(i as f32 * ROW), Some(0.0), None, Some(0.0))
-                    .h(ROW)
-                    .press(move |page| page.pick_hit(i, page.mods))
+                el.press(move |page| page.pick_hit(i, page.mods))
                     .twice(move |page| page.open_hit(i, false))
                     .stops(false)
                     // One that isn't selected becomes the only one, as in File
@@ -587,6 +654,20 @@ mod tests {
         assert_eq!(plain("\"Beach 2024\" cat|dog"), ["beach 2024", "cat", "dog"]);
         assert!(plain("!no *.psd size:>1gb path:\"my docs\" ?x").is_empty() && plain(here!("a\\b", "a/b")).is_empty());
         assert_eq!(plain("\"a:b\" \""), ["a:b"]);
+    }
+
+    #[test]
+    fn what_was_deleted_keeps_its_place() {
+        let hit = |n: u32, size: u64| Hit { at: (1, n), name: format!("{n}"), place: String::new(), size, time: 0, folder: false, gone: false };
+        let old = |n: u32, size: u64| Hit { gone: true, ..hit(n, size) };
+        let mut hits = vec![hit(1, 90), hit(2, 50), hit(3, 10)];
+        // The last of them has a number that something new was given.
+        with_gone(&mut hits, &[old(4, 60), old(5, 5), old(3, 40)], Order::Size, true);
+        let all: Vec<_> = hits.iter().map(|hit| (hit.at.1, hit.gone)).collect();
+        assert_eq!(all, [(1, false), (4, true), (2, false), (3, false), (5, true)]);
+        let mut hits = vec![hit(3, 10), hit(1, 90)];
+        with_gone(&mut hits, &[old(4, 60)], Order::Size, false);
+        assert_eq!(hits.iter().map(|hit| hit.at.1).collect::<Vec<_>>(), [3, 4, 1]);
     }
 
     #[test]

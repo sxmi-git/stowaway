@@ -158,6 +158,8 @@ pub struct Words {
     pub marks: Marks,
     pub mark: Colour,
     pub underlined: bool,
+    /// How much of it has a line through it, from 0 to 1.
+    pub struck: f32,
     pub selectable: bool,
 }
 
@@ -493,6 +495,11 @@ impl El {
         self.words(|w| w.underlined = on)
     }
 
+    /// For one line: a line through so much of it, from 0 to 1.
+    pub fn struck(self, part: f32) -> El {
+        self.words(|w| w.struck = part)
+    }
+
     pub fn marks(self, marks: Marks, c: Colour) -> El {
         self.words(|w| (w.marks, w.mark) = (marks, c))
     }
@@ -693,6 +700,7 @@ pub fn text(text: impl Into<String>, font: Font, colour: Colour) -> El {
         marks: vec![],
         mark: Colour::NONE,
         underlined: false,
+        struck: 0.0,
         selectable: false,
     }))
 }

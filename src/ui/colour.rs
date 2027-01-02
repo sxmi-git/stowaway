@@ -53,6 +53,8 @@ pub struct Slate {
     pub yours: Colour,
     pub keep: Colour,
     pub unknown: Colour,
+    /// For what was deleted and is still shown.
+    pub gone: Colour,
     /// For tags.
     pub hues: [Colour; 6],
     /// The shadow close to a panel and the one around it.
@@ -74,6 +76,7 @@ pub const LIGHT: Slate = Slate {
     yours: Colour::hex(0xbba57a),
     keep: Colour::hex(0xb27a6f),
     unknown: Colour::hex(0x8597a6),
+    gone: Colour::hex(0xb23a2e),
     hues: [
         Colour::hex(0x5b87ad),
         Colour::hex(0x5f9a78),
@@ -100,6 +103,7 @@ pub const DARK: Slate = Slate {
     yours: Colour::hex(0xb9a57c),
     keep: Colour::hex(0xb97f73),
     unknown: Colour::hex(0x7f93a4),
+    gone: Colour::hex(0xee7f70),
     hues: [
         Colour::hex(0x84b0d6),
         Colour::hex(0x86c4a0),

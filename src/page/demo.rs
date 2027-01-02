@@ -48,6 +48,8 @@ pub struct Folder {
     files: u64,
     file: bool,
     gone: bool,
+    /// How much of what was in it is gone and still shown.
+    lost: f64,
     kids: Vec<Folder>,
     /// The types of what is too small to have a name here.
     rest: Vec<(String, u64)>,
@@ -205,11 +207,13 @@ impl Pc {
 
     fn kids(&self, node: &[usize]) -> Value {
         let folder = self.at(node);
-        let there = || folder.kids.iter().enumerate().filter(|(_, k)| !k.gone);
-        let shown: Vec<_> = there()
-            .map(|(i, k)| json!({ "at": i, "name": k.name, "size": k.size as u64, "files": k.files, "file": k.file, "open": !k.kids.is_empty() }))
+        let mut shown: Vec<_> = folder.kids.iter().enumerate().collect();
+        shown.sort_by(|a, b| b.1.size.total_cmp(&a.1.size));
+        let shown: Vec<_> = shown
+            .into_iter()
+            .map(|(i, k)| json!({ "at": i, "name": k.name, "size": k.size as u64, "files": k.files, "file": k.file, "open": !k.kids.is_empty(), "gone": k.gone }))
             .collect();
-        let rest = folder.size - there().map(|(_, k)| k.size).sum::<f64>();
+        let rest = folder.size - folder.kids.iter().filter(|k| !k.gone).map(|k| k.size).sum::<f64>();
         json!({ "shown": shown, "rest": rest.max(0.0) as u64, "rest_files": 310 })
     }
 
@@ -223,7 +227,7 @@ impl Pc {
     fn found(&self) -> Value {
         let types: Vec<_> = TYPES.iter().map(|(name, gb, files)| json!({ "name": name, "size": (gb * GB) as u64, "files": files })).collect();
         let small = (14.0 * GB) as u64;
-        let counted = self.items.iter().map(|i| i.size).sum::<u64>() + small;
+        let counted = self.items.iter().filter(|i| !i.gone).map(|i| i.size).sum::<u64>() + small;
         json!({ "base": BASE, "drive": self.drives()[0], "whole": true, "items": self.items, "small": small, "counted": counted, "files": 402118, "types": types })
     }
 
@@ -258,12 +262,12 @@ impl Pc {
         let mut trail = vec![];
         let mut folder = &mut self.root;
         for i in node {
-            (folder.size, folder.files) = (folder.size - size, folder.files - files);
+            (folder.size, folder.files, folder.lost) = (folder.size - size, folder.files - files, folder.lost + size);
             trail.push(json!([folder.size as u64, folder.files]));
             folder = &mut folder.kids[*i];
         }
-        *folder = Folder { name: folder.name.clone(), file: folder.file, gone: true, ..Default::default() };
-        trail.push(json!([0, 0]));
+        (folder.gone, folder.kids) = (true, vec![]);
+        trail.push(json!([size as u64, files]));
         json!({ "node": node, "how": "gone", "trail": trail })
     }
 
@@ -279,26 +283,35 @@ impl Pc {
         }
         match gone {
             Gone::Item(i) => {
-                self.items.remove(i);
-                (all["found"], all["cuts"]) = (self.found(), json!([]));
+                let paths = self.items[i].paths.clone();
+                self.items[i].gone = true;
+                let nodes: Vec<_> = paths.iter().map(|path| self.node_of(path)).collect();
+                all["cuts"] = nodes.iter().map(|node| self.cut(node)).collect();
+                (all["found"], all["gone"]) = (self.found(), json!(paths.iter().map(|path| path.to_lowercase()).collect::<Vec<_>>()));
             }
             Gone::Node(node) => {
                 let path = self.path(&node);
                 all["cuts"] = json!([self.cut(&node)]);
+                all["gone"] = json!([path.to_lowercase()]);
                 if let Some(i) = self.items.iter().position(|i| i.paths.iter().any(|p| format!("{path}{SEP}").starts_with(&format!("{p}{SEP}")))) {
                     let item = &mut self.items[i];
-                    item.size -= bytes as u64;
-                    item.paths.retain(|p| *p != path);
-                    if item.paths.is_empty() {
-                        self.items.remove(i);
+                    if item.paths.contains(&path) && item.paths.len() == 1 {
+                        item.gone = true;
+                    } else {
+                        item.size -= bytes as u64;
+                        item.lost.extend(item.paths.extract_if(.., |p| *p == path));
                     }
                     self.items.sort_by_key(|i| std::cmp::Reverse(i.size));
                 }
                 all["found"] = self.found();
             }
-            Gone::Hits(list) => self.hits.retain(|h| !list.contains(&h.at)),
+            Gone::Hits(list) => {
+                all["gone"] = json!(self.paths(&Thing::Hits(list.clone())).iter().map(|path| path.to_lowercase()).collect::<Vec<_>>());
+            }
             Gone::Same(group, path) => all["copies"] = json!([[group, path]]),
         }
+        let gone: Vec<&str> = all["gone"].as_array().into_iter().flatten().filter_map(|path| path.as_str()).collect();
+        self.hits.retain(|h| !gone.iter().any(|gone| crate::scan::within(&format!("{}{SEP}{}", h.place, h.name).to_lowercase(), gone)));
         self.tell_in(800.0, "deleted", all);
     }
 
@@ -361,11 +374,18 @@ impl Pc {
                 self.tell("stopped", json!({}));
             }
             Ask::Kids { node } => self.tell("kids", json!({ "node": node, "kids": self.kids(&node) })),
-            Ask::Inside { item } => {
-                let nodes: Vec<_> = self.items[item].paths.iter().map(|p| (p.clone(), self.node_of(p))).collect();
+            Ask::Inside { item } if !self.items[item].gone => {
+                let gone = |path: &String| {
+                    let mut node = self.node_of(super::bits::around(path));
+                    let name = path.rsplit(SEP).next().unwrap();
+                    node.push(self.at(&node).kids.iter().position(|k| k.gone && k.name == name).unwrap());
+                    (path.clone(), node)
+                };
+                let it = &self.items[item];
+                let nodes: Vec<_> = it.paths.iter().map(|p| (p.clone(), self.node_of(p))).chain(it.lost.iter().map(gone)).collect();
                 let part = |(path, node): &(String, Vec<usize>)| {
                     let k = self.at(node);
-                    json!({ "node": node, "path": path, "name": k.name, "size": k.size as u64, "files": k.files, "file": k.file, "open": !k.kids.is_empty() })
+                    json!({ "node": node, "path": path, "name": k.name, "size": k.size as u64, "files": k.files, "file": k.file, "open": !k.kids.is_empty(), "gone": k.gone })
                 };
                 let mut parts: Vec<_> = nodes.iter().map(part).collect();
                 parts.sort_by_key(|p| std::cmp::Reverse(p["size"].as_u64()));
@@ -375,8 +395,10 @@ impl Pc {
             }
             Ask::Map { node, .. } => {
                 fn block(i: usize, folder: &Folder) -> Value {
-                    let kids: Vec<_> = folder.kids.iter().enumerate().filter(|(_, k)| !k.gone).map(|(i, k)| block(i, k)).collect();
-                    json!({ "at": i, "name": folder.name, "size": folder.size as u64, "files": folder.files, "file": folder.file, "kids": kids, "rest": folder.rest })
+                    let mut kids: Vec<_> = folder.kids.iter().enumerate().collect();
+                    kids.sort_by(|a, b| (b.1.size + b.1.lost).total_cmp(&(a.1.size + a.1.lost)));
+                    let kids: Vec<_> = kids.into_iter().map(|(i, k)| block(i, k)).collect();
+                    json!({ "at": i, "name": folder.name, "size": folder.size as u64, "gone": folder.gone, "lost": folder.lost as u64, "files": folder.files, "file": folder.file, "kids": kids, "rest": folder.rest })
                 }
                 self.tell("map", json!({ "node": node, "map": block(0, self.at(&node)) }));
             }
@@ -433,11 +455,18 @@ impl Pc {
             Ask::DeleteSame { group, path } => self.doom(vec![self.groups[group].1[path].clone()], self.groups[group].0 as f64, Gone::Same(group, path), json!({ "copy": true })),
             Ask::Delete { bin } => self.delete(bin),
             Ask::Forget => self.doomed = None,
-            Ask::Dupes => {
-                let extra: u64 = self.groups.iter().map(|g| g.0 * (g.1.len() as u64 - 1)).sum();
-                let groups: Vec<_> = self.groups.iter().map(|g| json!({ "size": g.0, "paths": g.1 })).collect();
+            Ask::Dupes { drives } => {
+                // All of them are on the first drive.
+                let here: Vec<_> = self.groups.iter().filter(|_| drives.is_empty() || drives.iter().any(|d| d == BASE)).cloned().collect();
+                let extra: u64 = here.iter().map(|g| g.0 * (g.1.len() as u64 - 1)).sum();
+                let groups: Vec<_> = here.iter().map(|g| json!({ "size": g.0, "paths": g.1 })).collect();
                 self.tell("comparing", json!({}));
+                self.tell_in(150.0, "comparing", json!({ "bytes": 11 * GB as u64 }));
                 self.tell_in(200.0, "progress", json!({ "files": 3, "bytes": 4 * GB as u64 }));
+                if let Some(first) = here.first() {
+                    let extra = first.0 * (first.1.len() as u64 - 1);
+                    self.tell_in(300.0, "dupes", json!({ "total": 1, "groups": groups[..1], "extra": extra, "more": true }));
+                }
                 self.tell_in(900.0, "dupes", json!({ "total": groups.len(), "groups": groups, "extra": extra }));
             }
             Ask::Tags => self.tell("tags", json!({ "tags": self.tags })),

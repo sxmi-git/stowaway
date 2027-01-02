@@ -21,6 +21,12 @@ pub struct Block {
     pub size: u64,
     pub files: u64,
     pub file: bool,
+    /// It was deleted, and is only still shown.
+    #[serde(default)]
+    pub gone: bool,
+    /// How much of what was in it is gone and still shown.
+    #[serde(default)]
+    pub lost: u64,
     /// The largest first.
     pub kids: Vec<Block>,
     /// The types that take up the most of what is too small to be a block.
@@ -66,6 +72,8 @@ pub struct Kid {
     pub file: bool,
     /// Whether there is anything in it.
     pub open: bool,
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -86,6 +94,8 @@ pub struct Part {
     pub files: u64,
     pub file: bool,
     pub open: bool,
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -133,6 +143,9 @@ pub struct Away {
     pub node: Node,
     pub how: How,
     pub trail: Vec<(u64, u64)>,
+    /// Whether there is still something in it to show.
+    #[serde(default)]
+    pub open: bool,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -149,6 +162,8 @@ pub struct Deleted {
     pub done: bool,
     /// Which duplicates are gone: the group, and the number in there.
     pub copies: Vec<(usize, usize)>,
+    /// Every path that is gone, in lower case.
+    pub gone: Vec<String>,
     pub found: Option<Box<Found>>,
     pub cuts: Vec<Away>,
 }
@@ -161,6 +176,9 @@ pub struct Hit {
     pub size: u64,
     pub time: u64,
     pub folder: bool,
+    /// It was deleted, and is only still shown.
+    #[serde(skip)]
+    pub gone: bool,
 }
 
 impl Hit {
@@ -187,7 +205,6 @@ pub struct Hits {
 #[derive(Deserialize, Clone, Debug)]
 pub struct Same {
     pub size: u64,
-    /// Those that were deleted here are empty.
     pub paths: Vec<String>,
 }
 
@@ -195,6 +212,8 @@ pub struct Same {
 #[serde(default)]
 pub struct Dupes {
     pub stopped: bool,
+    /// It is still looking, and these are what it has found so far.
+    pub more: bool,
     pub groups: Vec<Same>,
     pub total: usize,
     pub extra: u64,
@@ -249,7 +268,11 @@ pub enum Told {
     Hits(Hits),
     Indexing { base: String },
     Indexed { stopped: Option<bool> },
-    Comparing {},
+    Comparing {
+        /// How much there is to read, once that is known.
+        #[serde(default)]
+        bytes: u64,
+    },
     Dupes(Dupes),
     Tags { tags: Tags },
     Update { version: Option<String>, notes: Option<String>, problem: Option<String>, asked: Option<bool> },

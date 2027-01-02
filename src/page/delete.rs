@@ -131,6 +131,7 @@ impl Page {
         self.close_question();
         self.say(outcome(&told));
         self.copies.gone(&told.copies);
+        self.hits_gone(&told.gone);
         if let (Some(new), Some(mut old)) = (told.found, self.found.as_deref().cloned()) {
             // Not everything about a scan is told again.
             let new = *new;

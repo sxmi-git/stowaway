@@ -2,7 +2,7 @@
 
 pub use crate::disk::*;
 use crate::index::{Index, List};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -22,8 +22,11 @@ pub struct Node {
     pub size: u64,
     pub files: u64,
     pub is_file: bool,
-    /// Deleted since. It keeps its place, because others are found by theirs.
+    /// Deleted since. It keeps its place, because others are found by theirs,
+    /// and its size, because it is still shown. It counts for nothing.
     pub gone: bool,
+    /// How much of what was in here is gone and still shown.
+    pub lost: u64,
     pub kids: Vec<Node>,
 }
 
@@ -39,7 +42,7 @@ impl Node {
                 Some(kid) => kid.cut(rest, was, now),
                 // Too small to be here by name, so it is in the total only.
                 None => {
-                    let named = self.kids.iter().fold((0, 0), |n, k| (n.0 + k.size, n.1 + k.files));
+                    let named = self.kids.iter().filter(|k| !k.gone).fold((0, 0), |n, k| (n.0 + k.size, n.1 + k.files));
                     let now = now.map_or((0, 0), |n| (n.size, n.files));
                     (was.0.saturating_sub(now.0).min(self.size - named.0) as i64,
                      was.1.saturating_sub(now.1).min(self.files - named.1) as i64)
@@ -47,13 +50,39 @@ impl Node {
             };
             self.size = self.size.wrapping_add_signed(-lost.0);
             self.files = self.files.wrapping_add_signed(-lost.1);
+            self.add_lost();
             return lost;
         }
-        match now {
-            Some(now) => (self.size, self.files, self.kids) = (now.size, now.files, now.kids),
-            None => (self.size, self.files, self.kids, self.gone) = (0, 0, vec![], true),
-        }
+        let Some(now) = now else {
+            (self.kids, self.gone) = (vec![], true);
+            return (old.0 as i64, old.1 as i64);
+        };
+        let kids = std::mem::replace(&mut self.kids, now.kids);
+        (self.size, self.files) = (now.size, now.files);
+        self.keep_gone(kids);
         (old.0 as i64 - self.size as i64, old.1 as i64 - self.files as i64)
+    }
+
+    /// Of what was in here, whatever isn't there any more stays as gone.
+    fn keep_gone(&mut self, was: Vec<Node>) {
+        let there: HashMap<String, usize> = self.kids.iter().enumerate().map(|(i, k)| (k.name.to_lowercase(), i)).collect();
+        for old in was {
+            match there.get(&old.name.to_lowercase()) {
+                Some(i) if !old.gone && !self.kids[*i].is_file => self.kids[*i].keep_gone(old.kids),
+                Some(_) => {}
+                None => self.kids.push(Node { gone: true, kids: vec![], ..old }),
+            }
+        }
+        self.add_lost();
+    }
+
+    fn add_lost(&mut self) {
+        self.lost = self.kids.iter().map(|k| k.lost + if k.gone { k.size } else { 0 }).sum();
+    }
+
+    /// How large it is shown: with what is gone from it.
+    pub fn room(&self) -> u64 {
+        self.size + self.lost
     }
 }
 
@@ -88,6 +117,10 @@ pub fn walk_into(folders: Vec<(PathBuf, u32)>, p: &Progress) {
     all.to_do.lock().unwrap().folders.extend(first);
     thread::scope(|scope| all.work(scope));
 }
+
+/// Files that are read past the memory for recent files want whole sectors, into
+/// memory at an address that is a whole one too.
+pub const SECTOR: usize = 4096;
 
 /// Does the parts of a job in order, several at the same time, and gives what
 /// came of them. Each thread has something of its own to work with. Ends at the
@@ -295,7 +328,7 @@ mod tests {
 
     #[test]
     fn a_deletion_reaches_every_folder_around_it() {
-        let node = |name: &str, size, files, kids| Node { name: name.into(), size, files, is_file: files == 1, gone: false, kids };
+        let node = |name: &str, size, files, kids| Node { name: name.into(), size, files, is_file: files == 1, kids, ..Default::default() };
         let mut root = node("", 100, 20, vec![
             node("Films", 70, 5, vec![node("a.mkv", 40, 1, vec![]), node("B.mkv", 25, 1, vec![])]),
             node("Other", 20, 10, vec![]),
@@ -304,6 +337,8 @@ mod tests {
         assert_eq!(root.cut(&path("films/b.mkv"), (25, 1), None), (25, 1));
         assert_eq!((root.size, root.files, root.kids[0].size, root.kids[0].files), (75, 19, 45, 4));
         assert!(root.kids[0].kids[1].gone && root.kids[0].kids[0].size == 40);
+        // It is still shown as large as it was.
+        assert_eq!((root.kids[0].kids[1].size, root.kids[0].lost, root.lost, root.room()), (25, 25, 25, 100));
         // Too small to be listed, and never more than there was.
         assert_eq!(root.cut(&path("films/tiny.txt"), (3, 1), None), (3, 1));
         assert_eq!(root.cut(&path("films/large.txt"), (99, 1), None), (2, 1));
@@ -313,8 +348,27 @@ mod tests {
         assert_eq!(root.kids[1].name, "Other");
         assert_eq!(root.cut(&path("films"), (40, 2), None), (40, 2));
         assert_eq!((root.size, root.files), (34, 16));
+        assert_eq!((root.kids[0].room(), root.lost), (65, 65));
         // The same name again, once the first is gone.
         assert_eq!(root.cut(&path("films"), (0, 0), None), (0, 0));
+    }
+
+    #[test]
+    fn what_is_gone_from_a_folder_that_stays_is_known() {
+        let node = |name: &str, size, kids| Node { name: name.into(), size, files: 1, is_file: name.contains('.'), kids, ..Default::default() };
+        let temp = vec![node("old", 60, vec![node("a.log", 40, vec![]), node("b.log", 20, vec![])]), node("c.tmp", 30, vec![])];
+        let mut root = node("", 90, vec![node("Temp", 90, temp)]);
+        // One file was in use, so the folder it is in stayed too.
+        let left = node("", 20, vec![node("Old", 20, vec![node("b.log", 20, vec![])])]);
+        assert_eq!(root.cut(&["temp".into()], (90, 3), Some(left)).0, 70);
+        let temp = &root.kids[0];
+        let names = |node: &Node| node.kids.iter().map(|k| (k.name.clone(), k.size, k.gone)).collect::<Vec<_>>();
+        assert_eq!(names(temp), [("Old".into(), 20, false), ("c.tmp".into(), 30, true)]);
+        assert_eq!(names(&temp.kids[0]), [("b.log".into(), 20, false), ("a.log".into(), 40, true)]);
+        assert_eq!((temp.size, temp.room(), root.room()), (20, 90, 90));
+        // Once more, and now all of it goes.
+        assert_eq!(root.cut(&["temp".into()], (20, 1), Some(node("", 0, vec![]))).0, 20);
+        assert_eq!((root.size, root.room(), root.kids[0].kids.iter().all(|k| k.gone)), (0, 90, true));
     }
 
     #[test]

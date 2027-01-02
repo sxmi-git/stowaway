@@ -88,6 +88,12 @@ pub struct Item {
     pub compress: bool,
     pub delete: bool,
     pub icon: String,
+    /// It was deleted, and is only still shown.
+    #[serde(default)]
+    pub gone: bool,
+    /// Those of its paths that were deleted.
+    #[serde(default)]
+    pub lost: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -509,6 +515,8 @@ impl<'a> Sorter<'a> {
                     compress: cfg!(windows) && !node.is_file && e.verdict == Verdict::Yours && !e.no_compress,
                     delete: e.verdict == Verdict::Safe || e.delete,
                     icon: e.icon.clone(),
+                    gone: false,
+                    lost: vec![],
                 });
                 self.path_sizes.push(vec![]);
                 self.totals.insert(i, self.items.len() - 1);
@@ -575,6 +583,8 @@ impl<'a> Sorter<'a> {
             // A part of a program is no use without the rest.
             delete: around.is_none_or(|e| e.verdict != Verdict::Keep && !e.each),
             icon: around.map_or("folder", |e| &e.icon).to_string(),
+            gone: false,
+            lost: vec![],
         });
         self.path_sizes.push(vec![(rest.size, path)]);
     }

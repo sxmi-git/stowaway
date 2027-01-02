@@ -73,7 +73,11 @@ fn something_is_deleted() {
     s.run(900.0);
     s.press(BIN);
     s.run(4000.0);
-    assert!(!s.says(SAFE), "it is still there");
+    // It stays where it was, and nothing can be done with it any more.
+    assert!(s.says(SAFE) && s.says("Deleted") && s.page.pop.is_none());
+    s.press(SAFE);
+    s.run(900.0);
+    assert!(s.page.pop.is_none(), "it can still be opened");
     let asked = &s.pc.borrow().asked;
     assert!(asked.iter().any(|ask| ask.starts_with("Delete {") && ask.contains("bin: true")), "{asked:?}");
     assert!(!asked.iter().any(|ask| ask.contains("bin: false")));
@@ -453,7 +457,8 @@ fn a_right_click_deletes() {
     s.run(700.0);
     s.press(SURE);
     s.run(2500.0);
-    assert!(s.says(GAME[0]) && !s.says(GAME[1]), "it is still there");
+    assert!(s.says(GAME[0]) && s.says(GAME[1]) && s.says("Deleted"));
+    stays(&mut s, GAME[1]);
 
     let mut s = with_tree(Some(1.0), Colour::Dark);
     let piece = block(&s, "Recording 1.mp4");
@@ -480,7 +485,77 @@ fn a_right_click_deletes() {
     s.run(700.0);
     s.press(SURE);
     s.run(2500.0);
-    assert!(s.says("sam") && !s.says(FILMS), "it is still there");
+    assert!(s.says("sam") && s.says(FILMS) && s.says("Deleted"));
+    stays(&mut s, FILMS);
+}
+
+/// There is no menu for what was deleted.
+fn stays(s: &mut Stage, name: &str) {
+    s.menu(name);
+    s.run(300.0);
+    assert!(s.page.ui.rect(id("tagger")).is_none());
+}
+
+/// What was deleted stays among the results until something else is looked for.
+#[test]
+fn a_deleted_result_stays_in_its_place() {
+    let mut s = scanned();
+    go(&mut s, "Search");
+    s.page.typed("recording");
+    s.run(900.0);
+    let names = |s: &Stage| s.page.hits().iter().map(|hit| (hit.name.clone(), hit.gone)).collect::<Vec<_>>();
+    let before = names(&s);
+    assert!(before.len() > 2 && before.iter().all(|(_, gone)| !gone));
+    let second = s.page.ui.find_text(&before[1].0).unwrap().middle();
+    s.page.pointer_menu(second);
+    s.run(300.0);
+    s.press("Delete");
+    s.run(700.0);
+    s.press("Delete for good");
+    s.run(2500.0);
+    let after = names(&s);
+    assert_eq!((after.len(), after[1].clone()), (before.len(), (before[1].0.clone(), true)));
+    assert_eq!(after.iter().filter(|(_, gone)| *gone).count(), 1);
+    stays(&mut s, &before[1].0);
+    // The arrow keys pass over it.
+    s.press(&before[0].0);
+    s.run(200.0);
+    s.key(Key::Down);
+    s.run(200.0);
+    assert_eq!(s.page.chosen_hits().iter().map(|hit| hit.name.as_str()).collect::<Vec<_>>(), [before[2].0.as_str()]);
+}
+
+/// The duplicates on some of the drives, or on all of them.
+#[test]
+fn duplicates_are_looked_for_where_it_says() {
+    let mut s = scanned();
+    go(&mut s, "Duplicates");
+    s.run(600.0);
+    let drives: Vec<String> = s.page.drives.clone().unwrap().iter().map(|drive| drive.name()).collect();
+    assert!(drives.len() > 1 && s.says("All drives") && s.says("Every drive is searched"));
+    let asked = |s: &Stage| s.pc.borrow().asked.iter().rev().find(|ask| ask.starts_with("Dupes")).cloned().unwrap_or_default();
+    s.press(&drives[1]);
+    s.run(400.0);
+    assert!(s.says(&format!("Only {} is searched", drives[1])));
+    s.press("Look for duplicates");
+    s.run(2500.0);
+    assert!(s.says("No duplicates were found") && asked(&s).matches('"').count() == 2, "{}", asked(&s));
+    // Something else is chosen, so what was found there no longer fits.
+    s.press("All drives");
+    s.run(400.0);
+    assert!(s.says("Every drive is searched") && !s.says("No duplicates were found"));
+    s.press("Look for duplicates");
+    s.run(2500.0);
+    assert!(asked(&s).contains("[]") && s.says("Look again"), "{}", asked(&s));
+    // What it has found so far is there already, but nothing can be done with it.
+    s.press("Look again");
+    s.run(600.0);
+    assert!(s.says("Stop") && s.says("2 copies of 3.5 GB"));
+    s.press("2 copies of 3.5 GB");
+    s.run(200.0);
+    assert!(s.page.ui.rect(id(("copy", here!("C:\\Users\\sam\\Videos\\Recording 6.mp4", "/Users/sam/Movies/Recording 6.mp4")))).is_none());
+    s.run(2000.0);
+    assert!(s.says("Look again") && !s.says("Stop"));
 }
 
 fn with_tree(drawn: Option<f32>, colour: Colour) -> Stage {
@@ -850,6 +925,77 @@ fn pictures_of_the_rest() {
         }
         all.spawn(move || small(Look::Explained));
         all.spawn(move || small(Look::Tree));
+    });
+}
+
+/// What was deleted, on every page that shows it.
+#[test]
+#[ignore = "draws pictures"]
+fn pictures_of_the_deleted() {
+    let folder = folder();
+    let delete = |s: &mut Stage, on: &str| {
+        s.menu(on);
+        s.run(400.0);
+        s.press("Delete");
+        s.run(900.0);
+        s.press("Delete for good");
+    };
+    let scanned = |look: Look, colour: Colour| {
+        let mut s = Stage::new(Settings { look, colour, ..Settings::default() }, (1200.0, 790.0), Some(1.0), TODAY);
+        s.run(300.0);
+        s.press(DRIVE);
+        s.run(2800.0);
+        s
+    };
+    let draw = |colour: Colour, look: Look| {
+        let keep = |s: &mut Stage, part: &str| s.keep(&folder.join(format!("gone-{part}-{}.png", word(colour))));
+        let mut s = scanned(look, colour);
+        if matches!(look, Look::Tree) {
+            for name in ["Users", "sam"] {
+                s.press(name);
+                s.key(Key::Right);
+                s.run(400.0);
+            }
+            delete(&mut s, FILMS);
+            s.run(2500.0);
+            let at = s.page.ui.find_text(FILMS).unwrap().middle();
+            s.page.pointer_moves(Some(at));
+            s.run(600.0);
+            return keep(&mut s, "tree");
+        }
+        s.press(GAMES);
+        s.run(1500.0);
+        delete(&mut s, GAME[1]);
+        for n in 0..3 {
+            s.run(300.0);
+            keep(&mut s, &format!("inside-{n}"));
+        }
+        s.run(1500.0);
+        keep(&mut s, "inside");
+        s.key(Key::Escape);
+        s.run(900.0);
+        delete(&mut s, FILMS);
+        s.run(2500.0);
+        keep(&mut s, "stack");
+        go(&mut s, "Search");
+        s.page.typed("recording");
+        s.run(900.0);
+        keep(&mut s, "search");
+        go(&mut s, "Duplicates");
+        keep(&mut s, "where");
+        s.press("Look for duplicates");
+        s.run(400.0);
+        keep(&mut s, "comparing");
+        s.run(2500.0);
+        keep(&mut s, "duplicates");
+    };
+    std::thread::scope(|all| {
+        for colour in [Colour::Dark, Colour::Light] {
+            for look in [Look::Explained, Look::Tree] {
+                let draw = &draw;
+                all.spawn(move || draw(colour, look));
+            }
+        }
     });
 }
 

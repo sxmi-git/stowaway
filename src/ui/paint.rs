@@ -222,6 +222,9 @@ impl Ui {
             }
         }
         g.letters(&shaped, (r.x + x, r.y), words.colour);
+        if words.struck > 0.0 {
+            strike(g, (r.x + x, r.y + shaped.base), shaped.w * words.struck.min(1.0), words.font.size, words.colour);
+        }
     }
 
     fn typed(&mut self, g: &mut Gfx, of: Id, field: &Field, r: &Rect) {
@@ -296,6 +299,11 @@ impl Ui {
 fn underline(g: &mut Gfx, (x, y): Point, w: f32, high: f32, c: Colour) {
     let y = g.snap(y);
     g.fill(&Rect::new(x, y, w, high), 0.0, c);
+}
+
+/// A line through letters of this size that stand on `y`.
+pub fn strike(g: &mut Gfx, (x, y): Point, w: f32, size: f32, c: Colour) {
+    underline(g, (x, y - size * 0.31), w, 1.0, c);
 }
 
 impl Letters {

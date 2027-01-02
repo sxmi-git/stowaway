@@ -49,6 +49,8 @@ pub struct Line {
     picture: &'static str,
     file: bool,
     open: bool,
+    /// It was deleted, and is only still shown.
+    gone: bool,
     kind: Is,
 }
 
@@ -102,7 +104,7 @@ impl Pop {
     fn parts(&self) -> Vec<Line> {
         let (from, inside) = match (self.trail.last(), &self.told.parts[..]) {
             (Some(step), _) => (Some((&step.node, &step.path)), self.kids.as_ref()),
-            (None, [only]) => (Some((&only.node, &only.path)), self.told.kids.as_ref()),
+            (None, [only]) if !only.gone => (Some((&only.node, &only.path)), self.told.kids.as_ref()),
             _ => (None, None),
         };
         let mut all: Vec<Line> = match (from, inside) {
@@ -113,7 +115,7 @@ impl Pop {
                     let path = format!("{path}{SEP}{}", k.name);
                     let picture = if k.file { icons::DOC } else { icons::FOLDER };
                     let node = [&node[..], &[k.at]].concat();
-                    Line { key: path.clone(), name: k.name.clone(), size: k.size, files: k.files, node, path, about: None, picture, file: k.file, open: k.open, kind: Is::Thing }
+                    Line { key: path.clone(), name: k.name.clone(), size: k.size, files: k.files, node, path, about: None, picture, file: k.file, open: k.open, gone: k.gone, kind: Is::Thing }
                 })
                 .collect(),
             _ => {
@@ -130,6 +132,7 @@ impl Pop {
                     picture: if k.file { icons::DOC } else { icons::named(&self.item.icon) },
                     file: k.file,
                     open: k.open,
+                    gone: k.gone,
                     kind: Is::Thing,
                 };
                 self.told.parts.iter().map(line).collect()
@@ -137,7 +140,7 @@ impl Pop {
         };
         if let Some(kids) = inside.filter(|k| k.rest > 0) {
             let (size, files) = (kids.rest, kids.rest_files);
-            all.push(Line { key: "small".into(), name: "Smaller files".into(), size, files, node: vec![], path: String::new(), about: None, picture: icons::LAYERS, file: false, open: false, kind: Is::Small });
+            all.push(Line { key: "small".into(), name: "Smaller files".into(), size, files, node: vec![], path: String::new(), about: None, picture: icons::LAYERS, file: false, open: false, gone: false, kind: Is::Small });
             all.sort_by_key(|k| std::cmp::Reverse(k.size));
         }
         all
@@ -171,6 +174,7 @@ impl Pop {
             key: k.key.clone(),
             size: k.size,
             tint: match k.kind {
+                _ if k.gone => Tint::Gone,
                 Is::Thing if k.file => Tint::Own(colour_of_type(&type_of(&k.name))),
                 Is::Thing => Tint::Tone(Some(self.kind), TONES[n % 5]),
                 _ => Tint::Tone(Some(Verdict::Unknown), TONES[n % 5]),
@@ -189,7 +193,8 @@ impl Pop {
     }
 
     fn whole(&self) -> (u64, u64) {
-        (self.told.parts.iter().map(|k| k.size).sum(), self.told.parts.iter().map(|k| k.files).sum())
+        let there = || self.told.parts.iter().filter(|k| !k.gone);
+        (there().map(|k| k.size).sum(), there().map(|k| k.files).sum())
     }
 }
 
@@ -221,7 +226,7 @@ impl Page {
 
     pub(super) fn open_item(&mut self, i: usize) {
         let Some(f) = self.found.clone().filter(|_| self.pop.is_none()) else { return };
-        let Some(item) = f.items.get(i) else { return };
+        let Some(item) = f.items.get(i).filter(|item| !item.gone) else { return };
         if self.cut.filter_hides(self.tags.look(item).0) {
             self.cut.show_all();
             self.ui.glide(id("list"), Fresh::Appear);
@@ -503,6 +508,11 @@ impl Page {
         let Some(i) = f.items.iter().position(|it| it.name == pop.item.name && it.paths.iter().any(|p| pop.item.paths.contains(p))) else {
             return self.pop_done();
         };
+        if f.items[i].gone {
+            // Back into its row, which is red now.
+            (pop.i, self.cut.open) = (i, Some(i));
+            return self.pop_back();
+        }
         let gone = |step: &Step| cuts.iter().any(|c| c.how != How::Less && step.node.starts_with(&c.node));
         let left = pop.trail.iter().position(gone).unwrap_or(pop.trail.len());
         (pop.item, pop.i, pop.wait) = (f.items[i].clone(), i, None);
@@ -635,7 +645,15 @@ impl Page {
         Some(layers((shade, el)).modal().id(id("pop layer")).keys(|page, key, mods| page.pop_keys(key, mods)))
     }
 
+    /// How far a line has turned red, if it was deleted.
+    fn reddens(&mut self, line: &Line) -> f32 {
+        self.ui.ease(id((line_id(line), "gone")), line.gone as u8 as f32, LONG, Curve::Ease)
+    }
+
     fn portion(&self, line: &Line) -> String {
+        if line.gone {
+            return DELETED.into();
+        }
         let pop = self.pop.as_ref();
         let all = pop.map_or(0, |pop| pop.trail.last().map_or(pop.whole().0, |step| step.size));
         percent(line.size, all)
@@ -644,7 +662,7 @@ impl Page {
     /// The buttons on a line, which are there while the pointer is.
     fn does(&mut self, n: usize, line: &Line, shown: f32) -> Option<El> {
         let c = self.ui.c;
-        if line.kind != Is::Thing {
+        if line.kind != Is::Thing || line.gone {
             return None;
         }
         let (a, b) = (line.node.clone(), line.node.clone());
@@ -684,17 +702,18 @@ impl Page {
                     lit = Some(n);
                 }
                 let seen = near as u8 as f32;
-                let mut name = one(line.name.as_str(), Font { weight: if near { 600 } else { 500 }, ..BODY }, c.ink);
+                let red = self.reddens(line);
+                let mut name = one(line.name.as_str(), Font { weight: if near { 600 } else { 500 }, ..BODY }, c.ink.mix(c.gone, red)).struck(red);
                 if line.kind == Is::Small && !near {
                     name = name.weight(400);
                 }
                 let tags = if line.path.is_empty() { None } else { self.tags_for(std::slice::from_ref(&line.path)) };
                 let portion = (!narrow).then(|| {
-                    let hide = if line.kind == Is::Thing { 1.0 - seen } else { 1.0 };
-                    text(self.portion(line), SMALL, c.soft).right().w(44.0).alpha(hide)
+                    let hide = if line.kind == Is::Thing && !line.gone { 1.0 - seen } else { 1.0 };
+                    text(self.portion(line), SMALL, c.soft.mix(c.gone, red)).right().w(if line.gone { 50.0 } else { 44.0 }).alpha(hide)
                 });
                 let does = self.does(n, line, seen).map(|el| el.pin(Some(5.0), Some(if narrow { 78.0 } else { 88.0 }), Some(5.0), None).when(narrow, |el| el.back(c.raised)));
-                let size = text(size_of(line.size), figure(14.5, 21.0), c.ink).right().w(if narrow { 66.0 } else { 72.0 });
+                let size = text(size_of(line.size), figure(14.5, 21.0), c.ink.mix(c.gone, red)).right().w(if narrow { 66.0 } else { 72.0 });
                 let el = row((row((name, tags)).gap(8.0).across(Place::Middle).grow(), portion, size, does))
                     .gap(10.0)
                     .across(Place::Middle)
@@ -732,7 +751,7 @@ impl Page {
                 .menu(move |page, at| {
                     let Some(r) = page.ui.rect(of) else { return };
                     let slab = menus.borrow().at((at.0 - r.x, at.1 - r.y));
-                    if let Some(line) = slab.and_then(|n| tagged.get(n)).filter(|l| l.kind == Is::Thing) {
+                    if let Some(line) = slab.and_then(|n| tagged.get(n)).filter(|l| l.kind == Is::Thing && !l.gone) {
                         page.open_tagger(tag_line(line), at);
                     }
                 })
@@ -757,7 +776,7 @@ impl Page {
         } else {
             el
         };
-        if line.kind == Is::Thing { el.menu(move |page, at| page.open_tagger(tag_line(&tagged), at)) } else { el }
+        if line.kind == Is::Thing && !line.gone { el.menu(move |page, at| page.open_tagger(tag_line(&tagged), at)) } else { el }
     }
 
     /// As a list, with a bar for each.
@@ -778,20 +797,22 @@ impl Page {
             let shown = near as u8 as f32;
             let tags = if line.path.is_empty() { None } else { self.tags_for(std::slice::from_ref(&line.path)) };
             let small = line.kind == Is::Small;
+            let red = self.reddens(line);
+            let (ink, soft) = (c.ink.mix(c.gone, red), c.soft.mix(c.gone, red));
             let name = col((
-                row((one(line.name.as_str(), Font { weight: if small { 400 } else { 500 }, ..BODY }, c.ink), tags)).gap(8.0).across(Place::Middle),
+                row((one(line.name.as_str(), Font { weight: if small { 400 } else { 500 }, ..BODY }, ink).struck(red), tags)).gap(8.0).across(Place::Middle),
                 line.about.as_ref().map(|about| one(about.as_str(), Font::new(12.5, 17.0), c.soft)),
             ));
             let part = line.size as f32 / top as f32;
-            let fill = if line.file { colour_of_type(&type_of(&line.name)) } else { kind };
+            let fill = if line.file { colour_of_type(&type_of(&line.name)) } else { kind }.mix(c.gone, red);
             let full = col(()).h(5.0).back(fill).radius(2.5).grows(part).least(2.0, 0.0).id(id(("bar", &line.key)));
             let track = row((full, space().grows((1.0 - part).max(1e-4)))).h(5.0).radius(2.5).back(c.ink.a(0.08));
-            let hide = if line.kind == Is::Thing { 1.0 - shown } else { 1.0 };
+            let hide = if line.kind == Is::Thing && !line.gone { 1.0 - shown } else { 1.0 };
             let does = self.does(n, line, shown).map(|el| el.pin(Some(7.0), Some(96.0), Some(19.0), None));
             let el = row((
-                icon(line.picture, 20.0, c.soft),
+                icon(line.picture, 20.0, soft),
                 col((
-                    row((name.grow(), text(self.portion(line), SMALL, c.soft).right().w(60.0).alpha(hide), text(size_of(line.size), figure(14.5, 21.0), c.ink).right().w(74.0)))
+                    row((name.grow(), text(self.portion(line), SMALL, soft).right().w(60.0).alpha(hide), text(size_of(line.size), figure(14.5, 21.0), ink).right().w(74.0)))
                         .gap(10.0)
                         .across(Place::Middle),
                     track,
@@ -803,7 +824,7 @@ impl Page {
             .gap(12.0)
             .across(Place::Middle)
             .pads(7.0, 12.0, 9.0, 12.0)
-            .back(c.ink.a(if small { 0.0 } else { 0.06 * shown }))
+            .back(c.ink.a(if small { 0.0 } else { 0.06 * shown }).mix(c.gone.a(0.1), red))
             .pin(Some(n as f32 * high), Some(0.0), None, Some(0.0))
             .h(high);
             rows.push(self.line_does(el, n, line));

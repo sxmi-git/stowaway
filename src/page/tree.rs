@@ -42,6 +42,8 @@ struct Line {
     /// Whether there is anything in it, and whether that is shown.
     can: bool,
     open: bool,
+    /// It was deleted, and is only still shown.
+    gone: bool,
     /// How much of its folder it is, from 0 to 1.
     share: f32,
 }
@@ -102,7 +104,7 @@ fn by_size(lines: Vec<Line>) -> Vec<Line> {
 
 impl Tree {
     fn new(f: &Found) -> Tree {
-        let root = Line { node: vec![], small: false, name: crate::scan::called(&f.base), size: f.counted, files: f.files, file: false, can: true, open: false, share: 1.0 };
+        let root = Line { node: vec![], small: false, name: crate::scan::called(&f.base), size: f.counted, files: f.files, file: false, can: true, open: false, gone: false, share: 1.0 };
         Tree {
             map: Rc::default(),
             wants: vec![],
@@ -159,11 +161,11 @@ impl Tree {
         for kid in kids.shown {
             let at = [&node[..], &[kid.at]].concat();
             self.names.insert(at.clone(), kid.name.clone());
-            new.push(Line { node: at, small: false, name: kid.name, size: kid.size, files: kid.files, file: kid.file, can: kid.open, open: false, share: kid.size as f32 / whole });
+            new.push(Line { node: at, small: false, name: kid.name, size: kid.size, files: kid.files, file: kid.file, can: kid.open, open: false, gone: kid.gone, share: if kid.gone { 0.0 } else { kid.size as f32 / whole } });
         }
         if kids.rest > 0 {
             let share = kids.rest as f32 / whole;
-            new.push(Line { node: node.clone(), small: true, name: "Smaller files".into(), size: kids.rest, files: kids.rest_files, file: false, can: false, open: false, share });
+            new.push(Line { node: node.clone(), small: true, name: "Smaller files".into(), size: kids.rest, files: kids.rest_files, file: false, can: false, open: false, gone: false, share });
             new.sort_by_key(|line| std::cmp::Reverse(line.size));
         }
         self.lines.splice(i + 1..i + 1, new);
@@ -179,9 +181,18 @@ impl Tree {
         self.lines.drain(i + 1..end).collect()
     }
 
-    /// Takes out what was deleted, and brings the sizes up to date.
+    /// The closest to a line that is still there: beside it, or around it.
+    fn near(&self, i: usize) -> Option<Node> {
+        let node = &self.lines[i].node;
+        let (_, around) = node.split_last()?;
+        let beside = |line: &&Line| !line.small && !line.gone && line.node.len() == node.len() && line.node.starts_with(around);
+        let near = self.lines[i + 1..].iter().find(beside).or_else(|| self.lines[..i].iter().rev().find(beside));
+        Some(near.map_or_else(|| around.to_vec(), |line| line.node.clone()))
+    }
+
+    /// Marks what was deleted, and brings the sizes up to date.
     fn prune(&mut self, cuts: &[Away]) {
-        for Away { node, how, trail } in cuts {
+        for Away { node, how, trail, open } in cuts {
             for (n, (size, files)) in trail.iter().enumerate() {
                 if let Some(line) = node.get(..n).and_then(|around| self.at(around)).map(|i| &mut self.lines[i]) {
                     (line.size, line.files) = (*size, *files);
@@ -193,21 +204,19 @@ impl Tree {
             self.names.retain(|known, _| known.len() <= node.len() || !known.starts_with(node));
             let Some(i) = self.at(node) else { continue };
             self.fold(i);
-            if *how == How::Gone && !node.is_empty() {
-                self.lines.remove(i);
+            self.lines[i].can = *open;
+            if *how == How::Gone {
+                self.lines[i].gone = true;
                 if self.picked.as_ref().is_some_and(|picked| picked.starts_with(node)) {
-                    let near = [Some(i), i.checked_sub(1)].into_iter().flatten().filter_map(|n| self.lines.get(n)).find(|line| !line.small);
-                    self.picked = near.map(|line| line.node.clone());
+                    self.picked = self.near(i);
                 }
-            } else if self.lines[i].size == 0 {
-                self.lines[i].can = false;
             }
         }
         // What is too small to be listed is whatever the others don't account
         // for.
         let whole: HashMap<Node, (u64, u64)> = self.lines.iter().filter(|line| line.open).map(|line| (line.node.clone(), (line.size, line.files))).collect();
         let mut named: HashMap<&[usize], (u64, u64)> = HashMap::new();
-        for line in self.lines.iter().filter(|line| !line.small) {
+        for line in self.lines.iter().filter(|line| !line.small && !line.gone) {
             if let Some((_, around)) = line.node.split_last() {
                 let sum = named.entry(around).or_default();
                 *sum = (sum.0 + line.size, sum.1 + line.files);
@@ -222,7 +231,7 @@ impl Tree {
                 (line.size, line.files) = (all.0.saturating_sub(sum.0), all.1.saturating_sub(sum.1));
             }
             if line.deep() > 0 {
-                line.share = if all.0 > 0 { line.size as f32 / all.0 as f32 } else { 0.0 };
+                line.share = if all.0 > 0 && !line.gone { line.size as f32 / all.0 as f32 } else { 0.0 };
             }
         }
         self.lines = by_size(std::mem::take(&mut self.lines));
@@ -302,12 +311,15 @@ impl Page {
         let Some(tree) = &mut self.tree else { return };
         let was = tree.places();
         let root = tree.root_after(cuts);
+        // Those are folded, because there are other things in them now.
+        let open: Vec<Node> = cuts.iter().filter(|cut| cut.how == How::New && cut.open && tree.at(&cut.node).is_some_and(|i| tree.lines[i].open)).map(|cut| cut.node.clone()).collect();
         tree.prune(cuts);
         tree.gone = None;
         tree.back.retain(|node| node.len() < root.len() && !cuts.iter().any(|cut| node.len() > cut.node.len() && node.starts_with(&cut.node)));
         tree.from = None;
         self.move_lines(&was, false);
         self.ask_map(root);
+        open.into_iter().for_each(|node| self.ask(Ask::Kids { node }));
     }
 
     // ---- Opening, folding and choosing ----------------------------------------
@@ -418,7 +430,7 @@ impl Page {
         let picked = tree.picked.clone().unwrap_or_default();
         let Some(i) = tree.at(&picked) else { return false };
         let line = &tree.lines[i];
-        let (can, open) = (line.can, line.open);
+        let (can, open, gone) = (line.can, line.open, line.gone);
         let next = |mut all: Box<dyn Iterator<Item = &Line> + '_>| all.find(|line| !line.small).map(|line| line.node.clone());
         let to = match key {
             _ if tree.picked.is_none() && key == Key::Down => Some(vec![]),
@@ -434,6 +446,7 @@ impl Page {
                 self.toggle_line(&picked);
                 return true;
             }
+            Key::Delete | Key::Enter if gone => return true,
             Key::Delete if !picked.is_empty() => {
                 self.ask(Ask::DeleteNode { node: picked });
                 return true;
@@ -615,7 +628,8 @@ impl Page {
         let c = self.ui.c;
         let of = line.id();
         let deep = line.deep();
-        let ink = if line.small { c.soft } else { c.ink };
+        let red = self.ui.ease(id((of, "gone")), line.gone as u8 as f32, LONG, Curve::Ease);
+        let (ink, soft) = (if line.small { c.soft } else { c.ink }.mix(c.gone, red), c.soft.mix(c.gone, red));
         let arrow = {
             let can = id((of, "can"));
             let turn = self.ui.ease(id((of, "turn")), line.open as u8 as f32, SOON, Curve::Rest);
@@ -637,22 +651,24 @@ impl Page {
             Line { node, small: false, .. } if node.is_empty() => (icons::DRIVE, c.ink, None),
             Line { .. } => (icons::FOLDER, c.yours, Some(c.yours.a(0.24))),
         };
+        let (tint, fill) = (tint.mix(c.gone, red), fill.map(|fill| fill.mix(c.gone.a(0.24), red)));
         let sign = El::new(What::Icon(path, tint, fill)).size(17.0, 17.0).margins(0.0, 8.0, 0.0, 0.0);
-        let place = self.tree.as_ref().filter(|_| !line.small).map(|tree| tree.path(&line.node));
+        let place = self.tree.as_ref().filter(|_| !line.small && !line.gone).map(|tree| tree.path(&line.node));
         let tags = place.as_ref().and_then(|path| self.tags_for(std::slice::from_ref(path))).map(|el| el.margins(0.0, 0.0, 0.0, 8.0));
         // One thin line down from each folder that this is in.
         let guides: Vec<El> = (0..deep).map(|n| blank(1.0, ROW).back(c.edge).pin(Some(0.0), None, None, Some(17.0 + n as f32 * 18.0))).collect();
-        let name = row((guides, arrow, sign, one(line.name.as_str(), LINE, ink), tags)).h(ROW).across(Place::Middle).pads(0.0, 0.0, 0.0, 10.0 + deep as f32 * 18.0);
+        let name = row((guides, arrow, sign, one(line.name.as_str(), LINE, ink).struck(red), tags)).h(ROW).across(Place::Middle).pads(0.0, 0.0, 0.0, 10.0 + deep as f32 * 18.0);
         let long = self.ui.ease(id((of, "share")), line.share, LONG, Curve::Travel);
+        let words = if line.gone { DELETED.into() } else { share_words(line.share) };
         let share = row((
-            bar(6.0, long, c.ink.a(0.09), c.panel.mix(c.press, 0.74)).grow(),
-            text(share_words(line.share), Font::new(12.0, 18.0), c.soft).right().w(42.0),
+            bar(6.0, long, c.ink.mix(c.gone, red).a(0.09 + 0.06 * red), c.panel.mix(c.press, 0.74)).grow(),
+            text(words, Font::new(12.0, 18.0), soft).right().w(if line.gone { 46.0 } else { 42.0 }),
         ))
         .gap(10.0)
         .across(Place::Middle);
         let files = if line.file { String::new() } else { number(line.files) };
-        let cells = (name, share, text(size(line.size), LINE, ink).right(), text(files, LINE, c.soft).right());
-        let back = if on { c.panel.mix(c.press, 0.2) } else if self.ui.on(of) { c.raised } else { c.panel };
+        let cells = (name, share, text(size(line.size), LINE, ink).right(), text(files, LINE, soft).right());
+        let back = if on { c.panel.mix(c.press, 0.2) } else if self.ui.on(of) { c.raised } else { c.panel }.mix(c.gone, 0.09 * red);
         let el = col(cells).grid(COLUMNS).gap(12.0).pads(0.0, 14.0, 0.0, 0.0).across(Place::Middle).back(back);
         let el = if on { el.put(blank(3.0, ROW).back(c.press).pin(Some(0.0), None, None, Some(0.0))) } else { el };
         let el = {
@@ -677,7 +693,7 @@ impl Page {
         let node = &line.node;
         let up = if line.small { &node[..] } else { node.split_last().map_or(&[][..], |(_, up)| up) };
         let around = (tree.title(up), tree.at(up).map_or(0, |i| tree.lines[i].size));
-        let about = About { node: node.clone(), path: tree.path(node), name: line.name.clone(), size: line.size, files: line.files, file: line.file, small: line.small, around };
+        let about = About { node: node.clone(), path: tree.path(node), name: line.name.clone(), size: line.size, files: line.files, file: line.file, small: line.small, gone: line.gone, around };
         self.explain_place(about, 450.0);
     }
 
@@ -753,10 +769,10 @@ impl Page {
                 if how == Poke::Over {
                     return page.explain_spot(spot);
                 }
-                let Some(About { mut node, file, .. }) = poked.borrow().about(spot) else { return };
+                let Some(About { mut node, file, gone, .. }) = poked.borrow().about(spot) else { return };
                 match how {
                     Poke::Press => page.show_line(node),
-                    Poke::Twice => {
+                    Poke::Twice if !gone => {
                         if file {
                             node.pop();
                         }
@@ -769,7 +785,7 @@ impl Page {
                 let Some(r) = page.ui.rect(of) else { return };
                 let map = tagged.borrow();
                 let about = map.at((at.0 - r.x, at.1 - r.y)).and_then(|spot| map.about(spot));
-                let Some(About { name, path, node, .. }) = about.filter(|about| !about.node.is_empty()) else { return };
+                let Some(About { name, path, node, .. }) = about.filter(|about| !about.node.is_empty() && !about.gone) else { return };
                 page.open_tagger(Tagged { name, paths: vec![path], what: Thing::Node(node) }, at);
             })
             .grow();
@@ -782,11 +798,15 @@ impl Page {
             let node = tree.picked.as_ref()?;
             let line = &tree.lines[tree.at(node)?];
             let path = if node.is_empty() { tree.title(node) } else { tree.path(node) };
-            Some((path, line.size, line.file, node.clone()))
+            Some((path, line.size, line.file, line.gone, node.clone()))
         });
-        let Some((path, bytes, file, node)) = chosen else {
+        let Some((path, bytes, file, gone, node)) = chosen else {
             return foot(one(here!("Click a row or a block to select it. Right-click it to show it in File Explorer, copy its path or tag it.", "Click a row or a block to select it. Right-click it to show it in Finder, copy its path or tag it."), BODY, c.soft), vec![]);
         };
+        if gone {
+            let words = format!("{DELETED}, was {}. It stays here until the next scan.", size(bytes));
+            return foot(row((one(path, BOLD, c.gone).struck(1.0), text(words, BODY, c.soft).wrap(Wrap::Cut))).gap(10.0).shrink(), vec![]);
+        }
         let line = row((one(path, BOLD, c.ink), text(size(bytes), BODY, c.soft).wrap(Wrap::Cut))).gap(4.0).shrink();
         let [delete, show, shrink, shift] = [(); 4].map(|_| node.clone());
         let mut some = vec![];
@@ -818,7 +838,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn kid(at: usize, size: u64, open: bool) -> Kid {
-        Kid { at, name: format!("k{at}"), size, files: 1, file: !open, open }
+        Kid { at, name: format!("k{at}"), size, files: 1, file: !open, open, gone: false }
     }
 
     fn tree() -> Tree {
@@ -853,15 +873,29 @@ mod tests {
     }
 
     #[test]
-    fn what_is_deleted_leaves_the_list() {
+    fn what_is_deleted_stays_as_gone() {
+        let away = |node: &[usize], trail: &[(u64, u64)]| Away { node: node.to_vec(), how: How::Gone, trail: trail.to_vec(), open: false };
+        let gone = |tree: &Tree| tree.lines.iter().filter(|line| line.gone).map(|line| line.name.clone()).collect::<Vec<_>>();
         let mut tree = tree();
         tree.picked = Some(vec![3, 0]);
-        tree.prune(&[Away { node: vec![3, 0], how: How::Gone, trail: vec![(50, 9), (10, 1)] }]);
-        assert_eq!(lines(&tree), [("C:".into(), 50), ("k1".into(), 30), ("k3".into(), 10), ("Smaller files".into(), 10), ("Smaller files".into(), 10)]);
-        // The next one that is something by itself.
+        tree.prune(&[away(&[3, 0], &[(50, 9), (10, 1), (50, 1)])]);
+        // It keeps its size and its place, and the folders around it have less.
+        let some = [("C:", 50), ("k1", 30), ("k3", 10), ("k0", 50), ("Smaller files", 10), ("Smaller files", 10)];
+        assert_eq!(lines(&tree), some.map(|(name, size)| (name.to_string(), size)));
+        assert_eq!((gone(&tree), tree.lines[2].share, tree.lines[3].share), (vec!["k0".into()], 0.2, 0.0));
+        // Nothing else is left beside it, so the folder is chosen.
         assert_eq!(tree.picked, Some(vec![3]));
-        assert_eq!(tree.lines[2].share, 0.2);
-        tree.prune(&[Away { node: vec![1], how: How::Gone, trail: vec![(20, 8)] }]);
-        assert_eq!(lines(&tree).last(), Some(&("Smaller files".into(), 10)));
+        // Then a whole folder, with what was gone from it before.
+        tree.prune(&[away(&[3], &[(40, 8), (10, 1)])]);
+        assert_eq!((gone(&tree), tree.picked.clone(), tree.lines.len()), (vec!["k3".into()], Some(vec![1]), 4));
+        assert!(!tree.lines[2].can && tree.lines.last().unwrap().size == 10);
+    }
+
+    #[test]
+    fn a_folder_that_was_emptied_can_still_be_opened() {
+        let mut tree = tree();
+        tree.prune(&[Away { node: vec![3], how: How::New, trail: vec![(40, 5), (0, 0)], open: true }]);
+        let line = &tree.lines[tree.at(&[3]).unwrap()];
+        assert!(line.can && !line.open && !line.gone && line.size == 0);
     }
 }

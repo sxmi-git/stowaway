@@ -31,7 +31,7 @@ impl Page {
         }
         let card = self.card(&about);
         self.ui.explain(of, card, wait);
-        if about.file && self.ui.explained() == Some(of) {
+        if about.file && !about.gone && self.ui.explained() == Some(of) {
             // Not for everything that the pointer only passes.
             let ask: Rc<dyn Fn(&mut Page)> = Rc::new(move |page| {
                 if page.ui.explained() == Some(of) {
@@ -58,18 +58,18 @@ impl Page {
 
     fn card(&self, about: &About) -> Card {
         let c = self.ui.c;
-        let About { path, size: bytes, files, file, small, .. } = about;
+        let About { path, size: bytes, files, file, small, gone, .. } = about;
         let kind = type_of(&about.name);
-        let mark = if *file { colour_of_type(&kind) } else if *small { c.unknown } else { c.yours };
+        let mark = if *gone { c.gone } else if *file { colour_of_type(&kind) } else if *small { c.unknown } else { c.yours };
         let title = if *small { count(*files, "smaller file") } else { about.name.clone() };
         let exact = if *bytes >= 1024 { format!(" ({} bytes)", number(*bytes)) } else { String::new() };
-        let mut facts = vec![("Size", format!("{}{exact}", size(*bytes)))];
+        let mut facts = vec![(if *gone { "It was" } else { "Size" }, format!("{}{exact}", size(*bytes)))];
         // Of the folder around it, and of everything that was scanned.
         let whole = self.found.as_ref().map(|f| (name_of(&called(&f.base)).to_string(), f.counted));
         let shares: Vec<String> = [Some(about.around.clone()), whole.clone()]
             .into_iter()
             .flatten()
-            .filter(|(_, all)| *all > 0 && (*small || !about.node.is_empty()))
+            .filter(|(_, all)| *all > 0 && !gone && (*small || !about.node.is_empty()))
             .map(|(name, all)| format!("{} of {name}", percent((*bytes).min(all), all)))
             .collect();
         let same = about.node.len() + *small as usize <= 1;
@@ -79,16 +79,20 @@ impl Page {
         match (*file, *small) {
             (true, _) => {
                 facts.push(("Type", if kind.is_empty() { "No type".into() } else { format!(".{kind}") }));
-                facts.push((CHANGED, "…".into()));
+                if !gone {
+                    facts.push((CHANGED, "…".into()));
+                }
             }
             (_, false) => facts.push(("Files", number(*files))),
             _ => {}
         }
-        let tags: &[String] = if *small { &[] } else { self.tags.of(path) };
+        let tags: &[String] = if *small || *gone { &[] } else { self.tags.of(path) };
         if !tags.is_empty() {
             facts.push(("Tags", tags.join(", ")));
         }
-        let note = if *small { Some((c.unknown, "Too small to show one by one".to_string(), "You can find them by name in Search.".to_string())) } else { self.known(path) };
+        let note = if *gone {
+            Some((c.gone, DELETED.to_string(), "It stays here in red until the next scan, so you can see what you deleted.".to_string()))
+        } else if *small { Some((c.unknown, "Too small to show one by one".to_string(), "You can find them by name in Search.".to_string())) } else { self.known(path) };
         // All of the drive that a Mac starts from.
         let path = if path.is_empty() { SEP.to_string() } else { path.clone() };
         Card { mark, title, path, facts, note }
@@ -98,7 +102,7 @@ impl Page {
     /// what it belongs to.
     fn known(&self, path: &str) -> Option<(crate::ui::colour::Colour, String, String)> {
         let found = self.found.as_ref()?;
-        let all = found.items.iter().flat_map(|item| item.paths.iter().map(move |place| (place, item)));
+        let all = found.items.iter().filter(|item| !item.gone).flat_map(|item| item.paths.iter().map(move |place| (place, item)));
         let within = |place: &str| path.strip_prefix(place).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEP));
         let (place, item) = all.filter(|(place, _)| within(place)).max_by_key(|(place, _)| place.len())?;
         let kind = self.tags.look(item).0;

@@ -117,11 +117,11 @@ fn layers_of(f: &Found, tags: &Tags) -> Vec<Layer> {
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| Layer { kind: Some(tags.look(item).0), name: item.name.clone(), size: item.size, id: Some(i) })
+        .map(|(i, item)| Layer { kind: Some(tags.look(item).0), name: item.name.clone(), size: item.size, id: Some(i), gone: item.gone })
         .collect();
-    let rest = used(f).saturating_sub(all.iter().map(|l| l.size).sum());
+    let rest = used(f).saturating_sub(all.iter().filter(|l| !l.gone).map(|l| l.size).sum());
     if rest > 0 {
-        all.push(Layer { kind: None, name: "Everything else".into(), size: rest, id: None });
+        all.push(Layer { kind: None, name: "Everything else".into(), size: rest, id: None, gone: false });
     }
     all
 }
@@ -348,7 +348,7 @@ impl Page {
         let Some(f) = self.found.clone() else { return col(()) };
         let kinds: Vec<Verdict> = f.items.iter().map(|i| self.tags.look(i).0).collect();
         let totals = [Verdict::Safe, Verdict::Yours, Verdict::Keep, Verdict::Unknown]
-            .map(|v| (v, f.items.iter().zip(&kinds).filter(|(_, kind)| **kind == v).map(|(i, _)| i.size).sum::<u64>()));
+            .map(|v| (v, f.items.iter().zip(&kinds).filter(|(i, kind)| **kind == v && !i.gone).map(|(i, _)| i.size).sum::<u64>()));
         let safe = match totals[0].1 {
             0 => "Nothing large here is known to be safe to delete.".to_string(),
             safe => format!("{} of what's here is safe to delete.", size(safe)),
@@ -376,7 +376,7 @@ impl Page {
             (stack.picked, stack.only) = (self.cut.open, self.cut.filter);
         }
         let of = id("stack");
-        let found = f.clone();
+        let (found, those) = (f.clone(), f.clone());
         canvas(stack)
             .id(of)
             .rolls(id("list"))
@@ -387,6 +387,7 @@ impl Page {
                 if stack.borrow_mut().point(slab.map(|s| s.0)) {
                     page.ui.stale();
                 }
+                let item = item.filter(|item| !found.items[*item].gone);
                 if item.is_some() {
                     page.ui.pointer = Pointer::Hand;
                 }
@@ -397,8 +398,8 @@ impl Page {
             .menu(move |page, at| {
                 let (Some(stack), Some(r)) = (page.cut.stack.clone(), page.ui.rect(of)) else { return };
                 let slab = stack.borrow().at((at.0 - r.x, at.1 - r.y));
-                if let Some(item) = slab.and_then(|s| s.1) {
-                    page.open_tagger(tag_item(&found.items[item], item), at);
+                if let Some(item) = slab.and_then(|s| s.1).filter(|item| !those.items[*item].gone) {
+                    page.open_tagger(tag_item(&those.items[item], item), at);
                 }
             })
     }
@@ -507,46 +508,52 @@ impl Page {
         let near = self.cut.stack.as_ref().is_some_and(|s| s.borrow().pointed() == Some(i)) && !self.ui.on(of);
         let near = self.ui.ease(id((of, "near")), near as u8 as f32, QUICK, Curve::Ease);
         let over = self.ui.over(of).max(near);
-        col(self.item_row(f, i, item).back(c.raised.a(over))).id(whole)
+        let back = if item.gone { c.gone.a(0.1 + 0.05 * over) } else { c.raised.a(over) };
+        col(self.item_row(f, i, item).back(back)).id(whole)
     }
 
     fn item_row(&mut self, f: &Rc<Found>, i: usize, item: &Item) -> El {
         let c = self.ui.c;
-        let tags = self.tags_for(&item.paths);
+        let of = row_of(item);
+        let red = self.ui.ease(id((of, "gone")), item.gone as u8 as f32, LONG, Curve::Ease);
+        let (ink, soft) = (c.ink.mix(c.gone, red), c.soft.mix(c.gone, red));
+        let tags = if item.gone { Some(text(DELETED, SMALL, soft).wrap(Wrap::Cut).alpha(red)) } else { self.tags_for(&item.paths) };
         let name = col((
-            row((one(item.name.as_str(), BOLD, c.ink), tags)).gap(8.0).across(Place::Middle),
-            one(place_of(item), Font::new(12.5, 17.0), c.soft),
+            row((one(item.name.as_str(), BOLD, ink).struck(red), tags)).gap(8.0).across(Place::Middle),
+            one(place_of(item), Font::new(12.5, 17.0), soft),
         ));
         let found = f.clone();
-        row((self.badge(item), name.grow(), text(size(item.size), figure(16.0, 24.0), c.ink)))
-            .id(row_of(item))
+        let el = row((self.badge(item), name.grow(), text(size(item.size), figure(16.0, 24.0), ink)))
+            .id(of)
             .gap(12.0)
             .across(Place::Middle)
             .pads(8.0, 14.0, 8.0, 8.0)
             .radius(8.0)
-            .ring(-2.0)
-            .press(move |page| page.open_item(i))
             .over(move |page, on| {
                 if let Some(stack) = &page.cut.stack {
                     stack.borrow_mut().point_item(on.then_some(i));
                     page.ui.stale();
                 }
-            })
-            .menu(move |page, at| page.open_tagger(tag_item(&found.items[i], i), at))
+            });
+        if item.gone {
+            // Nothing can be done with it any more.
+            return el;
+        }
+        el.ring(-2.0).press(move |page| page.open_item(i)).menu(move |page, at| page.open_tagger(tag_item(&found.items[i], i), at))
     }
 
     pub(super) fn badge(&self, item: &Item) -> El {
         let c = self.ui.c;
         let (kind, picture) = self.tags.look(item);
-        let kind = colour_of(Some(kind), &c);
-        layers(icon(picture, 20.0, c.ink).own(Place::Middle))
+        let kind = if item.gone { c.gone } else { colour_of(Some(kind), &c) };
+        layers(icon(picture, 20.0, if item.gone { c.gone } else { c.ink }).own(Place::Middle))
             .size(38.0, 38.0)
             .radius(8.0)
             .back(c.panel.mix(kind, 0.34))
             .border(kind.a(0.55))
     }
 
-    /// Shows the list again without what was deleted.
+    /// Shows the list again with what was deleted in red.
     pub(super) fn recut(&mut self, f: &Rc<Found>, cuts: &[Away]) {
         self.cut.open = None;
         self.stack_again(f);
@@ -555,7 +562,7 @@ impl Page {
 
     fn stack_again(&mut self, f: &Found) {
         self.ui.glide(id("list"), Fresh::Appear);
-        if !f.items.iter().any(|i| Some(self.tags.look(i).0) == self.cut.filter) {
+        if !f.items.iter().any(|i| !i.gone && Some(self.tags.look(i).0) == self.cut.filter) {
             self.cut.filter = None;
         }
         if let Some(stack) = &self.cut.stack {

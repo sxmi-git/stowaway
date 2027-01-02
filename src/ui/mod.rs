@@ -17,7 +17,7 @@ mod layout;
 #[cfg_attr(target_os = "macos", path = "../mac/matrix.rs")]
 pub mod matrix;
 pub mod motion;
-mod paint;
+pub mod paint;
 mod path;
 #[cfg_attr(target_os = "macos", path = "../mac/setter.rs")]
 mod setter;
